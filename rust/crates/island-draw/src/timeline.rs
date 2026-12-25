@@ -3,7 +3,8 @@
 //! `f32` cannot tell one frame from the next after a day and a half.
 
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky};
-use island_core::{Sector, Vec2, CELL, SECTOR_CELLS};
+use island_core::rng::mix;
+use island_core::{Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +32,60 @@ struct Laid {
     had: HashSet<Sector>,
 }
 
+/// How far behind the picture the herds of the map are, in seconds: they are told of only every sixth, and with
+/// this the next telling is always in before the last has been reached.
+const HERDS_BEHIND: f64 = 4.0;
+/// The side of the square a herd is counted in, and how far off a herd not told of before may have come from.
+const QUARTER: f32 = SECTOR / 4.0;
+const CAME: f32 = QUARTER * 1.5;
+
+/// A herd between two tellings: one kind in a quarter of a sector, by its middle and how many it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Herd {
+    pub kind: usize,
+    pub from: Vec2,
+    pub to: Vec2,
+    pub many: (f32, f32),
+    /// Its own number, the same from one telling to the next.
+    pub own: u64,
+}
+
+/// The herds from one telling to the next, on the timeline's clock.
+#[derive(Debug, Clone)]
+struct Way {
+    from: f64,
+    to: f64,
+    herds: Vec<Herd>,
+}
+
+/// The herds of one telling on their way to those of the next. One that has crossed into another quarter is
+/// told of as fewer here and more there: what is new grows on its way out of the nearest of its kind, and what is
+/// gone goes to the nearest and dwindles, so that the dots walk over the border and as many are seen all along.
+fn on_their_way(before: &[[i32; 4]], now: &[[i32; 4]]) -> Vec<Herd> {
+    let place = |herd: &[i32; 4]| Vec2::new(herd[0] as f32, herd[1] as f32);
+    let quarter = |herd: &[i32; 4]| {
+        let at = (place(herd) / QUARTER).floor();
+        (at.x as i32, at.y as i32, herd[2])
+    };
+    let index = |herds: &[[i32; 4]]| herds.iter().enumerate().map(|(i, herd)| (quarter(herd), i)).collect::<HashMap<_, _>>();
+    let nearest = |of: &[i32; 4], among: &[[i32; 4]]| {
+        let near = among.iter().filter(|other| other[2] == of[2]).map(place).min_by(|a, b| a.distance(place(of)).total_cmp(&b.distance(place(of))));
+        near.filter(|at| at.distance(place(of)) < CAME).unwrap_or_else(|| place(of))
+    };
+    let (was, is) = (index(before), index(now));
+    let herd = |told: &[i32; 4], from: Vec2, to: Vec2, many: (i32, i32)| {
+        let (x, y, kind) = quarter(told);
+        let own = mix((((x as u32 as u64) << 32) | y as u32 as u64) ^ mix(kind as u64));
+        Herd { kind: usize::try_from(kind).unwrap_or(usize::MAX), from, to, many: (many.0 as f32, many.1 as f32), own }
+    };
+    let stayed = now.iter().map(|told| match was.get(&quarter(told)) {
+        Some(&i) => herd(told, place(&before[i]), place(told), (before[i][3], told[3])),
+        None => herd(told, nearest(told, before), place(told), (0, told[3])),
+    });
+    let gone = before.iter().filter(|told| !is.contains_key(&quarter(told))).map(|told| herd(told, place(told), nearest(told, now), (told[3], 0)));
+    stayed.chain(gone).collect()
+}
+
 /// A sector's ground as last told.
 #[derive(Debug, Clone, Default)]
 pub struct Field {
@@ -49,7 +104,9 @@ impl Field {
     fn tell(&mut self, patch: &Patch) -> bool {
         let grass: Vec<u8> = patch.grass.bytes().map(|b| (b as char).to_digit(16).unwrap_or(0) as u8).collect();
         let scorched: HashSet<(u8, u8)> = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
-        let changed = grass != self.grass || scorched != self.scorched;
+        // Grass neither thin nor thick is painted all alike, so a cell that grew within that is not a change.
+        let shown = |cell: &u8| if (6..=9).contains(cell) { 6 } else { *cell };
+        let changed = !grass.iter().map(shown).eq(self.grass.iter().map(shown)) || scorched != self.scorched;
         (self.grass, self.scorched) = (grass, scorched);
         self.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
         self.bodies.clone_from(&patch.bodies);
@@ -70,8 +127,9 @@ pub struct Timeline {
     pub seed: u64,
     pub number: u32,
     pub follow: Option<u32>,
-    /// The herds as last told: `[x, y, kind, how many]`.
-    pub herds: Vec<[i32; 4]>,
+    /// The herds as last told: `[x, y, kind, how many]`, and their ways from telling to telling.
+    told: Vec<[i32; 4]>,
+    ways: VecDeque<Way>,
     stretches: VecDeque<Laid>,
     /// What is to be said and the blows to come, each with its time on the clock.
     said: VecDeque<(f64, Said)>,
@@ -112,7 +170,12 @@ impl Timeline {
             self.looks.push_back(Look { at: from + f64::from(shot.at), shot, animals, n: beat.n, index });
         }
         if let Some(herds) = &beat.herds {
-            self.herds.clone_from(herds);
+            // The first told of, and those after a gap, are where they are: nobody saw them come.
+            let from = self.ways.back().filter(|_| !gap).map(|way| way.to);
+            let to = self.laid + f64::from(beat.long);
+            let known = if from.is_some() { &self.told } else { herds };
+            self.ways.push_back(Way { from: from.unwrap_or(to), to, herds: on_their_way(known, herds) });
+            self.told.clone_from(herds);
         }
         for (sector, patch) in patches {
             self.who.extend(patch.who.iter().map(|(id, card)| (*id, card.clone())));
@@ -149,6 +212,9 @@ impl Timeline {
         while self.stretches.front().is_some_and(|laid| laid.n < oldest) {
             self.stretches.pop_front();
         }
+        while self.ways.len() > 1 && self.ways[0].to < head - HERDS_BEHIND {
+            self.ways.pop_front();
+        }
         let mut due = Vec::new();
         while self.said.front().is_some_and(|(at, _)| *at <= head) {
             due.extend(self.said.pop_front().map(|(_, said)| said));
@@ -164,12 +230,21 @@ impl Timeline {
         (due, blows)
     }
 
+    /// The herds on the map at `head`, and how far along their ways they are, of 1.
+    #[must_use]
+    pub fn herds(&self, head: f64) -> (&[Herd], f32) {
+        let at = head - HERDS_BEHIND;
+        let Some(way) = self.ways.iter().find(|way| at < way.to).or_else(|| self.ways.back()) else { return (&[], 1.0) };
+        (&way.herds, ((at - way.from) / (way.to - way.from).max(0.01)).clamp(0.0, 1.0) as f32)
+    }
+
     /// The patches a view of these sectors still lacks, of the stretches on the timeline: a camera that has moved
-    /// since they were laid asks for them, newest first, `most` at a time.
+    /// since they were laid asks for them, `most` at a time: first those of the stretch being shown, in the order
+    /// of `wanted`, then of the next.
     #[must_use]
     pub fn missing(&self, wanted: &[Sector], most: usize) -> Vec<(u64, Sector)> {
         let lacks = |laid: &Laid| wanted.iter().filter(|s| laid.alive.contains(s) && !laid.had.contains(s)).map(|s| (laid.n, *s)).collect::<Vec<_>>();
-        self.stretches.iter().rev().flat_map(lacks).take(most).collect()
+        self.stretches.iter().flat_map(lacks).take(most).collect()
     }
 
     /// A patch that comes after its stretch was laid, or word that there is none to be had (`None`).
@@ -283,6 +358,45 @@ mod tests {
     }
 
     #[test]
+    fn herds_glide_from_where_they_were_told_to_where_they_are_told_now() {
+        let told = |herds: Vec<[i32; 4]>| Beat { herds: Some(herds), ..beat(5, false) };
+        let mut line = Timeline::default();
+        assert!(line.herds(0.0).0.is_empty());
+        // Told at the ends of the first stretch and the third, that is at 2 and at 6.
+        line.lay(&told(vec![[100, 100, 0, 10], [700, 100, 1, 4]]), &[]);
+        line.lay(&beat(5, false), &[]);
+        line.lay(&told(vec![[300, 100, 0, 7], [900, 100, 0, 3], [900, 200, 1, 4]]), &[]);
+        let (herds, along) = line.herds(5.0);
+        assert_eq!((herds.len(), along, herds[0].from, herds[0].many), (2, 0.0, Vec2::new(100.0, 100.0), (10.0, 10.0)));
+        let own = herds[0].own;
+        let (herds, along) = line.herds(HERDS_BEHIND + 4.0);
+        assert!((along - 0.5).abs() < 1e-6, "{along}");
+        assert_eq!((herds[0].from, herds[0].to, herds[0].many, herds[0].own), (Vec2::new(100.0, 100.0), Vec2::new(300.0, 100.0), (10.0, 7.0), own));
+        assert_eq!((herds[1].from, herds[1].many), (Vec2::new(100.0, 100.0), (0.0, 3.0)), "those over the border came out of the herd");
+        // The foxes have all crossed: they walk out of the one quarter as they come into the other.
+        assert_eq!((herds[2].from, herds[2].to, herds[2].many), (Vec2::new(700.0, 100.0), Vec2::new(900.0, 200.0), (0.0, 4.0)));
+        assert_eq!((herds[3].to, herds[3].many), (Vec2::new(900.0, 200.0), (4.0, 0.0)));
+        for along in [0.0, 0.3, 1.0] {
+            let all: f32 = herds.iter().map(|h| h.many.0 + (h.many.1 - h.many.0) * along).sum();
+            assert!((all - 14.0).abs() < 1e-4, "as many all along: {all}");
+        }
+        assert_eq!(line.herds(99.0).1, 1.0, "with no news of them they stand");
+        line.advance(HERDS_BEHIND + 4.0);
+        assert_eq!(line.ways.len(), 1);
+    }
+
+    #[test]
+    fn a_camera_that_moved_asks_first_for_what_is_being_shown() {
+        let mut line = Timeline::default();
+        for n in 1..=3 {
+            line.lay(&Beat { n, alive: vec![(0, 0), (1, 0), (2, 0)], ..beat(5, false) }, &[]);
+        }
+        assert_eq!(line.missing(&[(1, 0), (0, 0), (9, 9)], 3), vec![(1, (1, 0)), (1, (0, 0)), (2, (1, 0))]);
+        line.late(1, (1, 0), None);
+        assert_eq!(line.missing(&[(1, 0), (0, 0)], 2), vec![(1, (0, 0)), (2, (1, 0))]);
+    }
+
+    #[test]
     fn the_ground_counts_a_change_only_where_what_is_painted_changed() {
         let mut patch = Patch { grass: "f0a".into(), ..Patch::default() };
         let mut line = Timeline::default();
@@ -293,6 +407,13 @@ mod tests {
         patch.fire = vec![1, 2];
         line.lay(&beat(5, false), &[((0, 0), &patch), ((1, 0), &patch)]);
         assert_eq!((line.fields[&(0, 0)].revision, line.fields[&(1, 0)].revision), (here, there));
+        // Grass in its middle growth looks as it did.
+        patch.grass = "f0a6".into();
+        line.lay(&beat(5, false), &[((1, 0), &patch)]);
+        let there = line.fields[&(1, 0)].revision;
+        patch.grass = "f0a9".into();
+        line.lay(&beat(5, false), &[((1, 0), &patch)]);
+        assert_eq!(line.fields[&(1, 0)].revision, there);
         let burnt = Patch { scorched: vec![1, 2], ..patch.clone() };
         line.lay(&beat(5, false), &[((0, 0), &burnt), ((1, 0), &patch)]);
         assert!(line.fields[&(0, 0)].revision > there, "scorched earth is painted");

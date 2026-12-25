@@ -45,6 +45,8 @@ use std::time::{Duration, Instant};
 const SIZE: (usize, usize) = (1280, 720);
 /// Frames a second: enough for a world of walking animals, and a sixth cheaper to make than thirty.
 const RATE: u32 = 25;
+/// The ground's tiles painted in a frame, while the camera goes about.
+const TILES: usize = 3;
 /// How far behind the newest of the feed the picture runs, in seconds.
 const BEHIND: f64 = 3.0;
 /// The stretches of the feed a new video begins from: the newest six seconds, enough to stand `BEHIND` the
@@ -587,6 +589,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
     let mut reel = Reel::new(hub);
     let mut scene = Scene::new(0);
     let mut frame = Frame::new(SIZE.0, SIZE.1);
+    let mut before: Option<View> = None;
     let mut words = Words { invite: invite.trim_start_matches("https://").to_owned(), code: Some(invite).filter(|address| !address.is_empty()).and_then(art::code), ..Words::default() };
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
@@ -635,7 +638,10 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
         words.pass(step as f32);
         if let Some((at, zoom)) = camera {
             let view = View::of(at, zoom, SIZE.0, SIZE.1);
-            let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, 3);
+            // A cut shows a new place whole: all its ground is painted in that one frame.
+            let tiles = if before.is_some_and(|before| near(before, view)) { TILES } else { usize::MAX };
+            before = Some(view);
+            let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, tiles);
             hud::draw(&mut frame, &reel.line, art, &words, &drawn.labels, pen);
         } else if away {
             // Nothing of the world has come since the video began: there is only the word to show.
@@ -677,6 +683,12 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
     }
     let _ = singer.join();
     let _ = watcher.join();
+}
+
+/// Whether a view is much the one before it: the camera went, and did not leap.
+fn near(before: View, now: View) -> bool {
+    let (went, nearer) = ((now.left - before.left).abs().max((now.top - before.top).abs()) * now.k, now.k / before.k);
+    went < SIZE.0 as f32 / 4.0 && (0.8..1.25).contains(&nearer)
 }
 
 /// Makes video for as long as the server runs, whenever it is wanted. Never returns.
@@ -721,6 +733,14 @@ mod tests {
     use crate::hub::Stretch;
     use island_core::feed::{Beat, Shot};
     use std::collections::HashMap;
+
+    #[test]
+    fn a_camera_that_goes_is_near_and_one_that_leaps_is_not() {
+        let view = |x: f32, zoom: f32| View::of(island_core::Vec2::new(x, 0.0), zoom, SIZE.0, SIZE.1);
+        assert!(near(view(0.0, 1.0), view(20.0, 1.02)));
+        assert!(!near(view(0.0, 1.0), view(1500.0, 1.0)), "to another place");
+        assert!(!near(view(0.0, 1.0), view(0.0, 0.34)), "far back over the same one");
+    }
 
     #[test]
     fn what_ffmpeg_says_goes_to_the_log_without_a_stream_key() {
