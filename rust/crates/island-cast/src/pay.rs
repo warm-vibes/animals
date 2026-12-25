@@ -5,13 +5,17 @@
 //! What must hold whatever fails (a restart, a crash, a book that cannot be written, Telegram not answering):
 //! every payment Telegram tells of is written down before Telegram is told it was taken; an order is carried out
 //! once, and is closed only when the world that carried it out is on the disk; stars paid for what was not
-//! carried out are given back, tried again for as long as it takes.
+//! carried out are given back, tried again for as long as it takes. A payment is known by Telegram's own number
+//! for it, its charge: told of twice it is one payment, whatever became of its order meanwhile.
+//!
+//! A server that only follows another reads the same book and has no part in any of this: its book takes no
+//! writes, and neither the bot nor the settling runs over such a book.
 
 use crate::hub::{unix, Ask, Hub, Now};
 use crate::tg::Bot;
 use island_core::Kind;
 use island_world::Power;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -32,6 +36,15 @@ const TRIES: u32 = 3;
 const WORLD_WAIT: Duration = Duration::from_secs(10);
 /// The pause before a write that failed is tried again.
 const BOOK_WAIT: Duration = Duration::from_secs(5);
+/// How long one read or write waits for a book held by another process, such as a person looking into it.
+const BOOK_BUSY: Duration = Duration::from_millis(1500);
+/// The pause before Telegram is asked again for a payment that could not be written down. Short, since questions
+/// about other payments come the same way and wait behind it.
+const RETAKE: Duration = Duration::from_secs(1);
+/// Telegram gives up on a payment whose question is not answered in ten seconds. This long is given to finding
+/// the answer, and this long to the whole of it; what is left covers the way here behind a payment not written.
+const JUDGED_IN: Duration = Duration::from_secs(2);
+const ANSWERED_IN: Duration = Duration::from_secs(6);
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -59,7 +72,7 @@ pub struct Unpaid {
 pub enum Paid {
     /// An invoice of ours, paid now: the world is to carry it out.
     Fresh,
-    /// This very payment is in the book already: Telegram told of it a second time.
+    /// This very payment is in the book already, by its charge: Telegram told of it a second time. Nothing is done.
     Again,
     /// Stars for nothing that can be carried out, an invoice paid a second time or one never made here: kept as
     /// an order of its own that is to be given back.
@@ -70,6 +83,8 @@ pub struct Book {
     db: Mutex<Connection>,
     /// Rows that could not be read, each said once and not every second.
     unread: Mutex<HashSet<String>>,
+    /// Opened by a server that only follows: no write is taken, and no one settles by it.
+    read_only: bool,
 }
 
 impl Book {
@@ -80,15 +95,30 @@ impl Book {
     /// would let payments through and keep none of them.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
+        db.busy_timeout(BOOK_BUSY)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, uid INTEGER, name TEXT, power TEXT, species TEXT, stars INTEGER,
                  state TEXT, gift INTEGER DEFAULT 0, charge TEXT, made REAL, paid REAL, settled REAL, reason TEXT);
-             CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);",
+             CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+             CREATE TABLE IF NOT EXISTS payments (charge TEXT PRIMARY KEY, order_id TEXT, uid INTEGER, stars INTEGER, at REAL);
+             -- Payments an earlier server wrote with their orders only: Telegram may yet tell of one again.
+             INSERT OR IGNORE INTO payments (charge, order_id, uid, stars, at)
+                 SELECT charge, id, uid, stars, COALESCE(paid, made, 0) FROM orders WHERE charge IS NOT NULL AND charge <> '';",
         )?;
         // Making tables that are there already writes nothing, and a file that is read-only still opens: this
         // is the one real write that shows the book can be written.
         db.execute("INSERT INTO kv VALUES ('boot', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [unix().to_string()])?;
-        Ok(Self { db: Mutex::new(db), unread: Mutex::new(HashSet::new()) })
+        Ok(Self { db: Mutex::new(db), unread: Mutex::new(HashSet::new()), read_only: false })
+    }
+
+    /// The book of another server, to be read and never written: for a server that follows it.
+    ///
+    /// # Errors
+    /// When there is none yet, or it cannot be opened.
+    pub fn followed(path: &Path) -> rusqlite::Result<Self> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(BOOK_BUSY)?;
+        Ok(Self { db: Mutex::new(db), unread: Mutex::new(HashSet::new()), read_only: true })
     }
 
     /// None when the book could not be read or written: never to be taken for "nothing there".
@@ -128,11 +158,18 @@ impl Book {
     /// taken, and Telegram must be asked for it again.
     ///
     /// A payment that finds no invoice waiting for it is not dropped: it becomes an order of its own, already
-    /// on its way back, so that its stars return and its payer is told.
+    /// on its way back, so that its stars return and its payer is told. But first its charge is looked for: a
+    /// payment written down before is passed by, or a crash between the writing and Telegram's being told would
+    /// give back the stars of a power that is carried out all the same. The charge is written with what the
+    /// payment changes, both or neither.
     pub fn paid(&self, id: &str, uid: i64, charge: &str, stars: i64) -> Option<Paid> {
         let now = unix() as f64;
         self.with(|db| {
-            let all = db.unchecked_transaction()?;
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            if all.query_row("SELECT 1 FROM payments WHERE charge=?1", [charge], |_| Ok(())).optional()?.is_some() {
+                return Ok(Paid::Again);
+            }
+            let stray = format!("{id}:{charge}");
             let paid = if all.execute("UPDATE orders SET state='paid', paid=?1, charge=?2, uid=?3 WHERE id=?4 AND state='new'", params![now, charge, uid, id])? == 1 {
                 Paid::Fresh
             } else {
@@ -145,27 +182,34 @@ impl Book {
                     let reason = if known.is_some() { "twice" } else { "unknown" };
                     let made = all.execute(
                         "INSERT OR IGNORE INTO orders (id, uid, name, power, species, stars, state, gift, charge, made, paid, reason) VALUES (?1,?2,'','','',?3,'back',0,?4,?5,?5,?6)",
-                        params![format!("{id}:{charge}"), uid, stars, charge, now, reason],
+                        params![stray, uid, stars, charge, now, reason],
                     )?;
                     if made == 1 { Paid::Back } else { Paid::Again }
                 }
             };
+            // Telegram always names a charge; were it ever to name none, "none" must not stand for all such.
+            if !charge.is_empty() {
+                let kept_as = if paid == Paid::Back { stray.as_str() } else { id };
+                all.execute("INSERT OR IGNORE INTO payments (charge, order_id, uid, stars, at) VALUES (?1,?2,?3,?4,?5)", params![charge, kept_as, uid, stars, now])?;
+            }
             all.commit()?;
             Ok(paid)
         })
     }
 
-    /// Closes an order. False when that could not be written: the order is then as it was, and whoever closes
-    /// it must not go on as if it were closed.
+    /// Closes an order. None when that could not be written: the order is then as it was, and whoever closes it
+    /// must not go on as if it were closed. False when the book has no such order, which waiting does not mend:
+    /// a person took the row away.
     #[must_use]
-    pub fn close(&self, id: &str, state: &str, reason: &str) -> bool {
-        self.with(|db| db.execute("UPDATE orders SET state=?1, settled=?2, reason=?3 WHERE id=?4", params![state, unix() as f64, reason, id])) == Some(1)
+    pub fn close(&self, id: &str, state: &str, reason: &str) -> Option<bool> {
+        self.with(|db| db.execute("UPDATE orders SET state=?1, settled=?2, reason=?3 WHERE id=?4", params![state, unix() as f64, reason, id])).map(|rows| rows > 0)
     }
 
-    /// Marks an order's stars as given back, the reason it was refused kept. False when not written.
+    /// Marks an order's stars as given back, the reason it was refused kept. None when not written, false when
+    /// the book has no such order.
     #[must_use]
-    pub fn given_back(&self, id: &str) -> bool {
-        self.with(|db| db.execute("UPDATE orders SET state='refunded', settled=?1 WHERE id=?2", params![unix() as f64, id])) == Some(1)
+    pub fn given_back(&self, id: &str) -> Option<bool> {
+        self.with(|db| db.execute("UPDATE orders SET state='refunded', settled=?1 WHERE id=?2", params![unix() as f64, id])).map(|rows| rows > 0)
     }
 
     /// Why an order was refused, as it was written when it was.
@@ -269,6 +313,12 @@ const fn why(refused: &str) -> &'static str {
 /// made and again before its payment is let through, so that stars are not taken only to be given back.
 #[must_use]
 pub fn unfit(now: &Now, power: Power, kind: Option<Kind>) -> Option<&'static str> {
+    // Until the world has told of itself for the first time its counts are all nought, and nought is not "gone":
+    // nothing is known against the power yet. A payment is not let through on that, `refusal` asks for a world
+    // heard of lately first.
+    if now.at <= 0.0 {
+        return None;
+    }
     if now.ended {
         return Some("Этот мир погиб. Новый начнётся через полминуты");
     }
@@ -291,14 +341,27 @@ fn refusal(now: &Now, at: u64, order: Option<&Unpaid>, currency: &Value, amount:
     unfit(now, power, order.kind.and_then(|k| Kind::of(usize::from(k))))
 }
 
-/// Writes an order's new state and does not go on until it is written. Nothing else is settled meanwhile, which
-/// is the safe way round: with a book that takes no writes, a next pass would find the order as it was and
-/// carry it out, or tell of it, again.
-async fn close(book: &Book, id: &str, state: &str, reason: &str) {
-    while !book.close(id, state, reason) {
-        eprintln!("order {id}: '{state}' could not be written; nothing else is settled until it is");
-        tokio::time::sleep(BOOK_WAIT).await;
+/// Does a write of an order's state over until the book takes it. Nothing else is settled meanwhile, which is
+/// the safe way round: with a book that takes no writes, a next pass would find the order as it was and carry it
+/// out, or tell of it, again. An order no longer in the book is not waited for: no later try would find it.
+async fn written(id: &str, state: &str, write: impl Fn() -> Option<bool>) {
+    loop {
+        match write() {
+            Some(true) => return,
+            Some(false) => {
+                eprintln!("order {id}: it is no longer in the book, so '{state}' is written nowhere; it is passed by");
+                return;
+            }
+            None => {
+                eprintln!("order {id}: '{state}' could not be written; nothing else is settled until it is");
+                tokio::time::sleep(BOOK_WAIT).await;
+            }
+        }
     }
+}
+
+async fn close(book: &Book, id: &str, state: &str, reason: &str) {
+    written(id, state, || book.close(id, state, reason)).await;
 }
 
 /// A power asked of the world and not answered yet.
@@ -341,23 +404,23 @@ async fn hear(book: &Book, mut asked: Asked) -> Heard {
     }
 }
 
-/// An order the world was asked for `TRIES` times with no answer written down: most likely it brings the world
-/// down. The world is asked only whether it carried it out; if not, the stars go back. False when the world
-/// did not say.
-async fn give_up(hub: &Hub, book: &Book, order: &Order) -> bool {
+/// An order that is not to be asked of the world again: asked for `TRIES` times with no answer written down
+/// (most likely it brings the world down), or asked for once and since made unreadable. The world is asked only
+/// whether it carried it out; if not, the stars go back. False when the world did not say.
+async fn give_up(hub: &Hub, book: &Book, id: &str, why: &str) -> bool {
     let (reply, answer) = oneshot::channel();
-    if !hub.send(Ask::Carried { order: order.id.clone(), reply }) {
+    if !hub.send(Ask::Carried { order: id.to_owned(), reply }) {
         return false;
     }
     match tokio::time::timeout(WORLD_WAIT, answer).await {
         Ok(Ok(true)) => {
-            close(book, &order.id, "done", "").await;
-            println!("order done {} {}", order.id, order.power);
+            close(book, id, "done", "").await;
+            println!("order done {id}");
             true
         }
         Ok(Ok(false)) => {
-            eprintln!("order {}: asked of the world {TRIES} times and never answered; its stars go back", order.id);
-            close(book, &order.id, "back", "late").await;
+            eprintln!("order {id}: {why}, and the world did not carry it out; its stars go back");
+            close(book, id, "back", "late").await;
             true
         }
         _ => false,
@@ -378,12 +441,18 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
     }
     let mut orders = book.in_state("paid");
     // An order asked for and not closed goes before all others, after a restart too.
-    if let Some(at) = book.begun().and_then(|id| orders.iter().position(|order| order.id == id)) {
+    let begun = book.begun();
+    if let Some(at) = begun.as_ref().and_then(|id| orders.iter().position(|order| order.id == *id)) {
         orders[..=at].rotate_right(1);
     }
     for order in orders {
         let (Some(power), kind) = (Power::of(&order.power), order.kind.and_then(|k| Kind::of(usize::from(k)))) else {
-            close(book, &order.id, "back", "unknown").await;
+            // A server of a later version may have carried it out already, and then gone back to this one.
+            if begun.as_ref() != Some(&order.id) {
+                close(book, &order.id, "back", "unknown").await;
+            } else if !give_up(hub, book, &order.id, "this server does not know its power").await {
+                return;
+            }
             continue;
         };
         // A server that is stopping asks for nothing new: an ask the world no longer hears would only count
@@ -397,13 +466,18 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
                 return;
             }
             Some(0) => {
-                // The order asked for before goes first whenever it can be read, so this is a row a person has
-                // to look at: nothing is cast past it, since the world could then carry it out twice.
-                eprintln!("order {}: waits behind an order asked of the world before it and still open", order.id);
+                // The order asked for before goes first whenever it can be read, so the one in the way is a row
+                // that no longer can be. Nothing is cast past it while it is open, since the world remembers one
+                // order only; and it is not left to hold every later order up for ever: closed by what the world
+                // says of it, it stands in nobody's way, and unreadable still, it waits for a person. The order
+                // that met it has its turn on the next pass.
+                if let Some(before) = book.begun() {
+                    let _ = give_up(hub, book, &before, "it was asked of the world and can no longer be read").await;
+                }
                 return;
             }
             Some(tries) if tries > TRIES => {
-                if !give_up(hub, book, &order).await {
+                if !give_up(hub, book, &order.id, "it was asked of the world again and again and never answered").await {
                     return;
                 }
                 continue;
@@ -442,9 +516,10 @@ fn retry_after(said: &str) -> Option<u64> {
 
 /// A giving back did not happen: it is tried again later, each time twice as late, up to an hour (a minute when
 /// Telegram was only out of reach). The order stays owed, since the commonest lasting cause, too few stars on
-/// the bot's balance, mends itself. The admins are told once, on the first refusal.
+/// the bot's balance, mends itself. The admins are told once, on the first refusal that is not a passing one.
 async fn put_off(bot: &Bot, admins: &[i64], owed: &mut HashMap<String, Owed>, order: &Order, said: String) {
-    let passing = matches!(said.as_str(), "timeout" | "network" | "not json");
+    // Being asked to wait is no refusal: after many givings back at once Telegram says so, and then gives back.
+    let passing = matches!(said.as_str(), "timeout" | "network" | "not json") || retry_after(&said).is_some();
     let debt = owed.entry(order.id.clone()).or_insert_with(|| Owed { next: Instant::now(), wait: Duration::from_millis(500), said: String::new(), told: false });
     debt.wait = (debt.wait * 2).min(if passing { MINUTE } else { HOUR }).max(Duration::from_secs(retry_after(&said).unwrap_or(0)));
     debt.next = Instant::now() + debt.wait;
@@ -453,10 +528,13 @@ async fn put_off(bot: &Bot, admins: &[i64], owed: &mut HashMap<String, Owed>, or
         debt.said.clone_from(&said);
     }
     if !passing && !debt.told {
-        debt.told = true;
         let text = format!("Не получается вернуть звёзды: заказ {}, зритель {}, {} ⭐.\nTelegram: {said}\nПробую снова сам, всё реже, пока не получится.", order.id, order.uid, order.stars);
+        // Told only when the word reached someone: if it reached no admin, it is said again with the next try.
         for admin in admins {
-            let _ = bot.call("sendMessage", json!({"chat_id": admin, "text": text}), 10).await;
+            match bot.call("sendMessage", json!({"chat_id": admin, "text": text}), 10).await {
+                Ok(_) => debt.told = true,
+                Err(why_not) => eprintln!("refund {}: the admin {admin} could not be told: {why_not}", order.id),
+            }
         }
     }
 }
@@ -485,26 +563,21 @@ async fn give_back(book: &Book, bot: &Bot, admins: &[i64], owed: &mut HashMap<St
         }
         owed.remove(&order.id);
         // Written before the payer is told, and not passed until it is: the word goes out once, not each second.
-        while !book.given_back(&order.id) {
-            eprintln!("order {}: given back, and that could not be written; nothing else is settled until it is", order.id);
-            tokio::time::sleep(BOOK_WAIT).await;
-        }
         let reason = book.reason(&order.id);
+        written(&order.id, "refunded", || book.given_back(&order.id)).await;
         println!("order given back {} {reason}", order.id);
         let text = format!("Звёзды вернулись: {} ⭐. Сила не сработала: {}.", order.stars, why(&reason));
         let _ = bot.call("sendMessage", json!({"chat_id": order.uid, "text": text}), 20).await;
     }
 }
 
-/// Every second, for good: what is paid goes to the world; what the world refuses is given back.
-pub async fn settle(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, admins: Vec<i64>) {
+/// What is paid goes to the world, every second, for good.
+async fn carry_out_all(hub: &Hub, book: &Book) {
     let mut waiting = None;
-    let mut owed = HashMap::new();
     let mut swept = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        carry_out(&hub, &book, &mut waiting).await;
-        give_back(&book, &bot, &admins, &mut owed).await;
+        carry_out(hub, book, &mut waiting).await;
         if swept.elapsed() >= MINUTE {
             swept = Instant::now();
             let gone = book.sweep();
@@ -515,6 +588,26 @@ pub async fn settle(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, admins: Vec<i64>) 
     }
 }
 
+/// What the world refused is given back, every second, for good.
+async fn give_back_all(book: &Book, bot: &Bot, admins: &[i64]) {
+    let mut owed = HashMap::new();
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        give_back(book, bot, admins, &mut owed).await;
+    }
+}
+
+/// Settles orders, for good. The two halves go side by side: with Telegram slow or out of reach each giving back
+/// takes its twenty seconds, and powers paid for must not wait behind them. An order is never in the hands of
+/// both, since each half takes orders of its own state only.
+pub async fn settle(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, admins: Vec<i64>) {
+    if book.read_only {
+        eprintln!("orders: a server that only follows has no part in money; nothing is settled here");
+        return std::future::pending().await;
+    }
+    tokio::join!(carry_out_all(&hub, &book), give_back_all(&book, &bot, &admins));
+}
+
 const HELLO: &str = "Это живой остров. Олени, лисы, волки, зайцы и тетерева живут сами по себе, прямо сейчас.\n\nСмотри, голосуй за погоду, бери зверя под опеку. А за звёзды можно вмешаться: ливень или пожар, выводок или мор. Остров может дойти до золотого века. Или погибнуть.";
 const TERMS: &str = "Звёзды меняют только игру: погоду, зверей, землю. Выигрышей и призов нет.\n\nСила срабатывает сразу и видна всем зрителям под твоим именем. Не сработала — звёзды возвращаются сами.";
 
@@ -522,7 +615,7 @@ const TERMS: &str = "Звёзды меняют только игру: погод
 /// crowd writing to the bot must not grow a queue without end.
 const GREETINGS: usize = 256;
 const GREETERS: usize = 6;
-/// One chat is answered this often at most.
+/// One chat is greeted this often at most.
 const GREET_EVERY: Duration = Duration::from_secs(5);
 
 /// Writes down a payment Telegram tells of. False when it could not be written: Telegram must then not be told
@@ -546,28 +639,150 @@ fn payment(book: &Book, message: &Value, payment: &Value) -> bool {
     written.is_some()
 }
 
-/// Answers Telegram's question whether a payment may go through. It must be answered within ten seconds, so
-/// nothing slow stands before it, and one answer lost on the way is sent once more.
-async fn let_through(hub: &Hub, book: &Book, bot: &Bot, query: &Value) {
+const UPDATING: &str = "Остров как раз обновляется. Попробуй через минуту";
+
+/// Why a payment Telegram asks about must not be let through; None when it may be. Looks into the book, and so
+/// may wait for it.
+fn judge(hub: &Hub, book: &Book, query: &Value) -> Option<&'static str> {
     let wanted = book.unpaid(query["invoice_payload"].as_str().unwrap_or_default());
-    let mut why_not = hub.now.read().map_or(Some("Остров как раз обновляется. Попробуй через минуту"), |now| refusal(&now, unix(), wanted.as_ref(), &query["currency"], &query["total_amount"]));
+    let why_not = hub.now.read().map_or(Some(UPDATING), |now| refusal(&now, unix(), wanted.as_ref(), &query["currency"], &query["total_amount"]));
     // Stars are let through only into a book that takes writes just now: the payment has to be written into it.
-    if why_not.is_none() && !book.set("asked", &unix().to_string()) {
-        why_not = Some("Остров как раз обновляется. Попробуй через минуту");
-    }
-    let mut body = json!({"pre_checkout_query_id": query["id"], "ok": why_not.is_none()});
+    why_not.or_else(|| (!book.set("asked", &unix().to_string())).then_some(UPDATING))
+}
+
+/// Answers Telegram's question whether a payment may go through. Whatever the book or Telegram does, it is over
+/// in `ANSWERED_IN`: a book that keeps it waiting is a "no", with which no stars are taken, and an answer lost on
+/// the way is sent again while there is time.
+async fn let_through(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, query: Value) {
+    let until = Instant::now() + ANSWERED_IN;
+    let asked = query["id"].clone();
+    let judged = tokio::task::spawn_blocking(move || judge(&hub, &book, &query));
+    let why_not = match tokio::time::timeout(JUDGED_IN, judged).await {
+        Ok(Ok(why_not)) => why_not,
+        _ => Some(UPDATING),
+    };
+    let mut body = json!({"pre_checkout_query_id": asked, "ok": why_not.is_none()});
     if let Some(why_not) = why_not {
         body["error_message"] = json!(format!("{why_not}: звёзды не списаны."));
     }
-    for _ in 0..2 {
-        match bot.call("answerPreCheckoutQuery", body.clone(), 4).await {
-            Err(said) if said == "timeout" || said == "network" => eprintln!("bot: the answer to a payment's question did not get through ({said})"),
-            Err(said) => {
-                eprintln!("bot: answerPreCheckoutQuery: {said}");
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left < Duration::from_secs(1) {
+            eprintln!("bot: a payment's question went unanswered; Telegram takes no stars for it");
+            return;
+        }
+        let Err(said) = bot.call("answerPreCheckoutQuery", body.clone(), left.as_secs().min(3)).await else { return };
+        eprintln!("bot: answerPreCheckoutQuery: {said}");
+        let pause = match (said.as_str(), retry_after(&said)) {
+            (_, Some(seconds)) => Duration::from_secs(seconds),
+            ("timeout" | "network" | "not json", None) => Duration::from_millis(300),
+            _ => return,
+        };
+        tokio::time::sleep(pause.min(until.saturating_duration_since(Instant::now()))).await;
+    }
+}
+
+/// What the bot has in hand between one word from Telegram and the next.
+struct Desk {
+    hub: Arc<Hub>,
+    book: Arc<Book>,
+    bot: Bot,
+    button: Value,
+    /// The first update not dealt with yet. Asking for it tells Telegram that all before it were taken.
+    offset: i64,
+    /// Updates dealt with that come after a payment not written down: they are sent again with it, and passed by.
+    dealt: HashSet<i64>,
+    greeted: HashMap<i64, Instant>,
+    waiting: Arc<Semaphore>,
+    sending: Arc<Semaphore>,
+}
+
+impl Desk {
+    fn new(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: &str) -> Self {
+        let button = json!({"inline_keyboard": [[{"text": "Смотреть остров", "web_app": {"url": format!("{origin}/")}}]]});
+        let offset = book.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+        Self { hub, book, bot, button, offset, dealt: HashSet::new(), greeted: HashMap::new(), waiting: Arc::new(Semaphore::new(GREETINGS)), sending: Arc::new(Semaphore::new(GREETERS)) }
+    }
+
+    /// Deals with updates in their order and waits for nothing but the book, so that no question about a payment
+    /// stands behind anything slow. False when a payment among them could not be written down: the offset then
+    /// stays before it, and Telegram sends it again. What comes after it is dealt with all the same, except for
+    /// more payments, which would only wait for the same book.
+    fn take(&mut self, updates: &[Value]) -> bool {
+        let mut lost = false;
+        for update in updates {
+            let Some(id) = update["update_id"].as_i64() else { continue };
+            let message = &update["message"];
+            if self.dealt.remove(&id) {
+                // Dealt with when it came the first time.
+            } else if let Some(query) = update.get("pre_checkout_query") {
+                tokio::spawn(let_through(self.hub.clone(), self.book.clone(), self.bot.clone(), query.clone()));
+            } else if let Some(paid) = message.get("successful_payment") {
+                if lost || !payment(&self.book, message, paid) {
+                    lost = true;
+                    continue;
+                }
+            } else {
+                self.greet(message);
+            }
+            if lost {
+                self.dealt.insert(id);
+            } else {
+                // After it is dealt with: a payment is never skipped by a crash.
+                self.offset = id + 1;
+                self.book.set("offset", &self.offset.to_string());
+            }
+        }
+        !lost
+    }
+
+    fn greet(&mut self, message: &Value) {
+        if message["chat"]["type"] != "private" {
+            return;
+        }
+        let text = message["text"].as_str().unwrap_or_default();
+        let chat = message["chat"]["id"].as_i64().unwrap_or(0);
+        self.greeted.retain(|_, at| at.elapsed() < GREET_EVERY);
+        // The terms and the word on payments are asked for by name and always answered: Telegram expects that of
+        // a bot that takes stars. Only a greeting is held to one a chat in a while.
+        let terms = text.starts_with("/terms") || text.starts_with("/paysupport");
+        let words = if terms {
+            json!({"chat_id": chat, "text": TERMS})
+        } else if !text.is_empty() && !self.greeted.contains_key(&chat) {
+            json!({"chat_id": chat, "text": HELLO, "reply_markup": self.button})
+        } else {
+            return;
+        };
+        // Said on a task of its own and never waited for here: a crowd saying hello must not stand between a
+        // payment's question and its answer.
+        if let Ok(place) = self.waiting.clone().try_acquire_owned() {
+            if !terms {
+                self.greeted.insert(chat, Instant::now());
+            }
+            let (bot, sending) = (self.bot.clone(), self.sending.clone());
+            tokio::spawn(async move {
+                let _place = place;
+                if let Ok(_turn) = sending.acquire().await {
+                    let _ = bot.call("sendMessage", words, 5).await;
+                }
+            });
+        }
+    }
+}
+
+/// Learns the bot's name for the page and gives its chats their button, asking until Telegram answers.
+async fn introduce(book: Arc<Book>, bot: Bot, origin: String) {
+    loop {
+        match bot.call("getMe", json!({}), 20).await {
+            Ok(me) => {
+                book.set("bot", me["username"].as_str().unwrap_or_default());
+                let _ = bot.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Остров", "web_app": {"url": format!("{origin}/")}}}), 20).await;
+                println!("bot: @{}", me["username"].as_str().unwrap_or("?"));
                 return;
             }
-            Ok(_) => return,
+            Err(said) => eprintln!("bot: getMe: {said}"),
         }
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
@@ -577,29 +792,20 @@ pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String) {
         println!("bot: no token");
         return;
     }
-    let button = json!({"inline_keyboard": [[{"text": "Смотреть остров", "web_app": {"url": format!("{origin}/")}}]]});
-    let mut offset: i64 = book.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut named = false;
-    let (waiting, sending) = (Arc::new(Semaphore::new(GREETINGS)), Arc::new(Semaphore::new(GREETERS)));
-    let mut greeted: HashMap<i64, Instant> = HashMap::new();
+    if book.read_only {
+        eprintln!("bot: a server that only follows speaks to no one; the bot is not started");
+        return;
+    }
+    let mut desk = Desk::new(hub, book.clone(), bot.clone(), &origin);
+    // On a task of its own: a question about a payment, asked while the server was starting, has seconds left.
+    tokio::spawn(introduce(book, bot.clone(), origin));
     loop {
-        if !named {
-            match bot.call("getMe", json!({}), 20).await {
-                Ok(me) => {
-                    book.set("bot", me["username"].as_str().unwrap_or_default());
-                    let _ = bot.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Остров", "web_app": {"url": format!("{origin}/")}}}), 20).await;
-                    println!("bot: @{}", me["username"].as_str().unwrap_or("?"));
-                    named = true;
-                }
-                Err(said) => {
-                    eprintln!("bot: {said}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    continue;
+        match bot.call("getUpdates", json!({"offset": desk.offset, "timeout": 25, "allowed_updates": ["message", "pre_checkout_query"]}), 40).await {
+            Ok(updates) => {
+                if !desk.take(updates.as_array().map_or(&[][..], Vec::as_slice)) {
+                    tokio::time::sleep(RETAKE).await;
                 }
             }
-        }
-        let updates = match bot.call("getUpdates", json!({"offset": offset, "timeout": 25, "allowed_updates": ["message", "pre_checkout_query"]}), 40).await {
-            Ok(updates) => updates,
             Err(said) => {
                 if said.contains("Conflict") {
                     // Two servers on one token each take some of the updates: a payment may reach the other.
@@ -608,45 +814,7 @@ pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String) {
                     eprintln!("bot: {said}");
                 }
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                continue;
             }
-        };
-        for update in updates.as_array().map_or(&[][..], Vec::as_slice) {
-            if let Some(query) = update.get("pre_checkout_query") {
-                let_through(&hub, &book, &bot, query).await;
-            }
-            let message = &update["message"];
-            if let Some(paid) = message.get("successful_payment") {
-                if !payment(&book, message, paid) {
-                    // Not written, so not taken: the offset stays, and Telegram sends this update again.
-                    tokio::time::sleep(BOOK_WAIT).await;
-                    break;
-                }
-            } else if message["chat"]["type"] == "private" {
-                let text = message["text"].as_str().unwrap_or_default();
-                let chat = message["chat"]["id"].as_i64().unwrap_or(0);
-                let words = if text.starts_with("/terms") || text.starts_with("/paysupport") {
-                    Some(json!({"chat_id": chat, "text": TERMS}))
-                } else {
-                    (!text.is_empty()).then(|| json!({"chat_id": chat, "text": HELLO, "reply_markup": button}))
-                };
-                greeted.retain(|_, at| at.elapsed() < GREET_EVERY);
-                // Said on a task of its own and never waited for here: a crowd saying hello must not stand
-                // between a payment's question and its answer.
-                if let (Some(words), false, Ok(place)) = (words, greeted.contains_key(&chat), waiting.clone().try_acquire_owned()) {
-                    greeted.insert(chat, Instant::now());
-                    let (bot, sending) = (bot.clone(), sending.clone());
-                    tokio::spawn(async move {
-                        let _place = place;
-                        if let Ok(_turn) = sending.acquire().await {
-                            let _ = bot.call("sendMessage", words, 5).await;
-                        }
-                    });
-                }
-            }
-            // After it is dealt with: a payment is never skipped by a crash.
-            offset = update["update_id"].as_i64().unwrap_or(offset) + 1;
-            book.set("offset", &offset.to_string());
         }
     }
 }
@@ -690,6 +858,11 @@ mod tests {
         book.with(|db| db.query_row("SELECT state FROM orders WHERE id=?1", [id], |row| row.get(0))).expect("an order")
     }
 
+    /// Every payment written down: its charge, and the order it is kept as.
+    fn charges(book: &Book) -> Vec<(String, String)> {
+        book.with(|db| db.prepare("SELECT charge, order_id FROM payments ORDER BY charge")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()).expect("payments")
+    }
+
     fn ids(orders: &[Order]) -> Vec<&str> {
         orders.iter().map(|o| o.id.as_str()).collect()
     }
@@ -703,7 +876,7 @@ mod tests {
         assert_eq!(book.paid("a", 7, "charge-1", 25), Some(Paid::Fresh));
         assert_eq!(book.unpaid("a"), None);
         assert_eq!(book.in_state("paid").len(), 2);
-        assert!(book.close("a", "done", "") && book.close("g", "done", "") && !book.close("nobody", "done", ""));
+        assert_eq!((book.close("a", "done", ""), book.close("g", "done", ""), book.close("nobody", "done", "")), (Some(true), Some(true), Some(false)));
         assert_eq!(book.earned(), (25, 1), "gifts earn nothing");
         assert!(book.set("offset", "5") && book.set("offset", "6"));
         assert_eq!(book.get("offset").as_deref(), Some("6"));
@@ -729,7 +902,7 @@ mod tests {
         // The earlier server reads these columns as text: none may be NULL in a row made here.
         let nulls: i64 = book.with(|db| db.query_row("SELECT COUNT(*) FROM orders WHERE name IS NULL OR power IS NULL OR species IS NULL OR reason IS NULL AND state='back'", [], |row| row.get(0))).expect("a count");
         assert_eq!(nulls, 0);
-        assert!(book.given_back("a:c2"));
+        assert_eq!((book.given_back("a:c2"), book.given_back("nobody")), (Some(true), Some(false)));
         assert_eq!((state(&book, "a:c2").as_str(), book.reason("a:c2").as_str()), ("refunded", "twice"));
         assert_eq!(book.earned(), (0, 0), "nothing given back was earned");
     }
@@ -745,9 +918,10 @@ mod tests {
         assert!(book.unpaid("a").is_some(), "it reads");
         assert_eq!(book.paid("a", 7, "c1", 25), None, "not written is not 'paid before'");
         assert!(!payment(&book, &message, &paid), "so Telegram is not told it was taken");
-        assert!(!book.close("a", "done", "") && !book.given_back("a") && !book.set("offset", "9") && !book.make(&order("b", false)));
+        assert_eq!((book.close("a", "done", ""), book.given_back("a")), (None, None), "not written is not 'no such order'");
+        assert!(!book.set("offset", "9") && !book.make(&order("b", false)));
         assert_eq!(book.begin("a"), None, "and the world is not asked");
-        assert_eq!(state(&book, "a"), "new");
+        assert_eq!((state(&book, "a").as_str(), charges(&book)), ("new", Vec::new()));
         sql(&book, "PRAGMA query_only=OFF");
         assert!(payment(&book, &message, &paid), "sent again by Telegram, it is taken");
         assert_eq!(ids(&book.in_state("paid")), ["a"]);
@@ -787,7 +961,7 @@ mod tests {
         assert_eq!((book.begin("a"), book.begin("a")), (Some(1), Some(2)));
         assert_eq!(book.begin("b"), Some(0), "not while the one before it is open");
         assert_eq!(book.begun().as_deref(), Some("a"));
-        assert!(book.close("a", "done", ""));
+        assert_eq!(book.close("a", "done", ""), Some(true));
         assert_eq!((book.begin("b"), book.begun().as_deref()), (Some(1), Some("b")));
     }
 
@@ -808,6 +982,8 @@ mod tests {
         assert!(refusal(&now, 1005, Some(&litter(1)), &xtr, &json!(60)).is_some(), "no foxes left");
         assert_eq!(unfit(&now, Power::Ark, Kind::of(1)), None, "an ark is for a kind that is gone");
         assert!(unfit(&now, Power::Plague, Kind::of(1)).is_some());
+        assert_eq!(unfit(&Now::default(), Power::Plague, Kind::of(1)), None, "a world not heard of yet is not an empty one");
+        assert!(refusal(&Now::default(), 1005, Some(&litter(1)), &xtr, &json!(60)).is_some(), "but no payment is let through on it");
         assert_eq!((retry_after("Too Many Requests: retry after 35"), retry_after("Bad Request: CHARGE_ID_INVALID")), (Some(35), None));
     }
 
@@ -880,6 +1056,28 @@ mod tests {
     }
 
     #[test]
+    fn an_order_gone_from_the_book_or_no_longer_readable_holds_no_other_up() {
+        let book = book("gone");
+        assert!(book.make(&order("a", true)) && book.make(&order("b", true)) && book.make(&order("c", true)));
+        sql(&book, "UPDATE orders SET paid=1 WHERE id='a'; UPDATE orders SET paid=2 WHERE id='b'; UPDATE orders SET paid=3 WHERE id='c'");
+        // A row taken away by hand while it is being settled: closing it finds nothing, and does not wait.
+        sql(&book, "DELETE FROM orders WHERE id='a'");
+        wait(close(&book, "a", "done", ""));
+        wait(written("a", "refunded", || book.given_back("a")));
+        // An order asked of the world, then made unreadable by hand before its answer was written.
+        assert_eq!(book.begin("b"), Some(1));
+        sql(&book, "UPDATE orders SET stars=NULL WHERE id='b'");
+        let (hub, cast) = world(|_| Some(Ok(())));
+        let mut waiting = None;
+        wait(carry_out(&hub, &book, &mut waiting));
+        assert_eq!((state(&book, "b").as_str(), book.reason("b").as_str(), state(&book, "c").as_str()), ("back", "late", "paid"), "the world did not carry it out: it is closed, not cast");
+        wait(carry_out(&hub, &book, &mut waiting));
+        assert_eq!(state(&book, "c"), "done", "and the order behind it has its turn");
+        assert_eq!(cast.try_iter().collect::<Vec<_>>(), ["c"]);
+        assert!(book.in_state("back").is_empty(), "what cannot be read is given back by a person, not by itself");
+    }
+
+    #[test]
     fn an_order_the_world_did_carry_out_is_done_however_often_it_was_asked() {
         let book = book("carried");
         assert!(book.make(&order("a", true)));
@@ -895,5 +1093,306 @@ mod tests {
         wait(carry_out(&hub, &book, &mut waiting));
         assert_eq!(state(&book, "a"), "done", "asked whether it was carried out, the world says yes: no stars go back");
         assert_eq!(cast.try_iter().count(), 1, "and it is not cast again");
+    }
+
+    #[test]
+    fn a_payment_is_known_by_its_charge_whatever_became_of_its_order() {
+        let book = book("charge");
+        assert!(book.make(&order("a", false)) && book.make(&order("b", false)));
+        assert_eq!((book.paid("a", 7, "c1", 25), book.paid("a", 8, "c2", 25)), (Some(Paid::Fresh), Some(Paid::Back)));
+        let pair = |charge: &str, order: &str| (charge.to_owned(), order.to_owned());
+        assert_eq!(charges(&book), [pair("c1", "a"), pair("c2", "a:c2")]);
+        // Told of again when its order is done, given back, or taken out of the book by hand: nothing moves.
+        assert_eq!((book.close("a", "done", ""), book.given_back("a:c2")), (Some(true), Some(true)));
+        assert_eq!((book.paid("a", 7, "c1", 25), book.paid("a", 8, "c2", 25)), (Some(Paid::Again), Some(Paid::Again)));
+        assert_eq!((state(&book, "a").as_str(), state(&book, "a:c2").as_str()), ("done", "refunded"));
+        sql(&book, "DELETE FROM orders WHERE id IN ('a', 'a:c2')");
+        assert_eq!((book.paid("a", 7, "c1", 25), book.paid("a", 8, "c2", 25)), (Some(Paid::Again), Some(Paid::Again)));
+        assert_eq!(book.paid("b", 7, "c1", 25), Some(Paid::Again), "nor does one payment pay for two orders");
+        assert_eq!(state(&book, "b"), "new");
+        assert!(book.in_state("back").is_empty() && book.in_state("paid").is_empty());
+        // No charge named is no name for a payment: two such are two.
+        assert_eq!((book.paid("b", 7, "", 25), book.paid("b", 7, "", 25), book.paid("x", 9, "", 50)), (Some(Paid::Fresh), Some(Paid::Again), Some(Paid::Back)));
+        assert_eq!(charges(&book).len(), 2);
+    }
+
+    #[test]
+    fn the_payments_of_an_earlier_book_are_known_too() {
+        let path = std::env::temp_dir().join(format!("island-book-earlier-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // The table as the first server made it, with the rows it left: a kind by its name, words not there.
+        Connection::open(&path)
+            .and_then(|db| {
+                db.execute_batch(
+                    "CREATE TABLE orders (id TEXT PRIMARY KEY, uid INTEGER, name TEXT, power TEXT, species TEXT, stars INTEGER,
+                         state TEXT, gift INTEGER DEFAULT 0, charge TEXT, made REAL, paid REAL, settled REAL, reason TEXT);
+                     CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT);
+                     INSERT INTO kv VALUES ('offset', '77');
+                     INSERT INTO orders VALUES ('old', 5, 'Аня', 'litter', 'deer', 50, 'done', 0, 'c0', 1.0, 2.0, 3.0, NULL);
+                     INSERT INTO orders VALUES ('gift', 5, NULL, 'rain', NULL, 25, 'done', 1, NULL, 1.0, 2.0, 3.0, NULL);
+                     INSERT INTO orders VALUES ('open', 5, 'Аня', 'rain', NULL, 25, 'new', 0, NULL, 1.0, NULL, NULL, NULL);",
+                )
+            })
+            .expect("an earlier book");
+        for time in ["first", "second"] {
+            let book = Book::open(&path).expect("it opens");
+            assert_eq!(charges(&book), [("c0".to_owned(), "old".to_owned())], "opened the {time} time");
+            assert_eq!((book.earned(), book.get("offset").as_deref()), ((50, 1), Some("77")));
+            assert_eq!(book.paid("old", 5, "c0", 50), Some(Paid::Again));
+            assert!(book.in_state("back").is_empty());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Telegram as the bot meets it, on this machine: every call is kept, and answered as the test says. A call
+    /// answered "hang" is never answered.
+    struct Telegram {
+        bot: Bot,
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+    }
+
+    impl Telegram {
+        async fn new(said: impl Fn(&str, &Value) -> Result<Value, String> + Send + Sync + 'static) -> Self {
+            let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+            let (kept, said) = (calls.clone(), Arc::new(said));
+            let answer = move |uri: axum::http::Uri, axum::Json(body): axum::Json<Value>| {
+                let (kept, said) = (kept.clone(), said.clone());
+                async move {
+                    let method = uri.path().rsplit('/').next().unwrap_or_default().to_owned();
+                    let told = said(&method, &body);
+                    kept.lock().expect("the calls").push((method, body));
+                    axum::Json(match told {
+                        Ok(result) => json!({"ok": true, "result": result}),
+                        Err(hang) if hang == "hang" => std::future::pending().await,
+                        Err(why) => json!({"ok": false, "description": why}),
+                    })
+                }
+            };
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a port");
+            let address = listener.local_addr().expect("an address");
+            tokio::spawn(axum::serve(listener, axum::Router::new().fallback(answer)).into_future());
+            Self { bot: Bot::of_a_test(format!("http://{address}")), calls }
+        }
+
+        /// What was sent under this method so far.
+        fn sent(&self, method: &str) -> Vec<Value> {
+            self.calls.lock().expect("the calls").iter().filter(|(called, _)| called == method).map(|(_, body)| body.clone()).collect()
+        }
+
+        /// Waits until this many calls of the method came, and says them all.
+        async fn heard(&self, method: &str, many: usize) -> Vec<Value> {
+            let until = Instant::now() + Duration::from_secs(9);
+            while self.sent(method).len() < many && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.sent(method)
+        }
+    }
+
+    fn payment_update(id: i64, order: &str, charge: &str) -> Value {
+        json!({"update_id": id, "message": {"from": {"id": 7}, "chat": {"id": 7, "type": "private"}, "successful_payment": {"currency": "XTR", "total_amount": 25, "invoice_payload": order, "telegram_payment_charge_id": charge}}})
+    }
+
+    fn question_update(id: i64, order: &str) -> Value {
+        json!({"update_id": id, "pre_checkout_query": {"id": format!("q{id}"), "from": {"id": 7}, "currency": "XTR", "total_amount": 25, "invoice_payload": order}})
+    }
+
+    /// A hub whose world told of itself just now.
+    fn awake(hub: Hub) -> Arc<Hub> {
+        if let Ok(mut now) = hub.now.write() {
+            (now.at, now.counts) = (unix() as f64, [5; 5]);
+        }
+        Arc::new(hub)
+    }
+
+    fn shared(name: &str) -> (Arc<Book>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("island-book-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        (Arc::new(Book::open(&path).expect("a book")), path)
+    }
+
+    #[test]
+    fn a_payment_told_of_again_after_a_crash_is_cast_once_and_never_given_back() {
+        let (book, path) = shared("redelivered");
+        assert!(book.make(&order("a", false)));
+        let (hub, cast) = world(|_| Some(Ok(())));
+        let hub = awake(hub);
+        wait(async {
+            let telegram = Telegram::new(|_, _| Ok(json!(true))).await;
+            let update = [payment_update(5, "a", "c1")];
+            let mut desk = Desk::new(hub.clone(), book.clone(), telegram.bot.clone(), "");
+            assert!(desk.take(&update));
+            assert_eq!((desk.offset, book.get("offset").as_deref()), (6, Some("6")));
+            // The server fell after the payment was written and before the offset was; and once more after the
+            // power was carried out.
+            for state_then in ["paid", "done"] {
+                assert!(book.set("offset", "5"));
+                let mut desk = Desk::new(hub.clone(), book.clone(), telegram.bot.clone(), "");
+                assert!(desk.take(&update));
+                assert_eq!((desk.offset, state(&book, "a").as_str()), (6, state_then));
+                carry_out(&hub, &book, &mut None).await;
+                give_back(&book, &telegram.bot, &[], &mut HashMap::new()).await;
+            }
+            assert!(telegram.sent("refundStarPayment").is_empty());
+        });
+        assert_eq!(cast.try_iter().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(book.earned(), (25, 1));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_payment_not_written_is_asked_for_again_and_holds_no_question_up() {
+        let (book, path) = shared("lost");
+        assert!(book.make(&order("a", false)) && book.make(&order("b", false)) && book.make(&order("c", false)));
+        let (hub, _cast) = world(|_| Some(Ok(())));
+        let hub = awake(hub);
+        wait(async {
+            let telegram = Telegram::new(|_, _| Ok(json!(true))).await;
+            let mut desk = Desk::new(hub, book.clone(), telegram.bot.clone(), "");
+            let updates = [question_update(1, "a"), payment_update(2, "a", "c1"), question_update(3, "b"), payment_update(4, "c", "c2")];
+            assert!(desk.take(&updates[..1]));
+            assert_eq!(telegram.heard("answerPreCheckoutQuery", 1).await, [json!({"pre_checkout_query_id": "q1", "ok": true})]);
+            sql(&book, "PRAGMA query_only=ON");
+            assert!(!desk.take(&updates[1..]));
+            assert_eq!(desk.offset, 2, "Telegram is not told the payment was taken");
+            let told = telegram.heard("answerPreCheckoutQuery", 2).await;
+            assert_eq!((&told[1]["pre_checkout_query_id"], &told[1]["ok"]), (&json!("q3"), &json!(false)), "answered, and with no: the book takes no writes");
+            sql(&book, "PRAGMA query_only=OFF");
+            assert!(desk.take(&updates[1..]), "all of it is sent again");
+            assert_eq!((desk.offset, ids(&book.in_state("paid"))), (5, vec!["a", "c"]));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(telegram.sent("answerPreCheckoutQuery").len(), 2, "a question already answered is not answered twice");
+            assert!(desk.dealt.is_empty());
+        });
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_payment_question_is_answered_in_time_whatever_the_bot_and_the_book_are_doing() {
+        let (book, path) = shared("intime");
+        assert!(book.make(&order("a", false)));
+        let (hub, _cast) = world(|_| Some(Ok(())));
+        let hub = awake(hub);
+        wait(async {
+            // Greetings and the terms hang for ever, and the first answer to a payment's question is lost.
+            let lost = std::sync::atomic::AtomicBool::new(true);
+            let telegram = Telegram::new(move |method, _| match method {
+                "sendMessage" => Err("hang".to_owned()),
+                "answerPreCheckoutQuery" if lost.swap(false, Ordering::Relaxed) => Err("Too Many Requests: retry after 1".to_owned()),
+                _ => Ok(json!(true)),
+            })
+            .await;
+            let mut desk = Desk::new(hub, book.clone(), telegram.bot.clone(), "");
+            let mut updates: Vec<Value> = (1..=40).map(|n| json!({"update_id": n, "message": {"chat": {"id": n, "type": "private"}, "text": if n % 2 == 0 { "/start" } else { "/terms" }}})).collect();
+            updates.push(question_update(41, "a"));
+            let began = Instant::now();
+            assert!(desk.take(&updates));
+            let told = telegram.heard("answerPreCheckoutQuery", 2).await;
+            assert_eq!((told.len(), &told[1]["ok"]), (2, &json!(true)));
+            assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+            // Another process holds the book and does not let go: no stars are taken into it.
+            let holder = Connection::open(&path).expect("the book");
+            holder.execute_batch("BEGIN EXCLUSIVE").expect("held");
+            let began = Instant::now();
+            tokio::spawn(let_through(desk.hub.clone(), book.clone(), telegram.bot.clone(), question_update(42, "a")["pre_checkout_query"].clone()));
+            let told = telegram.heard("answerPreCheckoutQuery", 3).await;
+            assert_eq!((told.len(), &told[2]["ok"]), (3, &json!(false)));
+            assert!(began.elapsed() < ANSWERED_IN, "{:?}", began.elapsed());
+        });
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_giving_back_refused_is_tried_again_and_its_people_are_told_once() {
+        let book = book("refund");
+        assert_eq!((book.paid("x", 7, "c1", 25), book.paid("y", 8, "c2", 50)), (Some(Paid::Back), Some(Paid::Back)));
+        wait(async {
+            let poor = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let still = poor.clone();
+            let telegram = Telegram::new(move |method, body| match (method, body["telegram_payment_charge_id"].as_str()) {
+                ("refundStarPayment", Some("c2")) => Err("Bad Request: CHARGE_ALREADY_REFUNDED".to_owned()),
+                ("refundStarPayment", _) if still.load(Ordering::Relaxed) => Err("Bad Request: BALANCE_TOO_LOW".to_owned()),
+                _ => Ok(json!(true)),
+            })
+            .await;
+            let mut owed = HashMap::new();
+            give_back(&book, &telegram.bot, &[1], &mut owed).await;
+            assert_eq!((state(&book, "x:c1").as_str(), state(&book, "y:c2").as_str()), ("back", "refunded"), "one that waits does not hold the next");
+            give_back(&book, &telegram.bot, &[1], &mut owed).await;
+            assert_eq!(telegram.sent("refundStarPayment").len(), 2, "not tried again before its time");
+            let hurry = |owed: &mut HashMap<String, Owed>| owed.values_mut().for_each(|debt| debt.next = Instant::now());
+            hurry(&mut owed);
+            give_back(&book, &telegram.bot, &[1], &mut owed).await;
+            poor.store(false, Ordering::Relaxed);
+            hurry(&mut owed);
+            give_back(&book, &telegram.bot, &[1], &mut owed).await;
+            give_back(&book, &telegram.bot, &[1], &mut owed).await;
+            assert_eq!((state(&book, "x:c1").as_str(), owed.len(), telegram.sent("refundStarPayment").len()), ("refunded", 0, 4));
+            let to = |who: i64| telegram.sent("sendMessage").iter().filter(|body| body["chat_id"] == who).count();
+            assert_eq!((to(1), to(7), to(8)), (1, 1, 1));
+        });
+    }
+
+    #[test]
+    fn a_giving_back_that_hangs_does_not_keep_a_paid_power_waiting() {
+        let (book, path) = shared("hang");
+        assert_eq!(book.paid("x", 7, "c1", 25), Some(Paid::Back));
+        assert!(book.make(&order("a", false)));
+        assert_eq!(book.paid("a", 7, "c2", 25), Some(Paid::Fresh));
+        let (hub, cast) = world(|_| Some(Ok(())));
+        wait(async {
+            let telegram = Telegram::new(|_, _| Err("hang".to_owned())).await;
+            // The first power is on its way before the first giving back is; the second is paid while that hangs.
+            let settling = tokio::spawn(settle(Arc::new(hub), book.clone(), telegram.bot.clone(), Vec::new()));
+            assert_eq!(telegram.heard("refundStarPayment", 1).await.len(), 1);
+            assert!(book.make(&order("b", true)));
+            let until = Instant::now() + Duration::from_secs(9);
+            while state(&book, "b") != "done" && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            settling.abort();
+        });
+        assert_eq!((state(&book, "a").as_str(), state(&book, "b").as_str(), state(&book, "x:c1").as_str()), ("done", "done", "back"));
+        assert_eq!(cast.try_iter().collect::<Vec<_>>(), ["a", "b"]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_power_this_server_does_not_know_is_given_back_only_if_it_was_not_carried_out() {
+        let book = book("later");
+        assert!(book.make(&Order { power: "aurora".to_owned(), ..order("a", true) }) && book.make(&Order { power: "aurora".to_owned(), ..order("b", true) }));
+        sql(&book, "UPDATE orders SET paid=1 WHERE id='a'; UPDATE orders SET paid=2 WHERE id='b'");
+        // A later server asked the world for the first, the world carried it out, and that was not written.
+        assert_eq!(book.begin("a"), Some(1));
+        let (hub, _cast) = world(|_| Some(Ok(())));
+        let (reply, answer) = oneshot::channel();
+        assert!(hub.send(Ask::Cast { order: "a".to_owned(), power: Power::Rain, kind: None, by: String::new(), reply }));
+        assert_eq!(wait(answer), Ok(Ok(())));
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!((state(&book, "a").as_str(), state(&book, "b").as_str(), book.reason("b").as_str()), ("done", "back", "unknown"));
+    }
+
+    #[test]
+    fn a_server_that_follows_reads_the_book_and_has_no_part_in_money() {
+        let (kept, path) = shared("followed");
+        assert!(kept.make(&order("a", true)) && kept.set("targets", "[]"));
+        assert_eq!(kept.paid("x", 7, "c1", 25), Some(Paid::Back));
+        let (hub, cast) = world(|_| Some(Ok(())));
+        let hub = awake(hub);
+        let book = Arc::new(Book::followed(&path).expect("the book"));
+        assert_eq!(book.get("targets").as_deref(), Some("[]"));
+        assert!(!book.set("offset", "9") && !book.make(&order("b", true)));
+        assert_eq!((book.paid("y", 7, "c9", 25), book.close("a", "done", ""), book.begin("a"), book.sweep()), (None, None, None, 0));
+        wait(async {
+            let telegram = Telegram::new(|_, _| Ok(json!([]))).await;
+            // Even started by mistake and with a token, neither of the two that deal with money does anything.
+            let both = async { tokio::join!(settle(hub.clone(), book.clone(), telegram.bot.clone(), vec![1]), super::bot(hub.clone(), book.clone(), telegram.bot.clone(), String::new())) };
+            assert!(tokio::time::timeout(Duration::from_millis(2500), both).await.is_err());
+            assert!(telegram.calls.lock().expect("the calls").is_empty());
+        });
+        assert_eq!(cast.try_iter().count(), 0);
+        assert_eq!((state(&kept, "a").as_str(), state(&kept, "x:c1").as_str(), charges(&kept).len()), ("paid", "back", 1));
+        assert!(Book::followed(&path.with_extension("none")).is_err(), "a book that is not there is not made");
+        let _ = std::fs::remove_file(path);
     }
 }

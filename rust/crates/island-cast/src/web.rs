@@ -12,8 +12,8 @@ use crate::art;
 use crate::hub::{unix, Ask, Hub};
 use crate::pay::{Book, Order};
 use crate::tg::{Bot, Person};
-use axum::extract::{DefaultBodyLimit, Path as Route, RawQuery, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as Route, State};
+use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -47,24 +47,21 @@ const BILL_AGE: u64 = 600;
 /// The page's own files, without any one of which a viewer sees nothing.
 const PAGE: [&str; 4] = ["assets/app.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
 
-/// An invoice a viewer asked for and has not paid yet.
+/// An invoice a viewer asked for and has not paid yet: its order's number, and when it was asked for.
 struct Bill {
     order: String,
     at: u64,
-    what: (Power, Option<Kind>),
-    /// Its link, once Telegram has given one.
-    link: String,
 }
 
-/// What to do when a viewer asks for an invoice.
+/// What came of a viewer's ask for an invoice.
 #[derive(Debug, PartialEq, Eq)]
 enum Billing {
-    /// They hold one for this very thing: here is its link again.
-    Same(String),
-    /// They hold too many that nobody has paid.
-    Refused,
-    /// A new one, now held against them.
-    New,
+    /// Its order is in the book and is held against them until it is paid or grows old.
+    Made,
+    /// They hold as many unpaid as a viewer may.
+    Full,
+    /// The book did not take the order.
+    Failed,
 }
 
 pub struct App {
@@ -158,19 +155,29 @@ impl App {
     /// the player's switch as the admins left it. An error when the page, a picture or the video's font is not
     /// there: said once at the start, and not found out by viewers.
     pub fn new(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, admins: HashSet<i64>, origin: String, data: PathBuf, game: &Path) -> Result<Self, String> {
-        let (files, index, build) = read_page(game, &origin)?;
+        let read = read_page(game, &origin)?;
         // The video and the preview picture read the same pictures and a font, each on its own thread that gives
         // up without them: they are tried here, where giving up stops the server.
         art::load(game).map_err(|e| format!("web: the game's pictures: {e}"))?;
         art::pen().map_err(|e| format!("web: the font (FONT): {e}"))?;
+        Ok(Self::over(hub, book, bot, admins, data, read))
+    }
+
+    /// The server's state over a page already read.
+    fn over(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, admins: HashSet<i64>, data: PathBuf, (files, index, build): Read) -> Self {
         // The stream addresses read from the book are held to today's rule for an address, whatever rule they
-        // were saved under: they go into ffmpeg's line as they are.
+        // were saved under: they go into ffmpeg's line as they are. One left out is said, by how many and never
+        // by its words, or a platform would go dark at a restart with nothing to say why.
         if let Ok(mut targets) = hub.targets.write() {
+            let saved = targets.len();
             targets.retain(|target| target_ok(target));
             targets.truncate(TARGETS);
+            if targets.len() < saved {
+                eprintln!("web: {} of the {saved} stream addresses saved are not streamed to: not written as an address is, or past the {TARGETS} kept", saved - targets.len());
+            }
         }
         let tv_open = AtomicBool::new(book.get("tv").is_some_and(|on| on == "1"));
-        Ok(Self {
+        Self {
             hub,
             book,
             bot,
@@ -185,7 +192,7 @@ impl App {
             bills: Mutex::new(HashMap::new()),
             swept: AtomicU64::new(0),
             tv_open,
-        })
+        }
     }
 
     /// Whether video is being made just now: by this server, or by one that follows it and writes the video's
@@ -225,24 +232,24 @@ impl App {
         open
     }
 
-    /// A viewer asks for an invoice for `what`; `order` is the new order's number should one be made.
-    fn bill(&self, viewer: i64, order: &str, what: (Power, Option<Kind>)) -> Billing {
+    /// A viewer's order for an invoice goes into the book and is held against them, unless they hold too many
+    /// unpaid. The order is written before it is counted, and both under the one lock: another ask of the same
+    /// viewer's cannot come between the two, find the order not yet in the book and take it for one paid.
+    fn bill(&self, order: &Order) -> Billing {
         let now = unix();
-        let Ok(mut bills) = self.bills.lock() else { return Billing::Refused };
+        let Ok(mut bills) = self.bills.lock() else { return Billing::Failed };
         if bills.len() > 50_000 {
             bills.retain(|_, held| held.iter().any(|bill| now.saturating_sub(bill.at) < BILL_AGE));
         }
-        billing(bills.entry(viewer).or_default(), order, what, now, |order| self.book.unpaid(order).is_some())
-    }
-
-    /// The invoice for `order` has its link, or with none there is no such invoice after all.
-    fn billed(&self, viewer: i64, order: &str, link: Option<&str>) {
-        let Ok(mut bills) = self.bills.lock() else { return };
-        let Some(held) = bills.get_mut(&viewer) else { return };
-        match link {
-            Some(link) => held.iter_mut().filter(|bill| bill.order == order).for_each(|bill| bill.link = link.to_owned()),
-            None => held.retain(|bill| bill.order != order),
+        let held = bills.entry(order.uid).or_default();
+        if !room(held, now, |id| self.book.unpaid(id).is_some()) {
+            return Billing::Full;
         }
+        if !self.book.make(order) {
+            return Billing::Failed;
+        }
+        held.push(Bill { order: order.id.clone(), at: now });
+        Billing::Made
     }
 }
 
@@ -264,19 +271,13 @@ fn page_id(id: &str) -> bool {
     (8..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// What to do when a viewer who holds `held` asks for an invoice for `what`. An invoice paid, or older than
-/// `BILL_AGE`, is held against them no longer; asked for the same thing again they get the link they have, with no
-/// new order and no new call to Telegram; with `BILLS` unpaid they wait. `unpaid` says whether an order still is.
-fn billing(held: &mut Vec<Bill>, order: &str, what: (Power, Option<Kind>), now: u64, unpaid: impl Fn(&str) -> bool) -> Billing {
+/// Whether a viewer who holds `held` may have one more invoice: with `BILLS` unpaid they wait. An invoice paid,
+/// or older than `BILL_AGE`, is held against them no longer; `unpaid` says whether an order still is. Every ask
+/// is an order of its own, also for the very thing they hold an invoice for: one link can be paid more than once,
+/// and of two payments on one order only the first is carried out.
+fn room(held: &mut Vec<Bill>, now: u64, unpaid: impl Fn(&str) -> bool) -> bool {
     held.retain(|bill| now.saturating_sub(bill.at) < BILL_AGE && unpaid(&bill.order));
-    if let Some(same) = held.iter().find(|bill| bill.what == what && !bill.link.is_empty()) {
-        return Billing::Same(same.link.clone());
-    }
-    if held.len() >= BILLS {
-        return Billing::Refused;
-    }
-    held.push(Bill { order: order.to_owned(), at: now, what, link: String::new() });
-    Billing::New
+    held.len() < BILLS
 }
 
 fn bytes(body: Vec<u8>, kind: &'static str, cache: &'static str) -> Response {
@@ -316,22 +317,29 @@ fn exact<T: FromStr + ToString>(text: &str) -> Option<T> {
     text.parse::<T>().ok().filter(|number| number.to_string() == text)
 }
 
+/// Whether an address was written the one way the page writes it: its path `path` letter for letter, and nothing
+/// after a `?`. A handler is given the names in an address with every `%xx` already read, so `%39` for `9` or
+/// `%2E` for `.` would pass each check here as the plain letter does; and to a cache in front each such spelling,
+/// like each `?x`, is one more address to keep the same bytes under.
+fn spelled(uri: &Uri, path: &str) -> bool {
+    uri.path() == path && uri.query().is_none()
+}
+
 /// The sector a file of a stretch is for, from its name `<x>_<y>.json`.
 fn sector_of(name: &str) -> Option<Sector> {
     let (x, y) = name.strip_suffix(".json")?.split_once('_')?;
     Some((exact(x)?, exact(y)?))
 }
 
-async fn file(State(app): State<Arc<App>>, Route(path): Route<String>, RawQuery(query): RawQuery, under: &'static str) -> Response {
-    // An asset comes under its build's number; a picture under its own name. Neither with anything after a `?`:
-    // the page asks with none, and to a cache each `?x` would be one more copy of the same file to keep.
+async fn file(State(app): State<Arc<App>>, Route(path): Route<String>, uri: Uri, under: &'static str) -> Response {
+    // An asset comes under its build's number; a picture under its own name. Each at its one address.
     let found = if under == "assets/" { asset(&path, &app.build) } else { Some((path.as_str(), false)) };
-    let Some((name, versioned)) = found.filter(|_| query.is_none()) else { return missing() };
+    let Some((name, versioned)) = found.filter(|_| spelled(&uri, &format!("/{under}{path}"))) else { return missing() };
     app.files.get(&format!("{under}{name}")).map_or_else(missing, |(body, kind)| bytes(body.clone(), kind, if versioned { FOR_EVER } else { "public, max-age=600" }))
 }
 
-async fn live(State(app): State<Arc<App>>, Route((n, name)): Route<(String, String)>, RawQuery(query): RawQuery) -> Response {
-    let Some(stretch) = exact(&n).filter(|_| query.is_none()).and_then(|n| app.hub.stretch(n)) else { return missing() };
+async fn live(State(app): State<Arc<App>>, Route((n, name)): Route<(String, String)>, uri: Uri) -> Response {
+    let Some(stretch) = exact(&n).filter(|_| spelled(&uri, &format!("/live/{n}/{name}"))).and_then(|n| app.hub.stretch(n)) else { return missing() };
     if name == "beat.json" {
         return bytes(stretch.beat_json.clone(), "application/json", FOR_EVER);
     }
@@ -363,8 +371,9 @@ fn tv_name(name: &str) -> Option<bool> {
     if name == "live.m3u8" { Some(true) } else { name.strip_suffix(".ts").is_some_and(piece).then_some(false) }
 }
 
-async fn tv(State(app): State<Arc<App>>, Route(name): Route<String>) -> Response {
-    let Some(list) = tv_name(&name) else { return missing() };
+async fn tv(State(app): State<Arc<App>>, Route(name): Route<String>, uri: Uri) -> Response {
+    // A piece is kept by a cache for a minute: it too has one address, and a player asks by no other.
+    let Some(list) = tv_name(&name).filter(|_| spelled(&uri, &format!("/tv/{name}"))) else { return missing() };
     // Making video takes most of the server's processors, and whoever asks here is unknown: nothing asked here
     // starts it unless the admins have opened the player, and then only the list does, which a player that is
     // watching asks for every two seconds.
@@ -459,32 +468,24 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 return say(StatusCode::CONFLICT, why);
             }
             let id = hex::encode(&Sha256::digest(format!("{}{}{:?}", person.id, unix(), std::time::Instant::now()))[..8]);
-            // An invoice costs an order kept in the book and a call to Telegram in the bot's name, and asking is
-            // free: a viewer holds only so many unpaid, and one asked for again is the one they have.
-            if !gift {
-                match app.bill(person.id, &id, (power, kind)) {
-                    Billing::Same(link) => return done(json!({"link": link})),
-                    Billing::Refused => return say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов. Оплати один из них или загляни через десять минут"),
-                    Billing::New => {}
-                }
-            }
             let order = Order { id: id.clone(), uid: person.id, name: person.name, power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars: power.stars(), gift, charge: None };
-            if !app.book.make(&order) {
-                app.billed(person.id, &id, None);
-                return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту");
-            }
             if gift {
-                return done(json!({"ok": true, "link": "dev"}));
+                return if app.book.make(&order) { done(json!({"ok": true, "link": "dev"})) } else { say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
+            }
+            // An invoice costs an order kept in the book and a call to Telegram in the bot's name, and asking is
+            // free: a viewer holds only so many unpaid.
+            match app.bill(&order) {
+                Billing::Made => {}
+                Billing::Full => return say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут"),
+                Billing::Failed => return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
             }
             let (label, note) = power.words();
             let invoice = json!({"title": label, "description": note, "payload": id, "currency": "XTR", "prices": [{"label": label, "amount": power.stars()}]});
             match app.bot.call("createInvoiceLink", invoice, 20).await {
-                Ok(Value::String(link)) => {
-                    app.billed(person.id, &id, Some(&link));
-                    done(json!({"link": link}))
-                }
+                Ok(Value::String(link)) => done(json!({"link": link})),
+                // The order stays in the book and stays held against them: while Telegram refuses or is slow,
+                // asking it again and again is the very thing to be held back.
                 refused => {
-                    app.billed(person.id, &id, None);
                     eprintln!("invoice: {}", refused.err().unwrap_or_else(|| "no link".to_owned()));
                     say(StatusCode::BAD_GATEWAY, "Telegram не ответил, попробуй ещё раз")
                 }
@@ -492,20 +493,28 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         }
         "streams" if admin => {
             // Where the video goes: each an address a platform gave for streaming to, with its key in it.
-            // Those not taken are told back by their place in what was sent, never by their words: a line that
-            // is no address may still have a key in it.
+            // The page sends its field line by line, the empty lines too, so that one not taken is told back
+            // by its number in the field, never by its words: a line that is no address may still have a key in it.
             let mut refused: Vec<usize> = Vec::new();
             if let Some(list) = body["targets"].as_array() {
                 let mut targets: Vec<String> = Vec::new();
                 for (line, given) in list.iter().enumerate() {
-                    match given.as_str().map(str::trim).filter(|target| target_ok(target) && targets.len() < TARGETS) {
+                    let given = given.as_str().map(str::trim);
+                    if given == Some("") {
+                        continue;
+                    }
+                    match given.filter(|target| target_ok(target) && targets.len() < TARGETS) {
                         Some(target) => targets.push(target.to_owned()),
                         None => refused.push(line + 1),
                     }
                 }
-                app.book.set("targets", &serde_json::to_string(&targets).unwrap_or_default());
-                if let Ok(mut now) = app.hub.targets.write() {
-                    *now = targets;
+                // With one line not taken nothing is changed: to save the rest would end the broadcast to the
+                // platform whose line had the slip in it.
+                if refused.is_empty() {
+                    app.book.set("targets", &serde_json::to_string(&targets).unwrap_or_default());
+                    if let Ok(mut now) = app.hub.targets.write() {
+                        *now = targets;
+                    }
                 }
             }
             // Whether a player at /tv/ may have video made for it when it goes to no platform.
@@ -515,7 +524,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             }
             // Told back without the keys: the platform's name and the key's last letters.
             let shown: Vec<String> = app.hub.targets.read().map(|t| t.iter().map(|target| mask(target)).collect()).unwrap_or_default();
-            done(json!({"targets": shown, "refused": refused, "open": app.tv_open.load(Ordering::Relaxed), "tv": app.hub.tv_on.load(Ordering::Relaxed) == 1}))
+            done(json!({"targets": shown, "refused": refused, "open": app.tv_open.load(Ordering::Relaxed), "tv": app.tv_live()}))
         }
         _ => missing(),
     }
@@ -525,7 +534,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
 /// with. ffmpeg is given all the addresses in one line, parted by `|` with `[…]` before each, and reads a quote
 /// or a backslash as hiding the letter after it: one of those in a pasted key would join the next platform's
 /// address, key and all, onto this one's and send it to this one's server.
-fn target_ok(target: &str) -> bool {
+pub fn target_ok(target: &str) -> bool {
     let rest = target.strip_prefix("rtmp://").or_else(|| target.strip_prefix("rtmps://"));
     target.len() < 400 && rest.is_some_and(|rest| rest.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~:/?&=%@+-".contains(&b)))
 }
@@ -548,8 +557,8 @@ pub fn routes(app: Arc<App>) -> Router {
         .route("/", get(index))
         .route("/now", get(now))
         .route("/live/{n}/{name}", get(live))
-        .route("/art/{*path}", get(|state, path, query| file(state, path, query, "art/")))
-        .route("/assets/{*path}", get(|state, path, query| file(state, path, query, "assets/")))
+        .route("/art/{*path}", get(|state, path, uri| file(state, path, uri, "art/")))
+        .route("/assets/{*path}", get(|state, path, uri| file(state, path, uri, "assets/")))
         .route("/tv/{name}", get(tv))
         .route("/og.png", get(preview))
         .route("/api/health", get(health))
@@ -584,6 +593,11 @@ pub fn keep_preview(app: &Arc<App>, game: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::Stretch;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, Request};
+    use island_core::feed::Beat;
+    use tower::ServiceExt;
 
     #[test]
     fn a_stream_address_is_shown_without_its_key() {
@@ -679,28 +693,23 @@ mod tests {
 
     #[test]
     fn a_viewer_holds_only_so_many_unpaid_invoices() {
-        let (rain, ark) = (Power::Rain, Power::Ark);
-        let mut held = Vec::new();
+        let bill = |order: &str, at: u64| Bill { order: order.to_owned(), at };
         let all_unpaid = |_: &str| true;
-        assert_eq!(billing(&mut held, "o1", (rain, None), 1000, all_unpaid), Billing::New);
-        // Before Telegram has given its link the first is not handed out again, and it counts.
-        assert_eq!(billing(&mut held, "o2", (rain, None), 1001, all_unpaid), Billing::New);
-        held[0].link = "https://t.me/$one".to_owned();
-        assert_eq!(billing(&mut held, "o3", (rain, None), 1002, all_unpaid), Billing::Same("https://t.me/$one".to_owned()), "the same wish, the same invoice");
-        assert_eq!(held.len(), 2, "and no new order for it");
-        // Another thing is another invoice, up to the most held at once.
-        for (n, kind) in Kind::ALL.iter().take(BILLS - 2).enumerate() {
-            assert_eq!(billing(&mut held, &format!("k{n}"), (ark, Some(*kind)), 1003, all_unpaid), Billing::New);
+        let mut held = Vec::new();
+        for n in 0..BILLS as u64 {
+            assert!(room(&mut held, 1000 + n, all_unpaid), "the {n}th");
+            held.push(bill(&format!("o{n}"), 1000 + n));
         }
-        assert_eq!(billing(&mut held, "o9", (ark, None), 1004, all_unpaid), Billing::Refused);
+        assert!(!room(&mut held, 1010, all_unpaid), "one more than a viewer may hold");
         assert_eq!(held.len(), BILLS);
         // One paid is held against them no more.
-        assert_eq!(billing(&mut held, "o10", (ark, None), 1005, |order| order != "o2"), Billing::New);
-        assert_eq!(billing(&mut held, "o11", (rain, Some(Kind::Fox)), 1006, all_unpaid), Billing::Refused);
-        // Nor is one that has grown old; and the old link is not given again.
-        assert_eq!(billing(&mut held, "o12", (rain, None), 1000 + BILL_AGE, all_unpaid), Billing::New);
-        assert_eq!(billing(&mut held, "o13", (rain, None), 1006 + BILL_AGE, all_unpaid), Billing::New);
-        assert_eq!(held.iter().map(|bill| bill.order.as_str()).collect::<Vec<_>>(), ["o12", "o13"]);
+        assert!(room(&mut held, 1011, |order| order != "o2"));
+        held.push(bill("o9", 1011));
+        assert!(!room(&mut held, 1012, all_unpaid));
+        // Nor is one that has grown old.
+        assert!(!room(&mut held, 999 + BILL_AGE, all_unpaid));
+        assert!(room(&mut held, 1000 + BILL_AGE, all_unpaid));
+        assert_eq!(held.iter().map(|bill| bill.order.as_str()).collect::<Vec<_>>(), ["o1", "o3", "o4", "o9"]);
     }
 
     #[test]
@@ -742,6 +751,222 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&index), format!(r#"<meta content="https://island.example/og.png"><script src="/assets/{build}/app.js"></script>"#));
         assert_eq!(files["assets/app.js"], (b"assets/app.js".to_vec(), "text/javascript; charset=utf-8"));
         assert_eq!(files["art/props_atlas.png"].1, "image/png");
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    /// A game's folder with all that a server reads as it starts, each picture a few letters.
+    fn laid(name: &str) -> PathBuf {
+        let game = std::env::temp_dir().join(format!("island-web-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        let (web, sprites, tiles) = (game.join("rust/web"), game.join("assets/sprites"), game.join("assets/tiles"));
+        for folder in [&web.join("assets"), &sprites, &tiles, &game.join("hls")] {
+            std::fs::create_dir_all(folder).expect("a folder");
+        }
+        for name in PAGE {
+            std::fs::write(web.join(name), name).expect("a file");
+        }
+        for kind in Kind::ALL {
+            std::fs::write(sprites.join(format!("{}_atlas.png", kind.life().art)), "png").expect("a file");
+            std::fs::write(sprites.join(format!("{}_carcass_atlas.png", kind.life().art)), "png").expect("a file");
+        }
+        for picture in [sprites.join("shadow.png"), tiles.join("props_atlas.png")] {
+            std::fs::write(picture, "png").expect("a file");
+        }
+        std::fs::write(web.join("index.html"), r#"<script src="/assets/app.js"></script>"#).expect("a file");
+        game
+    }
+
+    /// A server over that folder, which is also where it keeps its data: a book of its own, no bot, and a world
+    /// that answers nothing.
+    fn served(game: &Path) -> App {
+        let (asks, _) = std::sync::mpsc::channel();
+        let book = Arc::new(Book::open(&game.join("orders.db")).expect("a book"));
+        let page = read_page(game, "https://island.example").expect("a page");
+        App::over(Arc::new(Hub::new(asks)), book, Bot::new(String::new()), HashSet::new(), game.to_path_buf(), page)
+    }
+
+    /// What the server answers to one request: its status, its headers, its body.
+    async fn answer(app: &Arc<App>, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let answer = routes(app.clone()).oneshot(request).await.expect("an answer");
+        let (status, headers) = (answer.status(), answer.headers().clone());
+        (status, headers, axum::body::to_bytes(answer.into_body(), usize::MAX).await.expect("a body").to_vec())
+    }
+
+    fn get(path: &str) -> Request<Body> {
+        Request::builder().uri(path).body(Body::empty()).expect("a request")
+    }
+
+    /// A viewer's ask as the page sends it, or with no word of what its body is.
+    fn post(path: &str, json: bool, body: &str) -> Request<Body> {
+        let request = Request::builder().method("POST").uri(path);
+        let request = if json { request.header(header::CONTENT_TYPE, "application/json") } else { request };
+        request.body(Body::from(body.to_owned())).expect("a request")
+    }
+
+    fn said(headers: &HeaderMap, name: header::HeaderName) -> &str {
+        headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or("")
+    }
+
+    #[tokio::test]
+    async fn what_is_kept_for_a_year_answers_at_one_address() {
+        let game = laid("address");
+        let app = Arc::new(served(&game));
+        app.hub.push(Stretch { n: 901_234_567, beat: Beat::default(), patches: Vec::new(), beat_json: b"{}".to_vec(), patch_json: HashMap::from([((1, 2), b"[]".to_vec())]) });
+        let build = app.build.clone();
+        let short = "public, max-age=600";
+        for (path, kept) in [("/live/901234567/beat.json".to_owned(), FOR_EVER), ("/live/901234567/1_2.json".to_owned(), FOR_EVER), (format!("/assets/{build}/app.js"), FOR_EVER), ("/assets/app.js".to_owned(), short), ("/art/shadow.png".to_owned(), short)] {
+            let (status, headers, _) = answer(&app, get(&path)).await;
+            assert_eq!((status, said(&headers, header::CACHE_CONTROL)), (StatusCode::OK, kept), "{path}");
+        }
+        // The same things spelled another way: a letter as %xx, a nought before the number, a word after a `?`.
+        let spelled = [
+            "/live/%3901234567/beat.json".to_owned(),
+            "/live/901234567/b%65at.json".to_owned(),
+            "/live/901234567/beat%2Ejson".to_owned(),
+            "/live/901234567/%31_2.json".to_owned(),
+            "/live/0901234567/beat.json".to_owned(),
+            "/live/901234567/beat.json?x=1".to_owned(),
+            format!("/assets/{build}/app%2Ejs"),
+            format!("/assets/{build}%2Fapp.js"),
+            format!("/assets/{build}/app.js?v=2"),
+            "/assets/app%2ejs".to_owned(),
+            "/art/shadow%2Epng".to_owned(),
+            "/art/shadow.png?x".to_owned(),
+        ];
+        for path in spelled {
+            let (status, headers, _) = answer(&app, get(&path)).await;
+            assert_eq!((status, said(&headers, header::CACHE_CONTROL)), (StatusCode::NOT_FOUND, "no-store"), "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[tokio::test]
+    async fn video_is_made_for_no_one_who_merely_asks() {
+        let game = laid("video");
+        let app = Arc::new(served(&game));
+        std::fs::write(game.join("hls/live.m3u8"), "#EXTINF:2.0,\ns1.ts\n".repeat(200)).expect("a file");
+        std::fs::write(game.join("hls/s1.ts"), "v".repeat(4000)).expect("a file");
+        let list_from = |age: u64| {
+            let list = std::fs::File::options().write(true).open(game.join("hls/live.m3u8")).expect("the list");
+            list.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).expect("its time");
+        };
+        list_from(60);
+        let wanted = || app.hub.tv_wanted.load(Ordering::Relaxed);
+        // The player is shut, as it is until an admin opens it, and no video is being made: a run's files left on
+        // the disk are not served, and whatever is asked no video is wanted.
+        let (status, headers, _) = answer(&app, get("/tv/live.m3u8")).await;
+        assert_eq!((status, said(&headers, header::RETRY_AFTER)), (StatusCode::SERVICE_UNAVAILABLE, "3"));
+        for path in ["/tv/s1.ts", "/tv/x", "/tv/x.m3u8"] {
+            assert_eq!(answer(&app, get(path)).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(wanted(), 0);
+        // Video made for a platform is there for a player too, each thing at its one address and a piece not
+        // packed a second time; and still nothing asked here keeps it going.
+        app.hub.tv_on.store(1, Ordering::Relaxed);
+        let packed = |path: &str| Request::builder().uri(path).header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).expect("a request");
+        let (status, headers, _) = answer(&app, packed("/tv/live.m3u8")).await;
+        assert_eq!((status, said(&headers, header::CACHE_CONTROL), said(&headers, header::CONTENT_ENCODING)), (StatusCode::OK, "public, max-age=1", "gzip"));
+        let (status, headers, body) = answer(&app, packed("/tv/s1.ts")).await;
+        assert_eq!((status, said(&headers, header::CACHE_CONTROL), said(&headers, header::CONTENT_TYPE)), (StatusCode::OK, "public, max-age=60", "video/mp2t"));
+        assert_eq!((said(&headers, header::CONTENT_ENCODING), body.len()), ("", 4000), "video is sent as it is");
+        for path in ["/tv/s1%2Ets", "/tv/s1.ts?x=1", "/tv/live%2Em3u8", "/tv/s2.ts", "/tv/x"] {
+            assert_eq!(answer(&app, get(path)).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(wanted(), 0);
+        // Nor is this server's own video needed for that: one that follows it writes the list both can see.
+        app.hub.tv_on.store(0, Ordering::Relaxed);
+        list_from(0);
+        assert_eq!(answer(&app, get("/tv/live.m3u8")).await.0, StatusCode::OK);
+        list_from(60);
+        // The player opened: its list, and nothing else asked for, says that video is wanted.
+        app.tv_open.store(true, Ordering::Relaxed);
+        for path in ["/tv/s1.ts", "/tv/x", "/tv/live%2Em3u8", "/tv/live.m3u8?x=1"] {
+            assert_eq!(answer(&app, get(path)).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(wanted(), 0);
+        assert_eq!(answer(&app, get("/tv/live.m3u8")).await.0, StatusCode::SERVICE_UNAVAILABLE, "asked for before the first seconds are made");
+        assert!(wanted() > 0);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[tokio::test]
+    async fn a_page_is_counted_only_when_it_says_so_as_the_page_does() {
+        let game = laid("here");
+        let app = Arc::new(served(&game));
+        let watching = || app.hub.watching.lock().map_or(0, |seen| seen.len());
+        // As a page of another site could have its visitors send it: with no word that it is JSON.
+        let (status, _, _) = answer(&app, post("/api/here", false, r#"{"id":"k3j9x0q2ab"}"#)).await;
+        assert_eq!((status, watching()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, 0));
+        let (status, _, body) = answer(&app, post("/api/here", true, r#"{"id":"k3j9x0q2ab"}"#)).await;
+        assert_eq!((status, body, watching()), (StatusCode::OK, br#"{"watching":1}"#.to_vec(), 1));
+        // A number no page makes is answered and not counted; more than a page ever sends is not read.
+        let (status, _, _) = answer(&app, post("/api/here", true, r#"{"id":"no page's"}"#)).await;
+        assert_eq!((status, watching()), (StatusCode::OK, 1));
+        let (status, _, _) = answer(&app, post("/api/here", true, &format!(r#"{{"id":"{}"}}"#, "a".repeat(BODY)))).await;
+        assert_eq!((status, watching()), (StatusCode::PAYLOAD_TOO_LARGE, 1));
+        let (status, _, _) = answer(&app, post("/api/me", true, &format!(r#"{{"init":"{}"}}"#, "a".repeat(BODY)))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[tokio::test]
+    async fn the_preview_key_does_all_that_an_admin_does() {
+        let game = laid("preview");
+        let mut app = served(&game);
+        app.dev = "a-long-preview-key".to_owned();
+        let app = Arc::new(app);
+        // One viewer is heard once a second: between two asks of this test that second is forgotten.
+        let ask = async |what: &str, body: Value| {
+            app.last.lock().expect("the asks").clear();
+            let (status, _, told) = answer(&app, post(&format!("/api/{what}"), true, &body.to_string())).await;
+            (status, serde_json::from_slice::<Value>(&told).unwrap_or_default())
+        };
+        let key = "dev:a-long-preview-key";
+        let (status, me) = ask("me", json!({"init": key})).await;
+        assert_eq!((status, &me["admin"], &me["name"]), (StatusCode::OK, &json!(true), &json!("Разработчик")));
+        // A power is had for nothing, as an admin's gift is, and none is held as an invoice not paid.
+        for what in ["invoice", "gift"] {
+            assert_eq!(ask(what, json!({"init": key, "power": "rain"})).await, (StatusCode::OK, json!({"ok": true, "link": "dev"})), "{what}");
+        }
+        assert_eq!((app.book.in_state("paid").len(), app.bills.lock().expect("the bills").len()), (2, 0));
+        assert_eq!(ask("cheer", json!({"init": key, "kind": 0})).await, (StatusCode::OK, json!({"ok": true})));
+        // The streams and the player's switch. An empty line is passed over and keeps its number.
+        let lines = ["", "rtmp://a.example/live2/abcd-efgh-ijkl-mnop", "", "  rtmps://b.example/app/k  "];
+        let (status, told) = ask("streams", json!({"init": key, "targets": lines})).await;
+        assert_eq!((status, &told["targets"], &told["refused"], &told["open"]), (StatusCode::OK, &json!(["a.example …mnop", "b.example …"]), &json!([]), &json!(false)));
+        // One line that is no address, and nothing is changed: the streams go on where they went.
+        let (_, told) = ask("streams", json!({"init": key, "targets": ["rtmp://c.example/app/key", "", "", "nonsense"]})).await;
+        assert_eq!((&told["targets"], &told["refused"]), (&json!(["a.example …mnop", "b.example …"]), &json!([4])));
+        let (_, told) = ask("streams", json!({"init": key, "open": true})).await;
+        assert_eq!((&told["targets"], &told["open"], app.book.get("tv").as_deref()), (&json!(["a.example …mnop", "b.example …"]), &json!(true), Some("1")), "the switch by itself leaves the streams");
+        let (_, told) = ask("streams", json!({"init": key, "targets": []})).await;
+        assert_eq!((&told["targets"], &told["open"]), (&json!([]), &json!(true)));
+        // Another key, or the same words where no key is set, is nobody.
+        let (status, told) = ask("me", json!({"init": "dev:another-key"})).await;
+        assert_eq!((status, &told["error"]), (StatusCode::UNAUTHORIZED, &json!("Ключ предпросмотра не подошёл")));
+        assert_eq!(ask("streams", json!({"init": "", "open": false})).await.0, StatusCode::UNAUTHORIZED);
+        let shut = Arc::new(served(&game));
+        let (status, _, _) = answer(&shut, post("/api/me", true, &json!({"init": key}).to_string())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn an_invoice_is_an_order_in_the_book_and_only_so_many_wait() {
+        let game = laid("bills");
+        let app = served(&game);
+        let order = |n: usize, uid: i64| Order { id: format!("o{uid}n{n}"), uid, name: "Вася".to_owned(), power: Power::Rain.id().to_owned(), kind: None, stars: Power::Rain.stars(), gift: false, charge: None };
+        for n in 0..BILLS {
+            assert_eq!(app.bill(&order(n, 7)), Billing::Made, "the {n}th");
+            assert!(app.book.unpaid(&format!("o7n{n}")).is_some());
+        }
+        // One more is refused before anything is written, and another viewer is not held to this one's count.
+        assert_eq!(app.bill(&order(BILLS, 7)), Billing::Full);
+        assert!(app.book.unpaid(&format!("o7n{BILLS}")).is_none());
+        assert_eq!(app.bill(&order(0, 8)), Billing::Made);
+        // An order the book does not take, here one it has already, is not counted.
+        assert_eq!(app.bill(&order(0, 8)), Billing::Failed);
+        assert_eq!(app.bills.lock().expect("the bills")[&8].len(), 1);
         let _ = std::fs::remove_dir_all(&game);
     }
 }

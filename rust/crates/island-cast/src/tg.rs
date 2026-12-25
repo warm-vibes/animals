@@ -1,12 +1,17 @@
 //! Telegram: the bot's calls, and who a Mini App's page says it is.
 
 use hmac::{Hmac, Mac};
+use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+use icu_properties::CodePointMapData;
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Bot {
+    /// Where Telegram is. Never read from outside: whoever is there is given the token and says what was paid.
+    api: String,
     token: String,
     http: reqwest::Client,
 }
@@ -21,34 +26,41 @@ pub struct Person {
 
 /// The longest name shown, in letters.
 const NAME: usize = 32;
+/// The most accents one letter of a name carries. A real name has fewer on any letter, in any script; a name made
+/// to run over the lines above and below it has dozens.
+const MARKS: u8 = 3;
 
-/// Whether a letter is of a script the video's font draws as it stands, left to right: Latin, Greek, Cyrillic.
-fn lettered(c: char) -> bool {
-    c.is_alphabetic() && matches!(c, 'A'..='Z' | 'a'..='z' | '\u{c0}'..='\u{2af}' | '\u{370}'..='\u{3ff}' | '\u{400}'..='\u{52f}' | '\u{1e00}'..='\u{1eff}')
-}
-
-/// Whether a character takes no room of its own: a control, a soft hyphen, a joiner, a mark of direction, a blank
-/// that passes for a letter, an accent laid over the letter before it. Such a one is dropped and the letters on
-/// its two sides stay together; anything else that is not kept parts them as a space does.
-fn unseen(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{ad}' | '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{20d0}'..='\u{20ff}'
-            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+/// Whether a character is a blank that passes for a letter or a sign: by its kind it is one, and it shows nothing.
+const fn blank(c: char) -> bool {
+    matches!(c, '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}' | '\u{fffc}')
 }
 
 /// A name fit to be shown to everyone, or none when nothing of it can be. It goes to every page and is drawn on
-/// the video for as long as a ward lives, so only what the video's font draws is kept: letters of its scripts,
-/// digits, single spaces and a few marks. Emoji, other scripts, marks that turn the text round and blanks that
-/// are not spaces go, and what is left is cut at `NAME` letters.
+/// the video for as long as a ward lives, so what could spoil the lines around it goes: marks that turn the text
+/// round, joiners and other characters that show nothing, blanks that are not spaces, accents heaped on one
+/// letter. Letters of every script stay, as do signs and emoji: it is the viewer's own name, a page draws all of
+/// it, and the video leaves out what its font has no shape for. A letter and its accent written apart are made
+/// the one letter first, so that «й» is «й» however it was typed. What is left is cut at `NAME` letters, and is
+/// a name only if it has a letter or a digit.
 #[must_use]
 pub fn plain(name: &str) -> Option<String> {
+    let kinds = CodePointMapData::<GeneralCategory>::new();
     let mut kept = String::new();
-    for c in name.chars() {
-        if c.is_ascii_digit() || lettered(c) || matches!(c, '-' | '\'' | '\u{2019}' | '.' | '_') {
-            kept.push(c);
-        } else if c.is_whitespace() || !unseen(c) {
+    // How many more accents the character last kept may carry: none before the first, none after a space.
+    let mut room = 0;
+    for c in ComposingNormalizerBorrowed::new_nfc().normalize(name).chars() {
+        let kind = kinds.get(c);
+        if c.is_whitespace() {
             kept.push(' ');
+            room = 0;
+        } else if GeneralCategoryGroup::Mark.contains(kind) {
+            if room > 0 {
+                kept.push(c);
+                room -= 1;
+            }
+        } else if !GeneralCategoryGroup::Other.contains(kind) && !blank(c) {
+            kept.push(c);
+            room = MARKS;
         }
     }
     let cut: String = kept.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").chars().take(NAME).collect();
@@ -59,7 +71,14 @@ pub fn plain(name: &str) -> Option<String> {
 impl Bot {
     #[must_use]
     pub fn new(token: String) -> Self {
-        Self { token, http: reqwest::Client::new() }
+        Self { api: "https://api.telegram.org".to_owned(), token, http: reqwest::Client::new() }
+    }
+
+    /// A bot whose Telegram is a test's own.
+    #[cfg(test)]
+    #[must_use]
+    pub fn of_a_test(api: String) -> Self {
+        Self { api, ..Self::new("123:abc".to_owned()) }
     }
 
     #[must_use]
@@ -70,7 +89,7 @@ impl Bot {
     /// One call of the Bot API: its result, or Telegram's words for why not. Never the address, which has the
     /// token in it.
     pub async fn call(&self, method: &str, body: Value, wait: u64) -> Result<Value, String> {
-        let url = format!("https://api.telegram.org/bot{}/{method}", self.token);
+        let url = format!("{}/bot{}/{method}", self.api, self.token);
         let sent = self.http.post(url).json(&body).timeout(Duration::from_secs(wait)).send().await.map_err(|e| if e.is_timeout() { "timeout" } else { "network" }.to_owned())?;
         let answer: Value = sent.json().await.map_err(|_| "not json".to_owned())?;
         if answer["ok"] == json!(true) {
@@ -167,16 +186,27 @@ mod tests {
     fn a_name_shown_to_everyone_is_plain() {
         let name = |given: &str| plain(given).unwrap_or_default();
         assert_eq!(name("  Вася \t Пупкин\n"), "Вася Пупкин");
-        assert_eq!(name("Анна-Мария O\u{2019}Neil Jr."), "Анна-Мария O\u{2019}Neil Jr.");
-        assert_eq!(name("Zoë Ångström 2"), "Zoë Ångström 2");
-        assert_eq!(name("🔥Вася🔥"), "Вася", "emoji round a name");
-        assert_eq!(name("Вася🔥Пупкин❤️"), "Вася Пупкин", "emoji between two words part them");
-        assert_eq!(name("Ва\u{200b}с\u{ad}я\u{202e}"), "Вася", "what takes no room does not part a word");
-        assert_eq!(name("Zoe\u{308} И\u{301}ра"), "Zoe Ира", "an accent laid over a letter goes, the letter stays");
-        assert_eq!(name("<b>t.me/x</b> @ad"), "b t.me x b ad", "nothing of a tag or an address but its letters");
-        assert_eq!(name("Имя 名前 اسم"), "Имя", "a script the video cannot draw");
-        assert_eq!(plain("😀😀"), None);
-        assert_eq!(plain("\u{3164}\u{115f} \u{200d}"), None, "blanks that pass for letters");
+        for whole in ["Анна-Мария O\u{2019}Neil Jr.", "Zo\u{eb} \u{c5}ngstr\u{f6}m 2", "🔥Вася🔥", "❤\u{fe0f} Вася", "<b>t.me/x</b> @ad"] {
+            assert_eq!(name(whole), whole, "a name, its signs and its emoji as they are");
+        }
+        // A viewer is named in their own letters, whatever the script, with the marks those letters are written with.
+        let (david, muhammad) = ("\u{5d3}\u{5b8}\u{5bc}\u{5d5}\u{5b4}\u{5d3}", "\u{645}\u{62d}\u{645}\u{651}\u{62f}");
+        for whole in ["გიორგი", "Դավիթ", david, muhammad, "名前 なまえ", "สมชาย น\u{e49}ำ", "राजेश कृष्ण", "Nguy\u{1ec5}n Th\u{1ecb}"] {
+            assert_eq!(name(whole), whole);
+        }
+        // A letter and its accent typed apart are the one letter.
+        assert_eq!(name("Андреи\u{306} Семе\u{308}н Zoe\u{308}"), "Андре\u{439} Сем\u{451}н Zo\u{eb}");
+        assert_eq!(name("И\u{301}ра"), "И\u{301}ра", "an accent with no letter made for the two stays on its letter");
+        assert_eq!(name(&format!("Z{}a\u{301}", "\u{301}".repeat(40))), "\u{179}\u{301}\u{301}\u{301}\u{e1}", "accents heaped on one letter");
+        assert_eq!(name(&format!("น{}", "\u{e49}".repeat(30))), "น\u{e49}\u{e49}\u{e49}", "in any script");
+        assert_eq!(name("\u{301}\u{fe0f}Вася \u{308}"), "Вася", "an accent on no letter");
+        // What shows nothing goes, and the letters on its two sides stay together.
+        assert_eq!(name("Ва\u{200b}с\u{ad}я\u{202e}"), "Вася");
+        assert_eq!(name("\u{202e}Вася\u{2066} \u{200f}Пупкин\u{2069}\u{feff}"), "Вася Пупкин", "marks that turn the text round");
+        assert_eq!(name("\u{e000}Ва\u{7}ся\u{f8ff}\u{fffc}"), "Вася", "letters that are nobody's, a bell, a blank sign");
+        assert_eq!(name("Вася\u{a0}\u{3000}\u{2028}Пупкин"), "Вася Пупкин", "every kind of space is one space");
+        assert_eq!(plain("😀😀"), None, "no letter and no digit is no name");
+        assert_eq!(plain("\u{3164}\u{115f} \u{200d}\u{2800}"), None, "blanks that pass for letters");
         assert_eq!(plain("-_-"), None, "marks alone are no name");
         assert_eq!(plain(""), None);
         let long = name(&"Абвгдежзик ".repeat(9));
@@ -190,6 +220,7 @@ mod tests {
         let now = 1_800_000_000;
         let named = |user: &str| bot.person(&signed("123:abc", 10, now, user), now).map(|p| p.name);
         assert_eq!(named(r#"{"id":42,"first_name":"🔥🔥","username":"vasya_p"}"#).as_deref(), Some("vasya_p"));
+        assert_eq!(named(r#"{"id":42,"first_name":"名前"}"#).as_deref(), Some("名前"), "their own letters are a name");
         assert_eq!(named(r#"{"id":42,"first_name":"\u200f\u200f"}"#).as_deref(), Some("Зритель"));
         assert_eq!(named(r#"{"id":42}"#).as_deref(), Some("Зритель"));
     }

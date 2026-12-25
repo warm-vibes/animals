@@ -8,7 +8,8 @@
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
-//! and the same `DATA_DIR`. A follower keeps no world, takes no payments and speaks to no bot.
+//! and the same `DATA_DIR`. A follower keeps no world, takes no payments and speaks to no bot: it opens the book
+//! only to read it, and a token given to it is not used.
 
 mod art;
 mod follow;
@@ -26,6 +27,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::Notify;
 
 /// How long pages still being answered are waited for once the server is told to stop, and how long the world
 /// is given to save itself: together well inside the ten seconds a container has before it is killed.
@@ -46,8 +49,48 @@ impl Drop for Watch {
     }
 }
 
+/// Held by a thread the server can live without for a moment, the video's and the preview's. Should it fall, no
+/// one would know: the page and the health check go on answering while the video stays dark. The server is told
+/// to stop instead, as a signal tells it, so that the world is saved first; it then ends with an error and is
+/// started again. A thread that only returns (its pictures or its font are not there, as on a preview without
+/// them) is no fall: that is said in the log and the rest of the server goes on.
+struct Side(&'static str, Arc<Notify>);
+
+impl Drop for Side {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}: its thread fell; the server stops, to be started again", self.0);
+            // Kept until it is waited for, so a fall before the server listens is not lost.
+            self.1.notify_one();
+        } else {
+            eprintln!("{}: its thread ended and is not started again; the rest of the server goes on", self.0);
+        }
+    }
+}
+
+/// A signal of this kind, once; never when it cannot be listened for.
+async fn signalled(kind: SignalKind) {
+    match signal(kind) {
+        Ok(mut heard) => {
+            heard.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
 fn var(name: &str, or: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| or.to_owned())
+}
+
+/// What a server has to do with money by: the book, the bot, and a preview's key. A server that follows another
+/// has the book to read only, a bot with no token, and no key: nobody is anybody at its address, so nothing can
+/// be ordered there, and what is paid is settled by the server it follows and by no other.
+fn till(follow: &str, book: &std::path::Path, token: String, dev: String) -> rusqlite::Result<(pay::Book, tg::Bot, String)> {
+    if follow.is_empty() {
+        Ok((pay::Book::open(book)?, tg::Bot::new(token), dev))
+    } else {
+        Ok((pay::Book::followed(book)?, tg::Bot::new(String::new()), String::new()))
+    }
 }
 
 fn poster(game: &std::path::Path, out: &std::path::Path) -> Result<(), Box<dyn Error>> {
@@ -69,25 +112,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     let data = PathBuf::from(var("DATA_DIR", "/data"));
     std::fs::create_dir_all(&data)?;
     // A folder that takes no writes keeps neither the world nor the orders: the server does not start on it.
-    let probe = data.join(".writable");
+    // Two servers may share the folder: each tries it with a file of its own.
+    let follow = var("FOLLOW", "");
+    let probe = data.join(if follow.is_empty() { ".writable" } else { ".writable-follower" });
     std::fs::write(&probe, b"").and_then(|()| std::fs::remove_file(&probe)).map_err(|e| format!("{} cannot be written: {e}", data.display()))?;
     let origin = var("PUBLIC_ORIGIN", "").trim_end_matches('/').to_owned();
     let admins: HashSet<i64> = var("ADMIN_IDS", "").split(|c: char| !c.is_ascii_digit()).filter_map(|id| id.parse().ok()).collect();
-    let bot = tg::Bot::new(var("BOT_TOKEN", ""));
     let (asks, asked) = mpsc::channel();
     let hub = Arc::new(Hub::new(asks));
-    let book = Arc::new(pay::Book::open(&data.join("orders.db"))?);
+    let orders = data.join("orders.db");
+    let (book, bot, dev) = till(&follow, &orders, var("BOT_TOKEN", ""), var("DEV_KEY", "")).map_err(|e| format!("{}: {e}", orders.display()))?;
+    let book = Arc::new(book);
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
     let told: Vec<i64> = admins.iter().copied().collect();
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
-    app.dev = var("DEV_KEY", "");
+    app.dev = dev;
     if !app.dev.is_empty() {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");
     }
     let app = Arc::new(app);
-    let follow = var("FOLLOW", "");
+    let fallen = Arc::new(Notify::new());
     let world = if follow.is_empty() {
         let (hub, data) = (hub.clone(), data.clone());
         Some(std::thread::Builder::new().name("world".into()).spawn(move || {
@@ -98,23 +144,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         None
     };
     if var("VIDEO", "on") != "off" {
-        let (hub, data, game, book, origin) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone());
+        let (hub, data, game, book, origin, fallen) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone(), fallen.clone());
         // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
         // word with Telegram, which is later than this.
         let invite = move || book.get("bot").filter(|name| !name.is_empty()).map_or_else(|| origin.clone(), |name| format!("https://t.me/{name}"));
-        std::thread::Builder::new().name("video".into()).spawn(move || video::run(&hub, &data, &game, &invite))?;
+        std::thread::Builder::new().name("video".into()).spawn(move || {
+            let _side = Side("video", fallen);
+            video::run(&hub, &data, &game, &invite);
+        })?;
     }
     {
-        let (app, game) = (app.clone(), game.clone());
-        std::thread::Builder::new().name("preview".into()).spawn(move || web::keep_preview(&app, &game))?;
+        let (app, game, fallen) = (app.clone(), game.clone(), fallen.clone());
+        std::thread::Builder::new().name("preview".into()).spawn(move || {
+            let _side = Side("preview", fallen);
+            web::keep_preview(&app, &game);
+        })?;
     }
     let port: u16 = var("PORT", "3000").parse()?;
     let fell = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
-        // A follower's one task is to follow; it has no part in money.
+        // A follower's one task is to follow, and it is over only by a fall; it has no part in money.
         let (mut speaking, mut settling) = if follow.is_empty() {
             (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin)), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
         } else {
-            (tokio::spawn(follow::run(hub.clone(), book, follow)), tokio::spawn(std::future::pending::<()>()))
+            (tokio::spawn(std::future::pending::<()>()), tokio::spawn(follow::run(hub.clone(), book, follow)))
         };
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
         println!("web: port {port}");
@@ -122,22 +174,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         let stop = {
             let (hub, fell) = (hub.clone(), fell.clone());
             async move {
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-                let asked = async {
-                    match term.as_mut() {
-                        Some(term) => {
-                            term.recv().await;
-                        }
-                        None => std::future::pending().await,
-                    }
-                };
-                // Money is taken and given back on these two tasks. Should either fall, the server stops with an
-                // error and is started again, not left running with payments unanswered. The bot's task ends
-                // by itself only when there is no token, which is no fall.
+                // Money is taken and given back on these two tasks. Should either fall, or the video's or the
+                // preview's thread, the server stops with an error and is started again, not left running with
+                // payments unanswered or the video dark. The bot's task ends by itself only when there is no
+                // token, which is no fall. Stopped from a terminal, a preview saves its world as a container
+                // told to stop does.
                 tokio::select! {
-                    () = asked => {}
+                    () = signalled(SignalKind::terminate()) => {}
+                    () = signalled(SignalKind::interrupt()) => {}
                     Err(_) = &mut speaking => fell.store(true, Ordering::Relaxed),
                     _ = &mut settling => fell.store(true, Ordering::Relaxed),
+                    () = fallen.notified() => fell.store(true, Ordering::Relaxed),
                 }
                 // Raised the moment the server is told to stop, not after the pages are let go: the world's
                 // save must not wait behind them.
@@ -168,7 +215,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         world.join().map_err(|_| "the world fell while it was stopping")?;
     }
     if fell {
-        return Err("the bot's or the orders' task fell".into());
+        return Err("a part of the server fell: the bot, the orders, the video or the preview".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_that_follows_is_given_nothing_to_deal_with_money_by() {
+        let path = std::env::temp_dir().join(format!("island-till-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let given = |follow: &str| till(follow, &path, "123:abc".to_owned(), "a-preview-key".to_owned());
+        assert!(given("http://island:3000").is_err(), "it makes no book of its own");
+        let (book, bot, dev) = given("").expect("a book");
+        assert!(!bot.off() && book.set("bot", "island") && dev == "a-preview-key");
+        let (book, bot, dev) = given("http://island:3000").expect("the book");
+        assert_eq!(book.get("bot").as_deref(), Some("island"));
+        assert!(bot.off() && !book.set("bot", "other") && dev.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
 }
