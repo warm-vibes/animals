@@ -51,7 +51,7 @@ footer{position:fixed;left:0;right:0;bottom:0;padding:26px 0 calc(8px + var(--sa
 @keyframes up{from{transform:translateY(40px);opacity:0}}
 .sheet h2{margin:0 0 2px;font-size:21px}.sheet p{margin:0 0 12px;color:var(--dim)}
 .sheet textarea{width:100%;min-height:96px;border:2px solid var(--edge);border-radius:8px;padding:8px;font:13px/1.3 ui-monospace,monospace;background:#fffb;color:var(--ink);margin-bottom:10px}
-.check{display:flex;gap:10px;align-items:flex-start;margin-top:14px;font-size:13px;color:var(--dim);cursor:pointer}
+.check{display:flex;gap:10px;align-items:flex-start;margin:0 0 14px;font-size:13px;color:var(--dim);cursor:pointer}
 .check input{flex:none;width:22px;height:22px;margin:0;accent-color:var(--leaf)}
 .kinds{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:12px}
 .kinds button{min-height:64px;border-radius:10px;background:#fff6;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;font-weight:700}
