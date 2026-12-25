@@ -160,8 +160,9 @@ function draw(t) {
   const dt = Math.min(.1, (t - last) / 1000); last = t; now = t
   const ahead = laid - head
   if (looks.length < 3) return
-  const want = ahead > KEEP * 2.4 ? 1.12 : ahead > KEEP ? 1.03 : ahead < .5 ? .25 : ahead < KEEP * .45 ? .82 : 1
-  rate += (want - rate) * Math.min(1, dt * 2); head = Math.min(laid - .001, head + dt * rate)
+  // The world's own pace, which a busy server slows, nudged to keep what is ahead at KEEP: slower, never in jerks.
+  const pace = state && state.speed > .1 ? Math.min(1, state.speed) : 1, want = Math.max(.12, Math.min(1.25, pace * (1 + (ahead - KEEP) * .14)))
+  rate += (want - rate) * Math.min(1, dt * 1.5); head = Math.min(laid - .001, head + dt * rate)
   while (looks.length > 4 && looks[2].t < head) looks.shift()
   let i = 0; while (i < looks.length - 2 && looks[i + 1].t <= head) i++
   const a = looks[i], b = looks[i + 1], p = looks[i - 1] || a, n = looks[i + 2] || b, k = Math.min(1, Math.max(0, (head - a.t) / Math.max(.01, b.t - a.t)))
@@ -191,7 +192,7 @@ function draw(t) {
 let capTimer, banTimer
 const BIG = new Set(['donation', 'extinct', 'ward_death', 'ward_born', 'vote', 'team', 'adopt'])
 function tell(s) {
-  if (s[0] === 'cap') { const c = $('caption'); c.textContent = s[2]; c.hidden = !s[2]; clearTimeout(capTimer); capTimer = setTimeout(() => c.hidden = true, 1000 * Math.max(4, s[3])); return }
+  if (s[0] === 'cap') { const c = $('caption'); c.textContent = s[2]; c.hidden = !s[2] || !$('card').hidden; clearTimeout(capTimer); capTimer = setTimeout(() => c.hidden = true, 1000 * Math.max(4, s[3])); return }
   if (!BIG.has(s[3])) return
   const b = $('banner'); b.hidden = true; void b.offsetWidth; b.textContent = s[2]; b.className = 'banner ' + s[3]; b.hidden = false
   clearTimeout(banTimer); banTimer = setTimeout(() => b.hidden = true, 5500)
@@ -265,6 +266,7 @@ canvas.addEventListener('click', e => {
   const x = e.clientX * D, y = e.clientY * D; let best = null, d = 46 * D
   for (const a of drawn) { const q = Math.hypot(a.sx - x, a.sy - y); if (q < d) { d = q; best = a } }
   const card = $('card'); picked = best ? best.id : -1; card.hidden = !best; if (!best) return
+  $('caption').hidden = true
   const box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
   box.textContent = best.card[2] || ONE[best.kind.id]; small.textContent = ONE[best.kind.id] + (best.card[3] ? `, опекает ${best.card[3]}` : ''); box.append(small); card.replaceChildren(box)
   if (!best.card[3] && best.card[2]) { b.textContent = 'Опекать'; b.onclick = async () => { if (await say(`!имя ${best.card[2]}`)) { card.hidden = true; toast(`${best.card[2]} под вашей опекой, если успели первыми`) } }; card.append(b) }

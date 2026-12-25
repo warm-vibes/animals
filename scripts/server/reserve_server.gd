@@ -19,7 +19,10 @@ const SAMPLE_TICKS := 4
 const CHUNK_TICKS := 36
 const CHUNKS_KEPT := 90
 ## Half of what is kept awake about the camera, in world units: a phone's tall view and some more.
-const HALF_VIEW := Vector2(900.0, 1000.0)
+const HALF_VIEW := Vector2(800.0, 850.0)
+## How far past the view animals stay fully awake, and half awake: no one here can turn the camera,
+## so the game's wide rings (a sector and more) would step a hundred animals no viewer sees.
+const AWAKE := {"near_margin": 60.0, "mid_margin": 300.0, "mid_update_interval_ticks": 6}
 const SPECIES := ["herbivore", "predator", "wolf", "hare", "scavenger"]
 const EATING := [&"graze", &"scavenge_carcass", &"drink"]
 const HURRYING := [&"flee_to_safe_area", &"hunt_prey"]
@@ -94,6 +97,7 @@ func _initialize() -> void:
 		selection = bundle["reserve"]["selection"]
 		var seed_value := int(config.get("seed", 0))
 		manager.initialize(bundle, seed_value if seed_value != 0 else 1 + int(Time.get_unix_time_from_system()) % 999983)
+	manager.lod_settings.merge(AWAKE, true)
 	manager.set_lod_enabled(true)
 	story.bind(manager)
 	story.begin(data.get("story", {}))
