@@ -96,6 +96,9 @@ pub struct Line {
     pub sicknesses: u32,
     #[serde(default, skip_serializing_if = "nothing")]
     pub young: u32,
+    /// How many hundreds of its young have been told of.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub hundreds: u32,
 }
 
 impl Line {
@@ -115,6 +118,7 @@ impl Line {
             fires: 0,
             sicknesses: 0,
             young: 0,
+            hundreds: 0,
         }
     }
 
@@ -318,13 +322,13 @@ impl World {
         }
     }
 
-    /// The lines of a world that has ended go on in this one: each sleeps until its keeper is here, and then takes
-    /// one of its kind.
+    /// The lines of a world that has ended go on in this one: each waits until its keeper is here, and then takes
+    /// one of its kind. Who has been away longest is still known, for `forget_lines`.
     pub fn carry_lines(&mut self, ended: &mut Self) {
         self.lines = std::mem::take(&mut ended.lines);
         for line in self.lines.values_mut() {
             (line.bearer, line.clan, line.depth) = (None, 0, 0);
-            (line.since, line.seen) = (self.time, self.time);
+            (line.since, line.seen) = (self.time, self.time - (ended.time - line.seen).max(0.0));
         }
     }
 
@@ -553,5 +557,16 @@ mod tests {
         world.forget_lines();
         assert_eq!(world.lines.len(), LINES_AT_MOST);
         assert!(world.lines.contains_key("tg:kept") && !world.lines.contains_key("tg:00005") && world.lines.contains_key("tg:00006"));
+        // In the world after it too, whatever their keys: here the first by its key was here last.
+        world.time = 9000.0;
+        for (n, line) in world.lines.values_mut().enumerate() {
+            line.seen = 8000.0 - n as f64;
+        }
+        let (first, last) = (world.lines.keys().next().expect("a line").clone(), world.lines.keys().last().expect("a line").clone());
+        let mut next = World::new(12, 2);
+        next.carry_lines(&mut world);
+        next.lines.insert("tg:new".to_owned(), Line { seen: next.time, ..line });
+        next.forget_lines();
+        assert!(next.lines.len() == LINES_AT_MOST && next.lines.contains_key(&first) && !next.lines.contains_key(&last));
     }
 }

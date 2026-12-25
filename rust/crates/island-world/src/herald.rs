@@ -1,19 +1,24 @@
 //! What is said over the picture and when. There is room for one line at a time, so the news stand in a queue: what
-//! a viewer did or cares for, and the turns of the world, are each shown their full time, and at once when only the
-//! island's own story is on; the story fills the pauses, and a line of it that has waited long is let go.
+//! a viewer did, and the turns of the world, are each shown their full time, and at once when only the island's own
+//! story is on; the story and the news of viewers' animals fill the pauses by turns, and a line of either that has
+//! waited long is let go.
 
 use crate::fate::Turn;
 use crate::saga::Told;
-use crate::tell::{of_a_line, tell};
-use crate::{Event, World, NATURE};
+use crate::tell::{of_a_line, taken, tell};
+use crate::{Event, World, NATURE, VOTE};
 use std::collections::VecDeque;
 
 /// Seconds a line is shown, and while so many wait that the last would be told of long after, each.
 const SHOWN: f64 = 6.0;
 const SHOWN_IN_A_CROWD: f64 = 3.0;
 const CROWD: usize = 5;
-/// How long a line of the story waits for its turn.
+/// How long a line of the story waits for its turn, and how long a new breed or a legend does: those are few, and
+/// the news to come for.
 const STALE: f64 = 10.0;
+const GREAT_STALE: f64 = 40.0;
+/// The most lines that wait. Past it the lightest of them is let go, the oldest first, and never one of a viewer's deed.
+const WAITING_AT_MOST: usize = 40;
 /// Seconds between the news of viewers' lines, the most of them taken at one moment, and how long one waits: a hundred
 /// keepers have more of it than anyone can read, and a meteor on a herd would have it all in one tick.
 const FAMILY_EVERY: f64 = 6.0;
@@ -22,14 +27,17 @@ const FAMILY_STALE: f64 = 20.0;
 /// Seconds between two lines of the story that are heard as well as seen.
 const HUSH: f64 = 45.0;
 
-/// How weighty a line is: the island's everyday story; its marks, breeds and legends; news of the world; what a
-/// viewer did or cares for, and the turns of the world; and the end of it.
+/// How weighty a line is: the island's everyday story; news of the animals viewers care for; the island's marks,
+/// breeds and legends; news of the world; its turns, and what viewers brought about together; what one of them did to
+/// it, which may have been paid for; and the end of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Weight {
     Story,
+    Family,
     Great,
     News,
     Owed,
+    Deed,
     End,
 }
 
@@ -55,9 +63,20 @@ struct Waiting {
     tone: &'static str,
     weight: Weight,
     legend: bool,
-    /// Of a viewer's line: worth more than the story, and yet let go when it has waited long.
-    family: bool,
+    /// Of animals taken under care: who was the first, and how many have been since the line began to wait.
+    took: Option<(String, u32)>,
     since: f64,
+}
+
+impl Waiting {
+    const fn waits(&self) -> f64 {
+        match self.weight {
+            Weight::Story => STALE,
+            Weight::Family => FAMILY_STALE,
+            Weight::Great => GREAT_STALE,
+            _ => f64::INFINITY,
+        }
+    }
 }
 
 /// Its clock is its own and runs on when a world ends, so that the end is told too.
@@ -72,6 +91,8 @@ pub struct Herald {
     hush: f64,
     /// When the news of viewers' lines was last taken, and how many at that moment.
     family: (f64, u8),
+    /// Lines shown since the last of them.
+    others: u8,
 }
 
 impl Herald {
@@ -80,8 +101,13 @@ impl Herald {
             Event::End | Event::Turn(Turn::Epitaph(_)) => Weight::End,
             Event::Turn(turn) if turn.owed() => Weight::Owed,
             Event::Turn(turn) if turn.closes() => Weight::Great,
+            // Care is free, and a hundred may take it up in a minute.
+            Event::Adopted { .. } => Weight::Family,
+            event if of_a_line(event) => Weight::Family,
             Event::Cast { by, .. } if by == NATURE => Weight::News,
-            Event::Cast { .. } | Event::Adopted { .. } | Event::VoteWon(_) | Event::Stage(_) | Event::NewLand { by: Some(_), .. } => Weight::Owed,
+            Event::Cast { by, .. } if by != VOTE => Weight::Deed,
+            Event::NewLand { by: Some(_), .. } => Weight::Deed,
+            Event::Cast { .. } | Event::VoteWon(_) | Event::Stage(_) => Weight::Owed,
             Event::Saga(Told::Mutant { .. } | Told::Breed { .. } | Told::Rules { .. } | Told::Legend { .. } | Told::LegendDied { .. } | Told::Last { .. } | Told::Returned { .. } | Told::Strain { .. } | Told::StrainRules { .. } | Told::StrainWon { .. } | Told::StrainGone { .. })
             | Event::Arose { .. }
             | Event::Burnt { .. } => Weight::Great,
@@ -108,8 +134,18 @@ impl Herald {
     pub fn hear(&mut self, world: &World, events: &[Event]) {
         for event in events {
             let Some((text, tone)) = tell(event, world) else { continue };
-            let family = of_a_line(event);
-            if family && !self.room_for_family() {
+            if of_a_line(event) && !self.room_for_family() {
+                continue;
+            }
+            let took = if let Event::Adopted { by, .. } = event { Some((by.clone(), 1)) } else { None };
+            // All who take an animal while one such line waits are told of in it.
+            if let Some((by, _)) = &took
+                && let Some(line) = self.waiting.iter_mut().find(|w| w.took.is_some())
+                && let Some((first, count)) = &mut line.took
+            {
+                *count += 1;
+                line.text = taken(first, by, *count);
+                line.since = self.clock;
                 continue;
             }
             // A vote won is told of twice, as won and as carried out, in the same words.
@@ -117,7 +153,25 @@ impl Herald {
                 continue;
             }
             let legend = matches!(event, Event::Saga(Told::Legend { .. } | Told::LegendDied { .. }));
-            self.waiting.push_back(Waiting { text, tone, weight: Self::weight(event), legend, family, since: self.clock });
+            self.waiting.push_back(Waiting { text, tone, weight: Self::weight(event), legend, took, since: self.clock });
+        }
+        while self.waiting.len() > WAITING_AT_MOST {
+            let least = self.waiting.iter().enumerate().filter(|(_, w)| w.weight < Weight::Deed).min_by_key(|(_, w)| w.weight).map(|(index, _)| index);
+            let Some(least) = least else { break };
+            self.waiting.remove(least);
+        }
+    }
+
+    /// What weight of those that wait is to be shown next: the heaviest. But the news of viewers' animals never end
+    /// where there are many viewers: they take turns with the story, and one turn in three with the breeds and legends.
+    fn next(&self) -> Option<Weight> {
+        let family = self.waiting.iter().any(|w| w.weight == Weight::Family);
+        let heaviest = self.waiting.iter().map(|w| w.weight).filter(|weight| *weight != Weight::Family).max();
+        match heaviest {
+            Some(Weight::Story) if family && self.others >= 1 => Some(Weight::Family),
+            Some(Weight::Great) if family && self.others >= 2 => Some(Weight::Family),
+            None if family => Some(Weight::Family),
+            heaviest => heaviest,
         }
     }
 
@@ -125,8 +179,8 @@ impl Herald {
     pub fn say(&mut self, seconds: f32) -> Option<Line> {
         self.clock += f64::from(seconds);
         let clock = self.clock;
-        self.waiting.retain(|w| clock - w.since < if w.family { FAMILY_STALE } else if w.weight > Weight::Great { f64::INFINITY } else { STALE });
-        let next = self.waiting.iter().map(|w| w.weight).max()?;
+        self.waiting.retain(|w| clock - w.since < w.waits());
+        let next = self.next()?;
         let busy = self.shown.is_some_and(|(weight, until)| clock < until && !(next >= Weight::Owed && weight <= Weight::Great));
         if busy {
             return None;
@@ -135,6 +189,7 @@ impl Herald {
         let line = self.waiting.remove(first)?;
         let long = if self.waiting.iter().filter(|w| w.weight > Weight::Great).count() >= CROWD { SHOWN_IN_A_CROWD } else { SHOWN };
         self.shown = Some((next, clock + long));
+        self.others = if next == Weight::Family { 0 } else { self.others.saturating_add(1) };
         let ring = if next > Weight::Great || line.legend {
             Ring::Felt
         } else if clock >= self.hush {
@@ -150,8 +205,11 @@ impl Herald {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animal::Cause;
+    use crate::chronicle::Grave;
+    use crate::lines::Kin;
     use crate::Power;
-    use island_core::Vec2;
+    use island_core::{Kind, Sort, Vec2};
 
     fn cast(by: &str) -> Event {
         Event::Cast { power: Power::Rain, kind: None, by: by.to_owned(), at: Vec2::ZERO }
@@ -227,5 +285,70 @@ mod tests {
         herald.hear(&world, &[woke(201), woke(202)]);
         assert_eq!(herald.waiting.len(), usize::from(FAMILY_AT_ONCE) + 2, "a death and its heir");
         assert!(said(&mut herald, 60).len() < 5 && herald.waiting.is_empty(), "the rest is let go");
+    }
+
+    /// Of the lines `said`, those whose text has `part` in it.
+    fn with<'a>(lines: &'a [(f32, Line)], part: &str) -> Vec<&'a (f32, Line)> {
+        lines.iter().filter(|(_, line)| line.text.contains(part)).collect()
+    }
+
+    #[test]
+    fn however_many_lines_there_are_a_new_breed_is_shown_and_no_phone_shakes_for_the_lines() {
+        let world = World::new(7, 1);
+        let mut herald = Herald::default();
+        let grave = |n: u32| Event::Obituary(Grave {
+            id: n, kind: Kind::Hare, female: true, name: "Кнопка".to_owned(), at: 0.0, place: Vec2::ZERO, cause: Cause::Age, grown: true, hunter: None, by: None,
+            mother: 0, father: 0, fact: "Пережила 2 зимы".to_owned(), keepers: format!("Аня {n}"),
+        });
+        let heir = |n: u32| Event::Heir { from: n, to: n + 1, key: format!("tg:{n}"), shown: format!("Аня {n}"), kin: Kin::Child, name: "Искра".to_owned(), female: true, generation: 2 };
+        let strain = |name: &str| Event::Saga(Told::Strain { id: 1, name: name.to_owned(), why: "они быстрее", count: 12 });
+        let mut lines = Vec::new();
+        for ten in 0..60 {
+            let mut events = vec![grave(ten), heir(ten)];
+            match ten {
+                20 => events.push(strain("быстрые зайцы")),
+                40 => events.extend([strain("рослые олени"), Event::Burnt { what: Sort::GreatTree, at: Vec2::ZERO }, strain("чуткие лисы")]),
+                _ => events.push(orphan("Ива")),
+            }
+            herald.hear(&world, &events);
+            lines.extend(said(&mut herald, 10));
+        }
+        for told in ["быстрые зайцы", "рослые олени", "чуткие лисы", "Великое дерево"] {
+            assert_eq!(with(&lines, told).len(), 1, "{told}");
+        }
+        let family = with(&lines, "Аня");
+        assert!(family.len() > 25 && family.iter().all(|(_, line)| line.ring < Ring::Felt), "{} of {}", family.len(), lines.len());
+        assert!(with(&lines, "Ива").len() > 10, "and the island's own story goes on");
+    }
+
+    #[test]
+    fn a_crowd_that_takes_animals_is_told_of_together_and_keeps_no_paid_deed_waiting() {
+        let world = World::new(7, 1);
+        let mut herald = Herald::default();
+        let mut lines = Vec::new();
+        for n in 0..300 {
+            herald.hear(&world, &[Event::Adopted { id: world.animals[0].id, by: format!("Аня {n}") }]);
+            lines.extend(said(&mut herald, 1));
+            assert!(herald.waiting.len() <= 1);
+        }
+        assert!(lines[0].1.text.contains("берёт под опеку") && with(&lines, "и ещё 5 взяли").len() > 30, "{lines:?}");
+        assert!(lines.iter().all(|(_, line)| line.ring < Ring::Felt));
+        herald.hear(&world, &[cast("Вася")]);
+        let (at, line) = said(&mut herald, 7).remove(0);
+        assert!(at < 0.2 && line.text.starts_with("Вася") && line.ring == Ring::Felt);
+    }
+
+    #[test]
+    fn only_so_many_lines_wait_and_no_viewers_deed_is_let_go() {
+        let world = World::new(7, 1);
+        let mut herald = Herald::default();
+        herald.hear(&world, &[cast("Вася"), Event::Stage(crate::Stage::Golden)]);
+        for _ in 0..100 {
+            herald.hear(&world, &[Event::Gone(Kind::Fox), Event::Back(Kind::Fox), orphan("Ива")]);
+        }
+        herald.hear(&world, &[cast("Маша")]);
+        assert_eq!(herald.waiting.len(), WAITING_AT_MOST);
+        let lines = said(&mut herald, 13);
+        assert!(lines[0].1.text.starts_with("Вася") && lines[1].1.text.starts_with("Маша") && lines[2].1.text.starts_with("Золотой век"), "{lines:?}");
     }
 }

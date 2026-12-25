@@ -22,6 +22,9 @@ const BREED: (u32, u32) = (12, 5);
 /// While no more than this many of a kind bear its mark, each has a light under it.
 const RARE: u32 = 6;
 const LEGENDS_AT_MOST: usize = 6;
+/// The bearers of one title that are numbered; the next is again the first. A golden world has no end, and a number
+/// counted for months would be longer than the name.
+const BEARERS: u32 = 20;
 /// The winters that make a legend of a hare.
 const HARE_WINTERS: u16 = 5;
 const DUEL: f64 = 9.0;
@@ -350,13 +353,19 @@ impl World {
         }
     }
 
-    /// Has an animal go somewhere for a while, whatever it would rather do.
-    pub(crate) fn lead(&mut self, id: u32, to: Vec2, run: bool, seconds: f64) {
+    /// Has an animal go somewhere for a while, whatever it would rather do. Whole herds are sent so: a name over each
+    /// of a hundred would hide them.
+    pub(crate) fn send(&mut self, id: u32, to: Vec2, run: bool, seconds: f64) {
         let until = self.time + seconds;
         if let Some(a) = self.who_mut(id) {
             a.tale.led = Some(Led { to, run, until });
-            a.tale.noted_until = a.tale.noted_until.max(until + 4.0);
         }
+    }
+
+    /// The same for one of the few that a scene is about, its name written over it.
+    pub(crate) fn lead(&mut self, id: u32, to: Vec2, run: bool, seconds: f64) {
+        self.send(id, to, run, seconds);
+        self.write_name(id, seconds + 4.0);
     }
 
     /// A drama of one sort begins: it rests `seconds`, and no other begins for a little while.
@@ -365,10 +374,10 @@ impl World {
         *any = time + 25.0;
     }
 
-    /// Whether an animal's name is written over it.
+    /// Whether an animal's name is written over it. A riddle is not answered so.
     #[must_use]
     pub fn noted(&self, a: &Animal) -> bool {
-        !a.tale.title.is_empty() || a.tale.orphan || a.tale.noted_until > self.time
+        !self.riddle(a) && (!a.tale.title.is_empty() || a.tale.orphan || a.tale.noted_until > self.time)
     }
 
     /// The light under an animal: gold for a legend, pale for an orphan, a mark's own while few of the kind bear it.
@@ -597,7 +606,7 @@ impl World {
         let titles = &self.saga.titles;
         let found = self.animals.iter().filter(|a| a.tale.title.is_empty()).find_map(|a| deed(a).filter(|(title, _)| titles.get(*title).is_none_or(|t| t.1 < time)).map(|(title, deed)| (a.id, title, deed)));
         let Some((id, base, deed)) = found else { return };
-        let borne = self.saga.titles.get(base).map_or(0, |t| t.0) + 1;
+        let borne = self.saga.titles.get(base).map_or(0, |t| t.0) % BEARERS + 1;
         let title = format!("{base}{}", roman(borne));
         let Some(a) = self.who_mut(id) else { return };
         let was = a.name().to_owned();
@@ -867,15 +876,9 @@ impl World {
         }
         for id in on_the_way {
             let place = trek.to + Vec2::from_angle(id as f32 * 2.4) * (40.0 + (id % 9) as f32 * 22.0);
-            let until = self.time + 2.0;
-            if let Some(a) = self.who_mut(id) {
-                a.tale.led = Some(Led { to: place, run: false, until });
-            }
+            self.send(id, place, false, 2.0);
         }
-        let until = self.time + 3.0;
-        if let Some(leader) = self.who_mut(trek.leader) {
-            leader.tale.noted_until = until;
-        }
+        self.write_name(trek.leader, 3.0);
     }
 }
 
@@ -1152,6 +1155,32 @@ mod tests {
         let told = seconds(&mut world, 1.5);
         assert!(told.iter().any(|t| matches!(t, Told::BreedGone { last, .. } if !last.is_empty())), "{told:?}");
         assert_eq!((roman(1), roman(4), roman(19)), (String::new(), " IV".to_owned(), " XIX".to_owned()));
+    }
+
+    #[test]
+    fn a_title_borne_for_months_keeps_a_short_number_and_rests_after_each_bearer() {
+        let mut world = World::new(7, 1);
+        let ids: Vec<u32> = world.animals.iter().filter(|a| a.kind == Kind::Deer && a.female).map(|a| a.id).take(3).collect();
+        let [first, second, third] = ids[..] else { panic!("three does") };
+        // The twentieth, and after her the first again.
+        world.saga.titles.insert("Мать Стада".to_owned(), (BEARERS - 1, 0.0));
+        for (id, title) in [(first, "Мать Стада XX"), (second, "Мать Стада"), (third, "Мать Стада II")] {
+            for a in &mut world.animals {
+                (a.tale.young, a.genes.mark) = (if a.id == id { 9 } else { 0 }, Mark::Plain);
+                (a.tale.wins, a.tale.kills, a.tale.escapes, a.tale.saved, a.past.winters, a.age) = (0, 0, 0, 0, 0, 300.0);
+            }
+            world.saga.rests.legend = 0.0;
+            world.look();
+            world.raise_legend();
+            assert_eq!(world.who(id).expect("a doe").name(), title);
+            assert_eq!(world.saga.titles["Мать Стада"].1, f64::MAX, "one bearer at a time");
+            let a = world.who_mut(id).expect("a doe");
+            (a.health, a.cause) = (0.0, Cause::Age);
+            world.bury();
+            world.look();
+            assert!(world.saga.titles["Мать Стада"].1 < f64::MAX, "it rests after {title}");
+            world.time += 2.0 * f64::from(YEAR);
+        }
     }
 
     #[test]

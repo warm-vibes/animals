@@ -621,7 +621,7 @@ impl World {
         // The hungry have no time for it.
         let mourners: Vec<u32> = self.animals.iter().filter(|a| a.group == group && a.hunger < 55.0 && a.at.distance(old.at) < 900.0).map(|a| a.id).collect();
         for id in mourners {
-            self.lead(id, old.at + Vec2::from_angle(id as f32 * 2.4) * (50.0 + (id % 5) as f32 * 24.0), false, 12.0);
+            self.send(id, old.at + Vec2::from_angle(id as f32 * 2.4) * (50.0 + (id % 5) as f32 * 24.0), false, 12.0);
         }
         self.write_name(heir.0, 30.0);
         let years = ((time - old.since) / f64::from(YEAR)).round().max(1.0) as u64;
@@ -746,7 +746,7 @@ impl World {
             for (id, at) in close {
                 let away = (at - comet.at).normalize_or(Vec2::from_angle(id as f32 * 2.4));
                 let to = self.nearest_land(comet.at + away * 950.0, 400.0).unwrap_or(at);
-                self.lead(id, to, true, FLIGHT + 3.0);
+                self.send(id, to, true, FLIGHT + 3.0);
             }
             self.turn(Turn::CometFeared { at: comet.at });
         }
@@ -837,7 +837,7 @@ impl World {
         true
     }
 
-    /// A second of the great walk: whoever is not there yet is led on.
+    /// A second of the great walk: whoever is not there yet is led on, and only the one in front is named.
     fn follow_exodus(&mut self) {
         let Some(exodus) = self.fate.exodus.clone() else { return };
         let (mut there, mut on_the_way) = (Vec::new(), Vec::new());
@@ -858,8 +858,9 @@ impl World {
             return;
         }
         for (id, to) in on_the_way {
-            self.lead(id, to + Vec2::from_angle(id as f32 * 2.4) * (40.0 + (id % 9) as f32 * 24.0), false, 2.0);
+            self.send(id, to + Vec2::from_angle(id as f32 * 2.4) * (40.0 + (id % 9) as f32 * 24.0), false, 2.0);
         }
+        self.write_name(exodus.leader, 3.0);
     }
 
     /// A round number of years: no one hunts for a while, and the first land blooms.
@@ -1050,6 +1051,10 @@ mod tests {
             if !(0..30).any(|_| world.set_forth()) {
                 return false;
             }
+            world.follow_exodus();
+            let walking: Vec<&Animal> = world.animals.iter().filter(|a| a.tale.led.is_some()).collect();
+            let named = walking.iter().filter(|a| world.noted(a)).count();
+            assert!(walking.len() >= 10 && named <= 1, "{named} names over {} that walk", walking.len());
             let told = turns(&mut world, 130.0);
             assert!(matches!(told.first(), Some(Turn::Exodus { herds: 2.., count: 10.., .. })), "{told:?}");
             assert!(!world.fate.exodus(), "it has an end");
@@ -1089,6 +1094,7 @@ mod tests {
         let Some(Event::Turn(Turn::Succession { heir, own: true, pack: false, old: (_, true), years: 1 })) = world.events.first() else { panic!("{:?}", world.events) };
         assert_eq!((heir.0, world.fate.reigns[&1].id), (daughter, daughter));
         assert!(world.animals.iter().filter(|a| a.tale.led.is_some()).count() >= 6, "they come to where she fell");
+        assert_eq!(world.animals.iter().filter(|a| world.noted(a)).map(|a| a.id).collect::<Vec<_>>(), [daughter], "only the heir is named");
     }
 
     #[test]

@@ -262,12 +262,13 @@ impl Viewer {
 
     /// What hidden thing a place on the screen may be, as the body of the page's `find`: the one that shines on a
     /// winter's night by its number, or the place of the glade. Empty for all the rest: the server is asked only then.
+    /// Others may shine too, and nothing here tells them from it: the server knows.
     pub fn secret(&self, x: f32, y: f32) -> String {
         if self.view.k < FAR {
             return String::new();
         }
         let tapped = Vec2::new(x, y);
-        let shines = |id: &u32| self.line.who.get(id).is_some_and(|card| card.mark == Mark::Glowing as u8 && card.noted);
+        let shines = |id: &u32| self.line.who.get(id).is_some_and(|card| card.mark == Mark::Glowing as u8);
         if let Some((id, ..)) = self.drawn.animals.iter().find(|(id, at, half)| at.distance(tapped) < half.max(24.0) && shines(id)) {
             return serde_json::json!({"id": id}).to_string();
         }

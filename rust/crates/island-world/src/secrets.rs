@@ -13,6 +13,8 @@ use std::collections::VecDeque;
 
 /// Who comes on winter nights.
 pub const SPIRIT: &str = "Лунный Олень";
+/// What stands for its name until someone has found it.
+const UNKNOWN: &str = "???";
 /// How long stars fall, and how long those they fall on are under their spell.
 pub const STARS: f64 = 40.0;
 const SPELL: f64 = 300.0;
@@ -227,7 +229,7 @@ impl World {
         }
         self.enrich(at, 90.0, 0.03);
         let to = self.worst_off();
-        self.lead(guest.id, to, false, 2.5);
+        self.send(guest.id, to, false, 2.5);
     }
 
     /// A viewer touches a place of the land, or an animal by its number. If something hidden is there they are told
@@ -317,19 +319,23 @@ impl World {
     /// Young were born to these parents, numbered from `first`: whether one of them is the hundredth of a keeper's
     /// line. It is golden, unless it was born with a mark of its own.
     pub(crate) fn count_births(&mut self, parents: [u32; 2], first: u32) {
-        let born = self.animals.iter().rev().take_while(|a| a.id >= first).count() as u32;
         let mut hundredth = None;
         for a in parents.into_iter().filter_map(|id| self.who(id)) {
             for (key, shown) in a.ward.iter().chain(&a.co_keepers) {
                 let Some(line) = self.lines.get(key).filter(|line| !line.sleeps(self.time)) else { continue };
-                let all = line.young + u32::from(a.past.young);
-                if all / 100 > all.saturating_sub(born) / 100 {
-                    hundredth = Some((all / 100 * 100, key.clone(), shown.clone()));
+                // Told by the hundreds told already and not by this birth alone: an heir that has young of its own
+                // may bring the line past a hundred with no birth.
+                let hundreds = (line.young + u32::from(a.past.young)) / 100;
+                if hundreds > line.hundreds {
+                    hundredth = Some((hundreds, key.clone(), shown.clone()));
                 }
             }
         }
-        let Some((count, key, shown)) = hundredth.filter(|_| self.may(Omen::Hundredth)) else { return };
+        let Some((hundreds, key, shown)) = hundredth.filter(|_| self.may(Omen::Hundredth)) else { return };
         let Some(child) = self.animals.last_mut().filter(|a| a.id >= first) else { return };
+        if let Some(line) = self.lines.get_mut(&key) {
+            line.hundreds = hundreds;
+        }
         if child.genes.mark == Mark::Plain {
             child.genes.mark = Mark::Golden;
         }
@@ -338,13 +344,24 @@ impl World {
         let (id, name, at) = (child.id, child.name().to_owned(), child.at);
         self.begin(Omen::Hundredth, at, Some(shown.clone()));
         self.write_name(id, 40.0);
-        self.turn(Turn::Hundredth { id, name, count, key, shown });
+        self.turn(Turn::Hundredth { id, name, count: 100 * hundreds, key, shown });
     }
 
     /// Whether an animal is one of the world's own: the one that shines is no one's to keep.
     pub(crate) fn passing(&self, a: &Animal) -> bool {
         let guest = self.fate.secrets.guest();
         guest != 0 && guest == a.id
+    }
+
+    /// Whether it is the one that shines and no viewer has found out who that is.
+    pub(crate) fn riddle(&self, a: &Animal) -> bool {
+        self.passing(a) && self.fate.secrets.guest.as_ref().is_some_and(|guest| !guest.found)
+    }
+
+    /// An animal's name as viewers are told it: a riddle has none until it is answered.
+    #[must_use]
+    pub fn shown_name<'a>(&self, a: &'a Animal) -> &'a str {
+        if self.riddle(a) { UNKNOWN } else { a.name() }
     }
 }
 
@@ -410,7 +427,10 @@ mod tests {
         let guest = world.who(id).expect("it is here").clone();
         assert_eq!((guest.name(), world.aura(&guest), world.may_take(&guest)), (SPIRIT, Mark::Glowing.aura(), false));
         assert!(!world.adopt("tg:1", "Аня", id));
+        let told = |world: &World| (world.shown_name(&guest).to_owned(), world.noted(&guest), world.life(id).expect("a life").name);
+        assert_eq!(told(&world), (UNKNOWN.to_owned(), false, UNKNOWN.to_owned()), "a riddle");
         assert!(world.find("tg:1", "Аня", id, Vec2::splat(f32::NAN)).is_some_and(|found| found.first));
+        assert_eq!(told(&world), (SPIRIT.to_owned(), true, SPIRIT.to_owned()), "answered");
         let told = turns(&mut world, 40.0);
         assert!(told.iter().any(|turn| matches!(turn, Turn::SpiritGone { found: true })), "{told:?}");
         assert!(world.who(id).is_none() && world.fate.secrets.guest() == 0 && world.animals.len() + 12 > before);
@@ -476,5 +496,22 @@ mod tests {
         let (id, key) = told.expect("the hundredth");
         let child = world.animals.iter().find(|a| a.id == id).expect("it lives");
         assert!(key == "tg:1" && child.genes.mark != Mark::Plain && child.past.times(&Moment::Hundredth) == 1);
+    }
+
+    #[test]
+    fn a_hundred_passed_by_an_heir_with_young_is_told_at_the_next_birth_and_once() {
+        let mut world = World::new(7, 1);
+        let mother = world.animals.iter().find(|a| a.kind == Kind::Hare && a.female).expect("a hare").id;
+        assert!(world.adopt("tg:1", "Аня", mother));
+        // The one before her had ninety-eight, and she comes to the line with four of her own.
+        world.lines.get_mut("tg:1").expect("a line").young = 98;
+        world.who_mut(mother).expect("the heir").past.young = 4;
+        for told in [1, 0] {
+            world.events.clear();
+            world.births = vec![(mother, 1)];
+            world.settle_births();
+            world.look();
+            assert_eq!(world.events.iter().filter(|event| matches!(event, Event::Turn(Turn::Hundredth { count: 100, .. }))).count(), told);
+        }
     }
 }

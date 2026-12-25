@@ -96,7 +96,7 @@ impl Director {
             Told::Arrived { id, name, .. } => (*id, 0.8, 9.0, format!("{name} и стадо на свежей траве")),
             Told::Halted { id, name } => (*id, 0.8, 8.0, format!("{name} и стадо остались на полпути")),
             Told::Orphan { id, name, .. } => (*id, 1.3, 15.0, format!("{name} без матери")),
-            Told::Grown { id, name, .. } => (*id, 1.1, 9.0, format!("{name}: сирота, а выстоял")),
+            Told::Grown { id, name, female } => (*id, 1.1, 9.0, format!("{name}: сирота, а {}", if *female { "выстояла" } else { "выстоял" })),
             Told::Rescue { fawn: (id, name, _), fox } => (*id, 1.2, 11.0, format!("Стадо закрывает собой: {name}. {fox} бежит")),
             Told::Last { id, kind, name } => (*id, 1.2, 15.0, format!("{name}: больше {} нет", kind.life().of_many)),
             Told::Returned { id, kind, mark, .. } => (*id, 1.1, 14.0, format!("Вернулись из тумана: {}", mark.breed(*kind))),
@@ -249,7 +249,7 @@ impl Director {
             Doing::Idle => "гуляет",
         });
         let ward = pick.ward.as_ref().map_or_else(String::new, |w| format!(" · опекун {}", w.1));
-        let caption = format!("{} {} {doing}{ward}", capital(pick.kind.life().one), pick.name());
+        let caption = format!("{} {} {doing}{ward}", capital(pick.kind.life().one), world.shown_name(pick));
         let (id, seconds) = (pick.id, self.rng.between(18.0, 30.0));
         self.scene(world, id, 0, seconds, caption);
     }

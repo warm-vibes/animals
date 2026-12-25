@@ -5,9 +5,9 @@
 use crate::animal::{Animal, Cause};
 use crate::fate::Omen;
 use crate::lines::Kin;
-use crate::lives::{called, doing_of, nothing, when, why, Grief, Moment, Past, Story};
+use crate::lives::{called, doing_of, nothing, when, Grief, Moment, Past, Story};
 use crate::sky::Sky;
-use crate::tell::capital;
+use crate::tell::{self, capital};
 use crate::{Event, Power, Stage, World, NATURE, VOTE};
 use island_core::{Kind, Land, Vec2};
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ pub struct Grave {
 }
 
 impl Grave {
-    /// How it ended: «погибла: волки», «умер от старости».
+    /// How it ended: «не ушла от волков», «умер от старости».
     #[must_use]
     pub fn end(&self) -> String {
         ending(self.female, self.cause, self.hunter.map(|(_, kind)| kind), self.by.as_ref())
@@ -138,15 +138,22 @@ impl Grave {
     }
 }
 
-/// How a life ended: a hunter by its kind, a viewer's doing by their name.
+/// How a life ended, as it is said after the name of whose it was: a hunter by its kind, a viewer's doing by their
+/// name. For many it is the most their own line in the game, so it is a sentence and not a word in a form.
 #[must_use]
 pub fn ending(female: bool, cause: Cause, hunter: Option<Kind>, by: Option<&String>) -> String {
-    match (cause, female) {
-        (Cause::Age, true) => "умерла от старости".to_owned(),
-        (Cause::Age, false) => "умер от старости".to_owned(),
-        (_, true) => format!("погибла: {}{}", why(cause, hunter), doing_of(by)),
-        (_, false) => format!("погиб: {}{}", why(cause, hunter), doing_of(by)),
-    }
+    let she = |her: &'static str, his: &'static str| if female { her } else { his };
+    let how = match cause {
+        Cause::Age => return she("умерла от старости", "умер от старости").to_owned(),
+        Cause::Killed => return format!("{} от {}{}", she("не ушла", "не ушёл"), hunter.map_or("хищника", |hunter| hunter.life().of_many), doing_of(by)),
+        Cause::Hunger | Cause::Thirst => tell::end(cause, female),
+        Cause::Fire => she("не спаслась от пожара", "не спасся от пожара"),
+        Cause::Sickness => she("не пережила мора", "не пережил мора"),
+        Cause::Cold => she("не пережила стужи", "не пережил стужи"),
+        Cause::Meteor => she("погибла под метеоритом", "погиб под метеоритом"),
+        Cause::Heat => she("не пережила зноя", "не пережил зноя"),
+    };
+    format!("{how}{}", doing_of(by))
 }
 
 /// Prey taken by a hunter that still lives.
@@ -613,7 +620,7 @@ mod tests {
         assert!(story.lines.last().is_some_and(|line| line.contains("весной 1-го года")), "{:?}", story.lines);
         // The dead are remembered a while, for whoever taps them on a picture some seconds old.
         let gone = world.life(mother).expect("a grave");
-        assert!(!gone.alive && gone.lines[0].starts_with("Погибла: волки"), "{:?}", gone.lines);
+        assert!(!gone.alive && gone.lines[0].starts_with("Не ушла от волков"), "{:?}", gone.lines);
         // Seconds later the loss is no longer of that short a while.
         world.time += 100.0;
         assert!(world.bereaved(50.0).is_empty() && !world.bereaved(150.0).is_empty());
@@ -726,7 +733,7 @@ mod tests {
         seconds(&mut world, 0.1);
         assert!(under > 0 && world.chronicle.graves().filter(|grave| grave.cause == Cause::Meteor && grave.by.as_deref() == Some("Петя")).count() >= under);
         let told: Vec<String> = world.events.iter().filter_map(|event| crate::tell::tell(event, &world)).map(|(text, _)| text).collect();
-        assert!(told.iter().any(|text| text.contains("(Аня)") && text.contains("метеорит (Петя)")), "{told:?}");
+        assert!(told.iter().any(|text| text.contains("(Аня)") && text.contains("под метеоритом (Петя)")), "{told:?}");
         assert!(told.iter().any(|text| text.starts_with("Род продолжает")), "{told:?}");
         assert!(world.lines["tg:1"].bearer.is_some_and(|heir| heir != id) && world.lines["tg:1"].generation >= 1);
     }

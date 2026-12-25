@@ -390,8 +390,8 @@ impl World {
 
     /// A world from before the hexes, open by whole sectors: every hex whose middle lies in one of them is open.
     /// Along the rim some old land goes back under the mist and some new comes out of it, about as much of the one
-    /// as of the other. What grows on the rest stays as it was, and whoever stood where the mist is now is put on
-    /// the land nearest: no animal is lost, least of all one that someone cares for.
+    /// as of the other. What grows on the rest stays as it was, and whoever the mist has taken the land or the water
+    /// from is put on the nearest that has both: no animal is lost, least of all one that someone cares for.
     fn sectors_to_hexes(&mut self) {
         let before = self.open.clone();
         self.hexes = before.iter().flat_map(|sector| Land::hexes_in(*sector)).collect();
@@ -415,12 +415,33 @@ impl World {
         self.fires.retain(|cell, _| open(cell));
         self.scorched.retain(|cell, _| open(cell));
         self.bodies.retain(|body| hexes.contains(&Land::hex_of(body.at)));
-        for index in 0..self.animals.len() {
-            let at = self.animals[index].at;
-            if self.is_open(at) {
-                continue;
+        self.bring_to_water();
+    }
+
+    /// Whoever stands under the mist, or on a piece of land the mist has cut off from every lake, is put on the
+    /// nearest land that has water: where they stood they would be dead of thirst in minutes.
+    fn bring_to_water(&mut self) {
+        let lost: Vec<usize> = (0..self.animals.len()).filter(|&index| !self.is_open(self.animals[index].at) || !self.watered(self.animals[index].at)).collect();
+        if lost.is_empty() {
+            return;
+        }
+        let mut good = Vec::new();
+        for sector in &self.open {
+            for index in 0..CELLS as i32 {
+                let at = Land::middle_of((sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS));
+                if self.watered(at) && self.walkable(at) {
+                    good.push(at);
+                }
             }
-            let near = self.nearest_land(at, 3000.0).unwrap_or_else(|| self.anywhere());
+        }
+        for index in lost {
+            let at = self.animals[index].at;
+            let near = match good.iter().min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at))) {
+                Some(near) => *near,
+                // No lake anywhere: whoever has land under them is as well off there.
+                None if self.is_open(at) => continue,
+                None => self.anywhere(),
+            };
             let to = self.beside(near, 90.0);
             let a = &mut self.animals[index];
             (a.at, a.goal, a.velocity) = (to, to, Vec2::ZERO);
@@ -1913,7 +1934,8 @@ mod tests {
         for (a, b) in world.animals.iter().zip(&old.animals) {
             assert_eq!((a.id, &a.ward), (b.id, &b.ward));
             assert!(world.walkable(a.at), "{:?} at {}", a.kind, a.at);
-            assert!(a.at == b.at || !world.is_open(b.at), "one that stood on open land stays there");
+            assert!(world.watered(a.at), "{:?} at {} has no water on its land", a.kind, a.at);
+            assert!(a.at == b.at || !world.is_open(b.at) || !world.watered(b.at), "one that stood on open land with water stays there");
         }
         // Where the land was open and is, the grass is as it was.
         let sector = world.land.home();
@@ -1927,6 +1949,29 @@ mod tests {
             assert!(world.animals.iter().all(|a| world.is_open(a.at)));
         }
         assert_eq!(again.save(), world.save());
+    }
+
+    #[test]
+    fn whoever_is_cut_off_from_water_is_brought_to_it() {
+        // A hex open by itself across the sea or the mist, with dry land in it and no lake.
+        let cut_off = |seed: u64| {
+            let world = World::new(seed, 1);
+            let home = world.land.home_hex();
+            let far = (-5..=5).flat_map(|x| (-5..=5).map(move |y| (home.0 + x, home.1 + y))).filter(|hex| !world.hexes.contains(hex) && world.land.hex_land_share(*hex) > 0.2);
+            far.take(30).find_map(|hex| {
+                let mut world = world.clone();
+                world.open_hex(hex);
+                let dry = Land::hex_cells(hex).into_iter().map(Land::middle_of).find(|at| world.walkable(*at) && !world.watered(*at))?;
+                Some((world, dry))
+            })
+        };
+        let (mut world, dry) = (1..=6).find_map(cut_off).expect("a piece of land with no lake");
+        let before: Vec<Vec2> = world.animals.iter().map(|a| a.at).collect();
+        world.animals[0].at = dry;
+        world.bring_to_water();
+        let a = &world.animals[0];
+        assert!(a.at != dry && world.walkable(a.at) && world.watered(a.at) && world.water_near(a.at, a.id, &[]).is_some());
+        assert!(world.animals.iter().zip(&before).skip(1).all(|(a, before)| a.at == *before), "the rest stay where they are");
     }
 
     #[test]

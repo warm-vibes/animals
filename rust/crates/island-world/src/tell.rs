@@ -40,8 +40,13 @@ const fn by<'a>(female: bool, hers: &'a str, his: &'a str) -> &'a str {
     if female { hers } else { his }
 }
 
+/// Several who took animals under their care one after another, in one line: two by name, more by their number.
+pub(crate) fn taken(first: &str, second: &str, count: u32) -> String {
+    if count == 2 { format!("{first} и {second} взяли зверей под опеку") } else { format!("{first} и ещё {} взяли зверей под опеку", count.saturating_sub(1)) }
+}
+
 /// How a legend came to its end: a sentence, not a word in a form.
-const fn end(cause: Cause, female: bool) -> &'static str {
+pub(crate) const fn end(cause: Cause, female: bool) -> &'static str {
     match cause {
         Cause::Age => "годы взяли своё",
         Cause::Hunger => by(female, "не пережила голода", "не пережил голода"),
@@ -187,5 +192,9 @@ mod tests {
             assert!(text.chars().count() <= 170 && !text.contains("  ") && !text.contains("()") && !text.contains(" :"), "{text}");
         }
         assert_eq!(tell(&events[0], &world).expect("news").0, "Олениха Лебёдушка умерла от старости. Осталась без матери совсем маленькой: волки, прошлой осенью");
+        let ended = |female: bool, cause: Cause, by: Option<String>| crate::chronicle::ending(female, cause, (cause == Cause::Killed).then_some(Kind::Fox), by.as_ref());
+        assert_eq!(ended(true, Cause::Thirst, None), "не дошла до воды");
+        assert_eq!(ended(false, Cause::Killed, Some("Вася".to_owned())), "не ушёл от лис (Вася)");
+        assert_eq!((taken("Аня", "Боря", 2).as_str(), taken("Аня", "Вика", 15).as_str()), ("Аня и Боря взяли зверей под опеку", "Аня и ещё 14 взяли зверей под опеку"));
     }
 }

@@ -96,7 +96,7 @@ impl Gathered {
             self.who.entry(sector).or_default().entry(a.id).or_insert_with(|| Card {
                 kind: a.kind as u8,
                 size: (a.size() * 100.0) as u16,
-                name: a.name().to_owned(),
+                name: world.shown_name(a).to_owned(),
                 ward: world.keepers(a),
                 coat: a.genes.coat.map(|c| (c * 100.0).clamp(40.0, 160.0) as u8),
                 sick: a.sick_until > world.time,
@@ -448,6 +448,31 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_one_that_shines_has_no_name_on_its_card_until_it_is_found() {
+        let card = |world: &World, id: u32| {
+            let mut gathered = Gathered::default();
+            gathered.look(world, &Director::new(world));
+            gathered.who.values().find_map(|who| who.get(&id).cloned()).expect("a card")
+        };
+        // It comes by chance, on a winter's night.
+        let came = (1..=12).find_map(|seed| {
+            let mut world = World::new(seed, 1);
+            world.time = 3.5 * f64::from(island_world::SEASON) - 14.0;
+            world.fate.off = Omen::ALL.into_iter().filter(|omen| *omen != Omen::Spirit).collect();
+            (0..TICKS * 25).find_map(|_| {
+                world.step();
+                world.events.drain(..).find_map(|event| if let Event::Turn(island_world::fate::Turn::Spirit { id }) = event { Some(id) } else { None })
+            }).map(|id| (world, id))
+        });
+        let (mut world, id) = came.expect("a night on which it came");
+        let hidden = card(&world, id);
+        assert_eq!((hidden.name.as_str(), hidden.noted, hidden.mark, hidden.aura), ("???", false, Mark::Glowing as u8, Mark::Glowing.aura()));
+        assert!(world.find("tg:1", "Аня", id, island_core::Vec2::ZERO).is_some_and(|found| found.first));
+        let found = card(&world, id);
+        assert_eq!((found.name.as_str(), found.noted), (island_world::secrets::SPIRIT, true));
     }
 
     #[test]

@@ -242,7 +242,8 @@ impl Passed {
             Moment::Last if gone => format!("{} на острове из {}", she("Оставалась последней", "Оставался последним"), kind.of_many),
             Moment::Rainbow => format!("{} под радугой", she("Родилась", "Родился")),
             Moment::Moonlit => format!("{} Лунного Оленя, {when}", she("Видела", "Видел")),
-            Moment::Hundredth => format!("{} малыш в большом роду", if self.times > 1 { "Двухсотый" } else { "Сотый" }),
+            // Of a hundred or of two: which, the child does not know.
+            Moment::Hundredth => "Юбилейный малыш в большом роду".to_owned(),
             Moment::Last => format!("{} из {}, но род ожил", she("Оставалась последней", "Оставался последним"), kind.of_many),
         }
     }
@@ -380,7 +381,7 @@ impl World {
         let line = a.ward.as_ref().and_then(|(key, _)| self.lines.get(key));
         Some(Story {
             id,
-            name: a.name().to_owned(),
+            name: self.shown_name(a).to_owned(),
             kind: a.kind as u8,
             called: called(a.kind, a.female),
             female: a.female,
