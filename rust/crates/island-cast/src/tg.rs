@@ -10,6 +10,8 @@ use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Bot {
+    /// Where Telegram is. Never read from outside: whoever is there is given the token and says what was paid.
+    api: String,
     token: String,
     http: reqwest::Client,
 }
@@ -69,7 +71,14 @@ pub fn plain(name: &str) -> Option<String> {
 impl Bot {
     #[must_use]
     pub fn new(token: String) -> Self {
-        Self { token, http: reqwest::Client::new() }
+        Self { api: "https://api.telegram.org".to_owned(), token, http: reqwest::Client::new() }
+    }
+
+    /// A bot whose Telegram is a test's own.
+    #[cfg(test)]
+    #[must_use]
+    pub fn of_a_test(api: String) -> Self {
+        Self { api, ..Self::new("123:abc".to_owned()) }
     }
 
     #[must_use]
@@ -80,7 +89,7 @@ impl Bot {
     /// One call of the Bot API: its result, or Telegram's words for why not. Never the address, which has the
     /// token in it.
     pub async fn call(&self, method: &str, body: Value, wait: u64) -> Result<Value, String> {
-        let url = format!("https://api.telegram.org/bot{}/{method}", self.token);
+        let url = format!("{}/bot{}/{method}", self.api, self.token);
         let sent = self.http.post(url).json(&body).timeout(Duration::from_secs(wait)).send().await.map_err(|e| if e.is_timeout() { "timeout" } else { "network" }.to_owned())?;
         let answer: Value = sent.json().await.map_err(|_| "not json".to_owned())?;
         if answer["ok"] == json!(true) {

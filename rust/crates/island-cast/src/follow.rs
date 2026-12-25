@@ -58,7 +58,8 @@ pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
     loop {
         // Where the video goes is the admins' word, kept in the book of the server followed.
         if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
-            let told: Vec<String> = serde_json::from_str(&saved).unwrap_or_default();
+            let mut told: Vec<String> = serde_json::from_str(&saved).unwrap_or_default();
+            told.retain(|target| crate::web::target_ok(target));
             if *targets != told {
                 *targets = told;
             }

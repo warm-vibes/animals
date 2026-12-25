@@ -524,7 +524,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             }
             // Told back without the keys: the platform's name and the key's last letters.
             let shown: Vec<String> = app.hub.targets.read().map(|t| t.iter().map(|target| mask(target)).collect()).unwrap_or_default();
-            done(json!({"targets": shown, "refused": refused, "open": app.tv_open.load(Ordering::Relaxed), "tv": app.hub.tv_on.load(Ordering::Relaxed) == 1}))
+            done(json!({"targets": shown, "refused": refused, "open": app.tv_open.load(Ordering::Relaxed), "tv": app.tv_live()}))
         }
         _ => missing(),
     }
@@ -534,7 +534,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
 /// with. ffmpeg is given all the addresses in one line, parted by `|` with `[…]` before each, and reads a quote
 /// or a backslash as hiding the letter after it: one of those in a pasted key would join the next platform's
 /// address, key and all, onto this one's and send it to this one's server.
-fn target_ok(target: &str) -> bool {
+pub fn target_ok(target: &str) -> bool {
     let rest = target.strip_prefix("rtmp://").or_else(|| target.strip_prefix("rtmps://"));
     target.len() < 400 && rest.is_some_and(|rest| rest.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~:/?&=%@+-".contains(&b)))
 }
@@ -846,6 +846,11 @@ mod tests {
         let app = Arc::new(served(&game));
         std::fs::write(game.join("hls/live.m3u8"), "#EXTINF:2.0,\ns1.ts\n".repeat(200)).expect("a file");
         std::fs::write(game.join("hls/s1.ts"), "v".repeat(4000)).expect("a file");
+        let list_from = |age: u64| {
+            let list = std::fs::File::options().write(true).open(game.join("hls/live.m3u8")).expect("the list");
+            list.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).expect("its time");
+        };
+        list_from(60);
         let wanted = || app.hub.tv_wanted.load(Ordering::Relaxed);
         // The player is shut, as it is until an admin opens it, and no video is being made: a run's files left on
         // the disk are not served, and whatever is asked no video is wanted.
@@ -868,8 +873,12 @@ mod tests {
             assert_eq!(answer(&app, get(path)).await.0, StatusCode::NOT_FOUND, "{path}");
         }
         assert_eq!(wanted(), 0);
-        // The player opened: its list, and nothing else asked for, says that video is wanted.
+        // Nor is this server's own video needed for that: one that follows it writes the list both can see.
         app.hub.tv_on.store(0, Ordering::Relaxed);
+        list_from(0);
+        assert_eq!(answer(&app, get("/tv/live.m3u8")).await.0, StatusCode::OK);
+        list_from(60);
+        // The player opened: its list, and nothing else asked for, says that video is wanted.
         app.tv_open.store(true, Ordering::Relaxed);
         for path in ["/tv/s1.ts", "/tv/x", "/tv/live%2Em3u8", "/tv/live.m3u8?x=1"] {
             assert_eq!(answer(&app, get(path)).await.0, StatusCode::NOT_FOUND, "{path}");

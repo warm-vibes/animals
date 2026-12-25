@@ -37,8 +37,12 @@ fn save(world: &World, data: &Path) -> bool {
         && std::fs::rename(&part, save_path(data)).is_ok();
     if !written {
         eprintln!("world: the save could not be written");
+        return false;
     }
-    written
+    // The folder too where it can be: a machine losing power must not keep an order closed in the book and forget
+    // the world that has it.
+    let _ = std::fs::File::open(data).and_then(|folder| folder.sync_all());
+    true
 }
 
 fn menu() -> Vec<Item> {
@@ -251,17 +255,28 @@ fn after(ended: &mut World, seed: u64) -> World {
     world
 }
 
-/// Runs the world until the server is told to stop; then the world is saved and this returns.
+/// Runs the world until the server is told to stop; then the world is saved and this returns. It returns at once
+/// when there is a save that can be neither read nor set aside, so as not to begin a world and write it over.
 pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
     let mut world = match std::fs::read(save_path(data)) {
-        Err(_) => World::new(seed_now(), 1),
-        Ok(bytes) => World::load(&bytes).unwrap_or_else(|bad| {
-            // A save that cannot be read is set aside, never written over: its wards and paid-for land are in it.
-            let aside = data.join(format!("world.bin.{}.bad", crate::hub::unix()));
-            eprintln!("world: the save is not readable ({bad:?}); kept as {} and a new world begun", aside.display());
-            let _ = std::fs::rename(save_path(data), aside);
-            World::new(seed_now(), 1)
-        }),
+        Err(none) if none.kind() == std::io::ErrorKind::NotFound => World::new(seed_now(), 1),
+        Err(why) => {
+            eprintln!("world: the save is there and could not be read: {why}");
+            return;
+        }
+        Ok(bytes) => match World::load(&bytes) {
+            Ok(world) => world,
+            Err(bad) => {
+                // A save that makes no sense is set aside, never written over: its wards and paid-for land are in it.
+                let aside = data.join(format!("world.bin.{}.bad", crate::hub::unix()));
+                if let Err(why) = std::fs::rename(save_path(data), &aside) {
+                    eprintln!("world: the save is not readable ({bad:?}) and could not be set aside: {why}");
+                    return;
+                }
+                eprintln!("world: the save is not readable ({bad:?}); kept as {} and a new world begun", aside.display());
+                World::new(seed_now(), 1)
+            }
+        },
     };
     let mut director = Director::new(&world);
     let mut gathered = Gathered::default();
@@ -395,6 +410,17 @@ mod tests {
         std::fs::create_dir_all(&data).expect("a folder");
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_save_the_disk_does_not_give_is_not_written_over() {
+        let data = folder("unread");
+        // Something that is there and cannot be read as a file.
+        std::fs::create_dir_all(save_path(&data).join("inside")).expect("a folder");
+        let (asks, asked) = std::sync::mpsc::channel();
+        run(&Arc::new(Hub::new(asks)), &asked, &data);
+        assert!(save_path(&data).join("inside").is_dir(), "the thread ended, and what was there is there");
         let _ = std::fs::remove_dir_all(&data);
     }
 

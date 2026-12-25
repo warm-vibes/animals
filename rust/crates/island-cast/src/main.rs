@@ -8,7 +8,8 @@
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
-//! and the same `DATA_DIR`. A follower keeps no world, takes no payments and speaks to no bot.
+//! and the same `DATA_DIR`. A follower keeps no world, takes no payments and speaks to no bot: it opens the book
+//! only to read it, and a token given to it is not used.
 
 mod art;
 mod follow;
@@ -81,6 +82,17 @@ fn var(name: &str, or: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| or.to_owned())
 }
 
+/// What a server has to do with money by: the book, the bot, and a preview's key. A server that follows another
+/// has the book to read only, a bot with no token, and no key: nobody is anybody at its address, so nothing can
+/// be ordered there, and what is paid is settled by the server it follows and by no other.
+fn till(follow: &str, book: &std::path::Path, token: String, dev: String) -> rusqlite::Result<(pay::Book, tg::Bot, String)> {
+    if follow.is_empty() {
+        Ok((pay::Book::open(book)?, tg::Bot::new(token), dev))
+    } else {
+        Ok((pay::Book::followed(book)?, tg::Bot::new(String::new()), String::new()))
+    }
+}
+
 fn poster(game: &std::path::Path, out: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let (pictures, mut pen) = (art::load(game)?, art::pen()?);
     std::fs::create_dir_all(out)?;
@@ -100,26 +112,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     let data = PathBuf::from(var("DATA_DIR", "/data"));
     std::fs::create_dir_all(&data)?;
     // A folder that takes no writes keeps neither the world nor the orders: the server does not start on it.
-    let probe = data.join(".writable");
+    // Two servers may share the folder: each tries it with a file of its own.
+    let follow = var("FOLLOW", "");
+    let probe = data.join(if follow.is_empty() { ".writable" } else { ".writable-follower" });
     std::fs::write(&probe, b"").and_then(|()| std::fs::remove_file(&probe)).map_err(|e| format!("{} cannot be written: {e}", data.display()))?;
     let origin = var("PUBLIC_ORIGIN", "").trim_end_matches('/').to_owned();
     let admins: HashSet<i64> = var("ADMIN_IDS", "").split(|c: char| !c.is_ascii_digit()).filter_map(|id| id.parse().ok()).collect();
-    let bot = tg::Bot::new(var("BOT_TOKEN", ""));
     let (asks, asked) = mpsc::channel();
     let hub = Arc::new(Hub::new(asks));
-    let book = Arc::new(pay::Book::open(&data.join("orders.db"))?);
+    let orders = data.join("orders.db");
+    let (book, bot, dev) = till(&follow, &orders, var("BOT_TOKEN", ""), var("DEV_KEY", "")).map_err(|e| format!("{}: {e}", orders.display()))?;
+    let book = Arc::new(book);
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
     let told: Vec<i64> = admins.iter().copied().collect();
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
-    app.dev = var("DEV_KEY", "");
+    app.dev = dev;
     if !app.dev.is_empty() {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");
     }
     let app = Arc::new(app);
     let fallen = Arc::new(Notify::new());
-    let follow = var("FOLLOW", "");
     let world = if follow.is_empty() {
         let (hub, data) = (hub.clone(), data.clone());
         Some(std::thread::Builder::new().name("world".into()).spawn(move || {
@@ -148,11 +162,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let port: u16 = var("PORT", "3000").parse()?;
     let fell = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
-        // A follower's one task is to follow; it has no part in money.
+        // A follower's one task is to follow, and it is over only by a fall; it has no part in money.
         let (mut speaking, mut settling) = if follow.is_empty() {
             (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin)), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
         } else {
-            (tokio::spawn(follow::run(hub.clone(), book, follow)), tokio::spawn(std::future::pending::<()>()))
+            (tokio::spawn(std::future::pending::<()>()), tokio::spawn(follow::run(hub.clone(), book, follow)))
         };
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
         println!("web: port {port}");
@@ -204,4 +218,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("a part of the server fell: the bot, the orders, the video or the preview".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_that_follows_is_given_nothing_to_deal_with_money_by() {
+        let path = std::env::temp_dir().join(format!("island-till-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let given = |follow: &str| till(follow, &path, "123:abc".to_owned(), "a-preview-key".to_owned());
+        assert!(given("http://island:3000").is_err(), "it makes no book of its own");
+        let (book, bot, dev) = given("").expect("a book");
+        assert!(!bot.off() && book.set("bot", "island") && dev == "a-preview-key");
+        let (book, bot, dev) = given("http://island:3000").expect("the book");
+        assert_eq!(book.get("bot").as_deref(), Some("island"));
+        assert!(bot.off() && !book.set("bot", "other") && dev.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
 }
