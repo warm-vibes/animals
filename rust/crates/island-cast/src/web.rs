@@ -2,7 +2,7 @@
 //!
 //!     /                         the page, also the bot's Mini App
 //!     /live/<n>/beat.json       two seconds of the world; /live/<n>/<x>_<y>.json one sector of it. Never changed.
-//!     /now                      the world's numbers, the vote, the menu; made anew every second
+//!     /now                      the world's numbers, the vote, the menu, the living cards; made anew every second
 //!     /tv/live.m3u8             the world as video: while it goes to a platform, or, where the admins have
 //!                               opened it, while a player asks for it
 //!     /art/…  /assets/<build>/… the game's pictures and the page's own files
@@ -10,7 +10,7 @@
 
 use crate::art;
 use crate::hub::{unix, Ask, Hub};
-use crate::pay::{Book, Order};
+use crate::pay::{is_deed, unfit_deed, Book, Order};
 use crate::tg::{Bot, Person};
 use axum::extract::{DefaultBodyLimit, Path as Route, State};
 use axum::http::{header, StatusCode, Uri};
@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use island_core::{Kind, Sector};
+use island_world::deed::Deed;
 use island_world::Power;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 use tokio::sync::oneshot;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
@@ -44,6 +46,7 @@ const TARGETS: usize = 6;
 /// Invoices a viewer may hold unpaid at one time, and for how many seconds each is held against them.
 const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
+const MANY_BILLS: &str = "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут";
 /// The page's own files, without any one of which a viewer sees nothing.
 const PAGE: [&str; 4] = ["assets/app.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
 
@@ -226,6 +229,14 @@ impl App {
         Ok(person)
     }
 
+    /// Whether the admins have put the living deck away: `deck` in the book is `off`. No card is then shown or
+    /// sold; what is paid for already is carried out all the same.
+    fn deck_off(&self) -> bool {
+        let off = self.book.get("deck").as_deref() == Some("off");
+        self.hub.deck_off.store(off, Ordering::Relaxed);
+        off
+    }
+
     /// One more sign of life from a page, if it gave one; how many pages are open now.
     fn watching(&self, page: Option<&str>) -> usize {
         let Ok(mut seen) = self.hub.watching.lock() else { return 0 };
@@ -239,19 +250,24 @@ impl App {
     /// unpaid. The order is written before it is counted, and both under the one lock: another ask of the same
     /// viewer's cannot come between the two, find the order not yet in the book and take it for one paid.
     fn bill(&self, order: &Order) -> Billing {
+        self.bill_by(order.uid, &order.id, || self.book.make(order))
+    }
+
+    /// The same for an order that `make` writes: what is written with it differs, what a viewer may hold does not.
+    fn bill_by(&self, uid: i64, id: &str, make: impl FnOnce() -> bool) -> Billing {
         let now = unix();
         let Ok(mut bills) = self.bills.lock() else { return Billing::Failed };
         if bills.len() > 50_000 {
             bills.retain(|_, held| held.iter().any(|bill| now.saturating_sub(bill.at) < BILL_AGE));
         }
-        let held = bills.entry(order.uid).or_default();
+        let held = bills.entry(uid).or_default();
         if !room(held, now, |id| self.book.unpaid(id).is_some()) {
             return Billing::Full;
         }
-        if !self.book.make(order) {
+        if !make() {
             return Billing::Failed;
         }
-        held.push(Bill { order: order.id.clone(), at: now });
+        held.push(Bill { order: id.to_owned(), at: now });
         Billing::Made
     }
 }
@@ -352,6 +368,9 @@ async fn live(State(app): State<Arc<App>>, Route((n, name)): Route<(String, Stri
 async fn now(State(app): State<Arc<App>>) -> Response {
     let Ok(state) = app.hub.now.read().map(|now| now.clone()) else { return missing() };
     let mut body = serde_json::to_value(&state).unwrap_or_default();
+    if app.deck_off() {
+        body["deck"] = json!([]);
+    }
     body["live"] = json!(unix() as f64 - state.at < 15.0);
     body["bot"] = json!(app.book.get("bot").unwrap_or_default());
     body["watching"] = json!(app.watching(None));
@@ -432,6 +451,52 @@ fn power_of(body: &Value) -> Result<(Power, Option<Kind>), Response> {
     Ok((power, kind.filter(|_| power.of_a_kind())))
 }
 
+/// How long the world is waited for with a card's name: it answers between two ticks.
+const DEALT_IN: Duration = Duration::from_secs(3);
+
+/// An invoice for a card of the living deck, or the card carried out as an admin's gift. The page names the card
+/// and nothing else: what it does, its words and its price are the world's, as they are at this moment, and are
+/// written down with the order. Whatever becomes of the card from here on, this order does not change.
+async fn sell_deed(app: &App, person: Person, card: &str, gift: bool) -> Response {
+    if app.deck_off() && !gift {
+        return say(StatusCode::CONFLICT, "Живые карты отдыхают. Обычные силы на месте");
+    }
+    let (reply, answer) = oneshot::channel();
+    app.hub.send(Ask::Deal { id: card.to_owned(), reply });
+    let deed = match tokio::time::timeout(DEALT_IN, answer).await {
+        Ok(Ok(Ok(deed))) => deed,
+        Ok(Ok(Err(refused))) => return say(StatusCode::CONFLICT, unfit_deed(&refused)),
+        _ => return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
+    };
+    let id = order_id(&person);
+    let order = Order { id: id.clone(), uid: person.id, name: person.name, power: deed.id.clone(), kind: None, stars: deed.price, gift, charge: None };
+    if gift {
+        return if app.book.make_deed(&order, &deed) { done(json!({"ok": true, "link": "dev"})) } else { say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
+    }
+    match app.bill_by(order.uid, &id, || app.book.make_deed(&order, &deed)) {
+        Billing::Made => {}
+        Billing::Full => return say(StatusCode::TOO_MANY_REQUESTS, MANY_BILLS),
+        Billing::Failed => return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
+    }
+    match app.bot.call("createInvoiceLink", deed_invoice(&id, &deed), 20).await {
+        Ok(Value::String(link)) => done(json!({"link": link})),
+        refused => {
+            eprintln!("invoice: {}", refused.err().unwrap_or_else(|| "no link".to_owned()));
+            say(StatusCode::BAD_GATEWAY, "Telegram не ответил, попробуй ещё раз")
+        }
+    }
+}
+
+/// A card's invoice as Telegram is asked for it: the card's own words and price.
+fn deed_invoice(id: &str, deed: &Deed) -> Value {
+    json!({"title": deed.name, "description": deed.effect, "payload": id, "currency": "XTR", "prices": [{"label": deed.name, "amount": deed.price}]})
+}
+
+/// A new order's number, which no one can guess.
+fn order_id(person: &Person) -> String {
+    hex::encode(&Sha256::digest(format!("{}{}{:?}", person.id, unix(), std::time::Instant::now()))[..8])
+}
+
 /// What a viewer asks of the world; `what` names it.
 async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body): Json<Value>) -> Response {
     let person = match app.person(&body) {
@@ -464,6 +529,13 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             app.hub.send(Ask::Adopt { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, reply });
             if answer.await.unwrap_or(false) { done(json!({"ok": true})) } else { say(StatusCode::CONFLICT, "Не вышло: зверь уже под опекой или у тебя уже есть подопечный") }
         }
+        "invoice" | "gift" if body["power"].as_str().is_some_and(is_deed) => {
+            let gift = what == "gift" || dev;
+            if gift && !admin {
+                return say(StatusCode::FORBIDDEN, "Только для админов");
+            }
+            sell_deed(&app, person, body["power"].as_str().unwrap_or_default(), gift).await
+        }
         "invoice" | "gift" => {
             let (power, kind) = match power_of(&body) {
                 Ok(found) => found,
@@ -478,7 +550,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             if let Some(why) = app.hub.now.read().ok().and_then(|now| crate::pay::unfit(&now, power, kind)) {
                 return say(StatusCode::CONFLICT, why);
             }
-            let id = hex::encode(&Sha256::digest(format!("{}{}{:?}", person.id, unix(), std::time::Instant::now()))[..8]);
+            let id = order_id(&person);
             let order = Order { id: id.clone(), uid: person.id, name: person.name, power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars: power.stars(), gift, charge: None };
             if gift {
                 return if app.book.make(&order) { done(json!({"ok": true, "link": "dev"})) } else { say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
@@ -487,7 +559,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             // free: a viewer holds only so many unpaid.
             match app.bill(&order) {
                 Billing::Made => {}
-                Billing::Full => return say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут"),
+                Billing::Full => return say(StatusCode::TOO_MANY_REQUESTS, MANY_BILLS),
                 Billing::Failed => return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
             }
             let (label, note) = power.words();
@@ -982,6 +1054,115 @@ mod tests {
         // An order the book does not take, here one it has already, is not counted.
         assert_eq!(app.bill(&order(0, 8)), Billing::Failed);
         assert_eq!(app.bills.lock().expect("the bills")[&8].len(), 1);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    /// A world standing by with cards on its table, that answers what the server asks of it; and the card to buy.
+    fn dealt(game: &Path) -> (App, Deed, Arc<Mutex<island_world::World>>) {
+        let mut world = island_world::World::new(7, 1);
+        (0..300).for_each(|_| world.step());
+        let card = world.offers().next().cloned().expect("a card");
+        let world = Arc::new(Mutex::new(world));
+        let (asks, asked) = std::sync::mpsc::channel();
+        let theirs = world.clone();
+        std::thread::spawn(move || {
+            for ask in asked {
+                let world = theirs.lock().expect("the world");
+                if let Ask::Deal { id, reply } = ask {
+                    let found = world.deck.find(&id).ok_or_else(|| "Gone".to_owned());
+                    let _ = reply.send(found.and_then(|deed| world.fits(deed).map(|_| Box::new(deed.clone())).map_err(|refused| format!("{refused:?}"))));
+                }
+            }
+        });
+        let mut app = served(game);
+        app.hub = Arc::new(Hub::new(asks));
+        (app, card, world)
+    }
+
+    /// Telegram as far as an invoice goes: it keeps what it was asked for, and gives a link.
+    async fn telegram(kept: Arc<Mutex<Vec<Value>>>) -> Bot {
+        let answer = move |Json(body): Json<Value>| {
+            let kept = kept.clone();
+            async move {
+                kept.lock().expect("the bills").push(body);
+                Json(json!({"ok": true, "result": "https://t.me/$bill"}))
+            }
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a port");
+        let address = listener.local_addr().expect("an address");
+        tokio::spawn(axum::serve(listener, Router::new().fallback(answer)).into_future());
+        Bot::of_a_test(format!("http://{address}"))
+    }
+
+    #[tokio::test]
+    async fn a_cards_invoice_is_the_card_as_the_world_has_it_and_stays_so() {
+        let game = laid("cards");
+        let (mut app, card, world) = dealt(&game);
+        let bills: Arc<Mutex<Vec<Value>>> = Arc::default();
+        app.bot = telegram(bills.clone()).await;
+        let told = async |app: &App, id: &str, gift: bool| {
+            let answer = sell_deed(app, Person { id: 7, name: "Вася".to_owned() }, id, gift).await;
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.expect("a body");
+            (status, serde_json::from_slice::<Value>(&body).unwrap_or_default())
+        };
+        assert_eq!(told(&app, &card.id, false).await, (StatusCode::OK, json!({"link": "https://t.me/$bill"})));
+        let bill = bills.lock().expect("the bills")[0].clone();
+        assert_eq!((&bill["title"], &bill["description"], &bill["currency"]), (&json!(card.name), &json!(card.effect), &json!("XTR")));
+        assert_eq!(bill["prices"], json!([{"label": card.name, "amount": card.price}]));
+        let id = bill["payload"].as_str().expect("an order").to_owned();
+        let order = app.book.unpaid(&id).expect("in the book");
+        assert_eq!((order.stars, order.power.as_str(), order.kind), (card.price, card.id.as_str(), None));
+        let frozen = app.book.deed(&id).expect("read").expect("a deed");
+        // The card goes from the table, its line changes: what was sold is as it was.
+        {
+            let mut world = world.lock().expect("the world");
+            world.enact(&card, "Петя").expect("bought by another");
+            (0..700).for_each(|_| world.step());
+        }
+        assert_eq!(app.book.deed(&id), Some(Some(frozen.clone())));
+        assert_eq!(Deed { expires_at: card.expires_at, ..frozen }, card);
+        // Gone from the table for good, or never there: no invoice, whatever else a page may say of it.
+        for id in [card.id.as_str(), "deed-ffffffff", "deed-"] {
+            let (status, body) = told(&app, id, false).await;
+            assert_eq!((status, &body["error"]), (StatusCode::CONFLICT, &json!("Эта карта уже ушла. На столе новые")), "{id}");
+        }
+        assert_eq!(bills.lock().expect("the bills").len(), 1);
+        // The admins put the deck away: nothing is sold and nothing is shown, and a gift is still given.
+        let another = world.lock().expect("the world").offers().next().cloned().expect("a card");
+        if let Ok(mut now) = app.hub.now.write() {
+            now.deck = vec![crate::hub::Offer { id: another.id.clone(), ..crate::hub::Offer::default() }];
+        }
+        let app = Arc::new(app);
+        let shown = async |app: &Arc<App>| serde_json::from_slice::<Value>(&answer(app, get("/now")).await.2).unwrap_or_default()["deck"].as_array().map(Vec::len);
+        assert_eq!(shown(&app).await, Some(1));
+        assert!(app.book.set("deck", "off"));
+        assert_eq!((shown(&app).await, app.hub.deck_off.load(Ordering::Relaxed)), (Some(0), true));
+        assert_eq!(told(&app, &another.id, false).await.0, StatusCode::CONFLICT);
+        assert_eq!(told(&app, &another.id, true).await, (StatusCode::OK, json!({"ok": true, "link": "dev"})));
+        let paid = app.book.in_state("paid");
+        assert_eq!((paid.len(), paid[0].power.as_str(), paid[0].gift), (1, another.id.as_str(), true));
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[tokio::test]
+    async fn a_page_names_a_card_and_nothing_else_of_it_is_heard() {
+        let game = laid("named");
+        let (mut app, card, _) = dealt(&game);
+        app.dev = "a-long-preview-key".to_owned();
+        let app = Arc::new(app);
+        let asked = json!({"init": "dev:a-long-preview-key", "power": card.id, "stars": 1, "price": 1, "name": "Даром", "many": 9999, "strength": 9});
+        let (status, _, _) = answer(&app, post("/api/invoice", true, &asked.to_string())).await;
+        assert_eq!(status, StatusCode::OK);
+        let order = &app.book.in_state("paid")[0];
+        let kept = app.book.deed(&order.id).expect("read").expect("a deed");
+        assert_eq!((order.stars, kept.name, kept.many, kept.strength), (card.price, card.name, card.many, card.strength));
+        // The gift is an admin's to give, of cards as of powers; and the twelve sell as before.
+        let shut = Arc::new(served(&game));
+        assert_eq!(answer(&shut, post("/api/gift", true, &asked.to_string())).await.0, StatusCode::UNAUTHORIZED);
+        app.last.lock().expect("the asks").clear();
+        let (status, _, _) = answer(&app, post("/api/invoice", true, &json!({"init": "dev:a-long-preview-key", "power": "rain"}).to_string())).await;
+        assert_eq!((status, app.book.in_state("paid").len()), (StatusCode::OK, 2));
         let _ = std::fs::remove_dir_all(&game);
     }
 }

@@ -84,7 +84,10 @@ impl Sky {
         self.forces.iter().any(|(f, _)| *f == force)
     }
 
+    /// Brings a force on until then, or for as long as it was to last already: a weak one later does not cut a
+    /// strong one short.
     pub fn bring(&mut self, force: Force, until: f64) {
+        let until = self.forces.iter().filter(|(f, _)| *f == force).fold(until, |last, (_, u)| last.max(*u));
         self.forces.retain(|(f, _)| *f != force);
         self.forces.push((force, until));
     }
@@ -182,6 +185,8 @@ mod tests {
         }
         assert!(sky.level < -0.6, "{}", sky.level);
         assert!(sky.rates(10.0).thirst > 1.5 && sky.weather() == Spell::Heat);
+        sky.bring(Force::Drought, 160.0);
+        assert_eq!(sky.forces, [(Force::Drought, 200.0)], "a shorter one later takes nothing away");
         sky.step(201.0, &mut rng);
         assert!(!sky.has(Force::Drought));
     }

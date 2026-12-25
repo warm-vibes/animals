@@ -1,5 +1,6 @@
 //! One animal: what it needs, what it decides a few times a second, how it moves.
 
+use crate::gift::{preys, Gift};
 use crate::sky::Rates;
 use crate::{Event, World, DT, STUBBLE};
 use island_core::kinds::Company;
@@ -52,12 +53,15 @@ pub struct Genes {
     pub thrift: f32,
     pub size: f32,
     pub coat: [f32; 3],
+    /// Its way of living, if it is a mutant.
+    #[serde(default)]
+    pub gift: Gift,
 }
 
 impl Genes {
     pub fn first(rng: &mut Rng) -> Self {
         let mut one = || rng.about(1.0, 0.08);
-        Self { speed: one(), sense: one(), thrift: one(), size: one(), coat: [one(), one(), one()] }
+        Self { speed: one(), sense: one(), thrift: one(), size: one(), coat: [one(), one(), one()], gift: Gift::Plain }
     }
 
     pub fn child(a: &Self, b: &Self, rng: &mut Rng) -> Self {
@@ -68,6 +72,8 @@ impl Genes {
             thrift: mixed(a.thrift, b.thrift, 0.7, 1.4),
             size: mixed(a.size, b.size, 0.7, 1.4),
             coat: [0, 1, 2].map(|c| mixed(a.coat[c], b.coat[c], 0.55, 1.45)),
+            // Whether a gift is handed on hangs on how many carry it: the world says (`handed`).
+            gift: Gift::Plain,
         }
     }
 }
@@ -94,7 +100,7 @@ pub struct Animal {
     pub prey: Option<u32>,
     /// Since when it has chased, and until when it is too spent to chase again or still running from a fright.
     chase_from: f64,
-    busy_until: f64,
+    pub(crate) busy_until: f64,
     strike_at: f64,
     pub sick_until: f64,
     pub immune_until: f64,
@@ -184,6 +190,12 @@ impl Animal {
         by_age * self.genes.size
     }
 
+    /// The colour it is seen in: a mutant is known by its coat from afar.
+    #[must_use]
+    pub fn coat(&self) -> [f32; 3] {
+        self.genes.gift.tint().unwrap_or(self.genes.coat)
+    }
+
     fn hunts(&self) -> bool {
         !self.kind.life().prey.is_empty()
     }
@@ -208,10 +220,12 @@ impl World {
         a.age += DT;
         a.breed_in -= DT;
         let resting = if a.doing == Doing::Rest { 0.6 } else { 1.0 };
-        a.hunger = (a.hunger + life.hunger * rates.metabolism * a.genes.thrift * resting * DT).min(100.0);
-        a.thirst = (a.thirst + life.thirst * rates.thirst * DT).min(100.0);
+        let gift = a.genes.gift;
+        let burns = if gift == Gift::Rime { rates.metabolism.min(1.0) } else { rates.metabolism };
+        a.hunger = (a.hunger + life.hunger * burns * gift.eats() * a.genes.thrift * resting * DT).min(100.0);
+        a.thirst = (a.thirst + life.thirst * rates.thirst * gift.drinks() * DT).min(100.0);
         if a.hunger >= 100.0 {
-            a.harm(1.4 * DT, if rates.metabolism > 1.5 { Cause::Cold } else { Cause::Hunger });
+            a.harm(1.4 * DT, if burns > 1.5 { Cause::Cold } else { Cause::Hunger });
         }
         if a.thirst >= 100.0 {
             a.harm(4.0 * DT, Cause::Thirst);
@@ -220,7 +234,7 @@ impl World {
             a.harm(1.6 * DT, Cause::Sickness);
         }
         if self.fires.contains_key(&Land::cell_of(a.at)) {
-            a.harm(34.0 * DT, Cause::Fire);
+            a.harm(if gift == Gift::Ember { 1.0 } else { 34.0 } * DT, Cause::Fire);
         }
         if a.hunger < 60.0 && a.thirst < 60.0 && !sick {
             a.health = (a.health + DT).min(100.0);
@@ -237,10 +251,10 @@ impl World {
         self.go(a, sick);
     }
 
-    /// What frightens it, if anything near does: a hunter of its kind, or fire.
+    /// What frightens it, if anything near does: a hunter of its kind, or fire; and a hunter, prey that dares.
     fn fright(&self, a: &Animal) -> Option<Vec2> {
         let cell = Land::cell_of(a.at);
-        if !self.fires.is_empty() {
+        if !self.fires.is_empty() && a.genes.gift != Gift::Ember {
             for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
                 let near = (cell.0 + dx, cell.1 + dy);
                 if self.fires.contains_key(&near) {
@@ -248,7 +262,19 @@ impl World {
                 }
             }
         }
-        if a.hunts() {
+        let hunts = preys(a.kind, a.genes.gift);
+        if !hunts.is_empty() {
+            let mut bold = None;
+            self.near(a.at, 150.0, |seen| {
+                if !seen.weak && hunts.contains(&seen.kind) && self.dares(seen.kind, seen.gift) {
+                    bold = Some(seen.at);
+                }
+            });
+            if a.hunts() || bold.is_some() {
+                return bold;
+            }
+        }
+        if self.dares(a.kind, a.genes.gift) {
             return None;
         }
         // A hunter lying at rest is let lie from a short way off, and one parched goes to its water past any
@@ -256,14 +282,27 @@ impl World {
         let parched = a.thirst > 80.0;
         let mut nearest: Option<(Vec2, f32)> = None;
         self.near(a.at, a.kind.life().sight * a.genes.sense, |seen| {
-            let heed = if parched || seen.resting { 0.2 } else { 0.5 };
-            let noticed = seen.running || seen.at.distance_squared(a.at) < (a.kind.life().sight * heed).powi(2);
-            let hunted = seen.kind.life().prey.contains(&a.kind) || (seen.kind == Kind::Fox && a.kind == Kind::Deer && !a.grown());
+            let ghost = seen.gift == Gift::Ghost;
+            let heed = if parched || seen.resting { 0.2 } else { 0.5 } * if ghost { 0.5 } else { 1.0 };
+            let noticed = (seen.running && !ghost) || seen.at.distance_squared(a.at) < (a.kind.life().sight * heed).powi(2);
+            let hunted = preys(seen.kind, seen.gift).contains(&a.kind) || (seen.kind == Kind::Fox && a.kind == Kind::Deer && !a.grown());
             if noticed && hunted {
                 let far = seen.at.distance_squared(a.at);
                 if nearest.is_none_or(|(_, n)| far < n) {
                     nearest = Some((seen.at, far));
                 }
+            }
+        });
+        nearest.map(|(at, _)| at)
+    }
+
+    /// The hunter nearest to one of a kind in revolt, for it to run at.
+    fn foe(&self, a: &Animal) -> Option<Vec2> {
+        let mut nearest: Option<(Vec2, f32)> = None;
+        self.near(a.at, a.kind.life().sight * a.genes.sense, |seen| {
+            let far = seen.at.distance_squared(a.at);
+            if preys(seen.kind, seen.gift).contains(&a.kind) && nearest.is_none_or(|(_, n)| far < n) {
+                nearest = Some((seen.at, far));
             }
         });
         nearest.map(|(at, _)| at)
@@ -321,6 +360,14 @@ impl World {
             (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, a.at + away * 520.0, None, time + 2.5);
             return;
         }
+        if a.grown()
+            && self.deck.revolts(a.kind, time)
+            && let Some(foe) = self.foe(a)
+        {
+            // It runs as one that flees does, the other way: a flight never strikes, so a revolt kills no one.
+            (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, foe, None, time + 1.5);
+            return;
+        }
         if a.doing == Doing::Flee && time < a.busy_until {
             return;
         }
@@ -337,6 +384,9 @@ impl World {
                 // None within its reach, as in a drought: it asks again in a while, not at every thought.
                 a.seek_water_at = time + 4.0;
             }
+        }
+        if a.genes.gift == Gift::Fanged && a.grown() && a.hunger > 45.0 && self.think_of_meat(a) {
+            return;   // with no meat about it grazes as its kind does
         }
         if a.hunts() {
             if self.think_of_meat(a) {
@@ -401,7 +451,7 @@ impl World {
         if a.doing == Doing::Hunt {
             let prey = a.prey.and_then(|id| self.scratch.by_id.get(&id)).map(|&i| self.scratch.seen[i as usize]);
             match prey {
-                Some(p) if time - a.chase_from < CHASE_AT_MOST && p.at.distance(a.at) < life.sight * 1.5 => {
+                Some(p) if !p.guarded && time - a.chase_from < CHASE_AT_MOST && p.at.distance(a.at) < life.sight * 1.5 => {
                     a.goal = p.at;
                     return true;
                 }
@@ -422,12 +472,14 @@ impl World {
             .get(&a.group)
             .and_then(|id| self.scratch.by_id.get(id))
             .map(|&i| self.scratch.seen[i as usize])
-            .filter(|p| p.at.distance(a.at) < life.sight * 1.4 && within_reach(p.at))
+            .filter(|p| p.at.distance(a.at) < life.sight * 1.4 && within_reach(p.at) && !p.guarded && !self.dares(p.kind, p.gift))
             .map(|p| (p.id, p.at, 0.0));
         if choice.is_none() {
             self.near(a.at, life.sight * a.genes.sense, |seen| {
                 let fawn = a.kind == Kind::Fox && seen.kind == Kind::Deer && seen.weak;
-                if life.prey.contains(&seen.kind) || fawn {
+                // The fanged leave a kind that is few alone; those that are hunters by kind have no other food.
+                let prey = preys(a.kind, a.genes.gift).contains(&seen.kind) && (a.hunts() || self.plenty(seen.kind));
+                if (prey || fawn) && !seen.guarded && !self.dares(seen.kind, seen.gift) {
                     let far = seen.at.distance(a.at) * if seen.weak { 0.6 } else { 1.0 };
                     if choice.is_none_or(|(_, _, c)| far < c) && within_reach(seen.at) {
                         choice = Some((seen.id, seen.at, far));
@@ -439,6 +491,9 @@ impl World {
             (a.doing, a.prey, a.goal, a.chase_from) = (Doing::Hunt, Some(id), at, time);
             self.events.push(Event::Chase { hunter: a.id, prey: id, at });
             return true;
+        }
+        if !a.hunts() {
+            return false;
         }
         // Nothing in sight: towards the nearest herd of what it eats, or a long walk.
         let mut nearest: Option<(Vec2, f32)> = None;
@@ -613,7 +668,7 @@ impl World {
     }
 
     fn eat(&mut self, a: &mut Animal) {
-        let bite = if a.hunts() { 16.0 } else { 5.0 } * DT;
+        let bite = if a.hunts() || a.genes.gift == Gift::Fanged { 16.0 } else { 5.0 } * DT;
         let Some(body) = self.bodies.iter_mut().find(|b| b.meat > 0.0 && b.at.distance_squared(a.at) < 40.0 * 40.0) else {
             a.doing = Doing::Idle;
             return;
@@ -628,7 +683,7 @@ impl World {
     /// A strike at its prey: the weak, the spent and the outnumbered fall soonest.
     fn strike(&mut self, a: &Animal) {
         let Some(prey) = a.prey.and_then(|id| self.scratch.by_id.get(&id)).map(|&i| self.scratch.seen[i as usize]) else { return };
-        if prey.at.distance(a.at) > 66.0 {
+        if prey.guarded || prey.at.distance(a.at) > 66.0 {
             return;
         }
         let mut with = 0.0;

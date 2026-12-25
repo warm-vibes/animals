@@ -2,8 +2,10 @@
 //! world, and goes to a hunt or a birth when nothing weightier is on.
 
 use crate::animal::Doing;
+use crate::deed::Verb;
+use crate::gift::Gift;
 use crate::tell::capital;
-use crate::{Event, Power, World};
+use crate::{words, Event, Power, World};
 use island_core::{Kind, Rng, Vec2, SECTOR};
 
 /// Farther than this the camera does not glide: it cuts.
@@ -59,6 +61,17 @@ impl Director {
                     let of = kind.map_or_else(String::new, |k| format!(": {}", k.life().many));
                     self.caption = Some((format!("{}{of} · {by}", power.words().0), 9.0));
                 }
+                Event::Deed { deed, by, at } => {
+                    let wide = if matches!(deed.verb, Verb::Burn | Verb::Strike) || (deed.verb == Verb::Come && !deed.good) { 0.72 } else { 0.9 };
+                    self.hold = Some((*at, wide, time + 16.0));
+                    self.follow = None;
+                    self.caption = Some((format!("{} · {by}", deed.name), 9.0));
+                }
+                Event::Mutant { id, kind, gift, .. } if self.hold.is_none() && self.weight < 2 => {
+                    if let Some(a) = world.animals.iter().find(|a| a.id == *id) {
+                        self.scene(world, *id, 1, 14.0, format!("Мутант! {} {} {}", capital(kind.life().one), a.name(), words::of_one(*gift)));
+                    }
+                }
                 Event::NewLand { sector, .. } => {
                     let middle = Vec2::new(sector.0 as f32 + 0.5, sector.1 as f32 + 0.5) * SECTOR;
                     self.hold = Some((middle, 0.34, time + 12.0));
@@ -102,7 +115,11 @@ impl Director {
             return;
         }
         let wards: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| a.ward.is_some()).collect();
-        let pick = if !wards.is_empty() && self.rng.chance(0.3) {
+        // Mutants are few and worth a look: one in four scenes is of one, while there are any.
+        let mutants: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| a.genes.gift != Gift::Plain).collect();
+        let pick = if !mutants.is_empty() && self.rng.chance(0.25) {
+            mutants[self.rng.below(mutants.len())]
+        } else if !wards.is_empty() && self.rng.chance(0.3) {
             wards[self.rng.below(wards.len())]
         } else {
             let wanted = [Kind::Deer, Kind::Fox, Kind::Wolf, Kind::Deer, Kind::Hare, Kind::Grouse, Kind::Wolf, Kind::Fox][self.rng.below(8)];

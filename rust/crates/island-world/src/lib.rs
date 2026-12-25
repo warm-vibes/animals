@@ -4,10 +4,14 @@
 
 pub mod animal;
 pub mod crowd;
+pub mod deck;
+pub mod deed;
 pub mod director;
+pub mod gift;
 pub mod power;
 pub mod sky;
 pub mod tell;
+pub mod words;
 
 use animal::{Animal, Body, Cause, Doing, Genes};
 use island_core::land::Cell;
@@ -61,6 +65,15 @@ pub enum Event {
     VoteWon(Power),
     Gift(Kind),
     Adopted { id: u32, by: String },
+    /// A card of the living deck carried out.
+    Deed { deed: Box<deed::Deed>, by: String, at: Vec2 },
+    /// A card worth telling of came to the table; a card a viewer bought bore a new one.
+    Dealt { name: String, reason: String, good: bool },
+    Bred { name: String, by: String },
+    /// A mutant born of itself; a breed grown large; a breed that was large and is gone.
+    Mutant { id: u32, kind: Kind, gift: gift::Gift, at: Vec2 },
+    Risen { kind: Kind, gift: gift::Gift },
+    Faded { kind: Kind, gift: gift::Gift },
     End,
 }
 
@@ -87,6 +100,9 @@ pub(crate) struct Seen {
     pub resting: bool,
     pub grown_male: bool,
     pub sick: bool,
+    pub gift: gift::Gift,
+    /// Under a card's shelter: no hunter chooses it or strikes it.
+    pub guarded: bool,
 }
 
 /// A hash for the small whole-number keys of the world's own maps, which are asked for every animal every tick.
@@ -144,6 +160,8 @@ pub(crate) struct Scratch {
     /// Whether each piece of land, by its number, has water to drink in a usual year.
     watered: Vec<bool>,
     pub counts: [u32; 5],
+    /// Of each kind, how many carry each gift.
+    pub gifts: [[u32; 8]; 5],
     pub strikes: Vec<(u32, u32)>,
     pub land: f32,
 }
@@ -208,6 +226,10 @@ pub struct World {
     pub last_order: String,
     /// Mothers about to bear, and how many young each: kept with the world, so that what was promised is born.
     pub(crate) births: Vec<(u32, usize)>,
+    /// The cards that live and change with the world. Kept as bytes of its own: one that cannot be read is an
+    /// empty deck, and never a world lost.
+    #[serde(default, with = "deck::kept")]
+    pub deck: deck::Deck,
     #[serde(skip)]
     pub events: Vec<Event>,
     #[serde(skip)]
@@ -246,6 +268,7 @@ impl World {
             tally: Tally::default(),
             last_order: String::new(),
             births: Vec::new(),
+            deck: deck::Deck::default(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
@@ -629,6 +652,7 @@ impl World {
         s.groups.clear();
         s.hunts.clear();
         s.counts = [0; 5];
+        s.gifts = [[0; 8]; 5];
         for list in s.buckets.values_mut() {
             list.clear();
         }
@@ -644,9 +668,12 @@ impl World {
                 weak: a.age < life.grown_at || a.age > life.old_at || a.health < 50.0 || a.sick_until > self.time,
                 grown_male: !a.female && a.age >= life.grown_at,
                 sick: a.sick_until > self.time,
+                gift: a.genes.gift,
+                guarded: self.deck.guards(a.kind, a.genes.gift, self.time),
             });
             s.by_id.insert(a.id, index as u32);
             s.counts[a.kind.index()] += 1;
+            s.gifts[a.kind.index()][a.genes.gift as usize] += 1;
             let bucket = ((a.at.x / BUCKET).floor() as i32, (a.at.y / BUCKET).floor() as i32);
             s.buckets.entry(bucket).or_default().push(index as u32);
             if a.group != 0 {
@@ -757,6 +784,7 @@ impl World {
         if second {
             self.grow();
             self.crowd_step();
+            self.deck.calm(self.time);
         }
         if self.tick.is_multiple_of(5) {
             self.burn();
@@ -784,6 +812,9 @@ impl World {
         }
         // Who lives has changed: the counts and herds are taken again, for whoever asks between ticks.
         self.look();
+        if self.tick % deck::DEAL_EVERY == deck::DEAL_AT {
+            self.deal();
+        }
     }
 
     /// What the land does to itself as a season turns: fire and drought in a summer, a hard frost in a winter,
@@ -932,12 +963,16 @@ impl World {
                 victim.health = 0.0;
                 victim.cause = Cause::Killed;
                 self.tally.kills += 1;
-                let at = victim.at;
+                let (at, venom) = (victim.at, victim.genes.gift == gift::Gift::Venom);
                 if let Some(&h) = self.scratch.by_id.get(&hunter) {
                     let hunter = &mut self.animals[h as usize];
                     hunter.doing = Doing::Eat;
                     hunter.goal = at;
                     hunter.prey = None;
+                    // Ill for less than would kill one that is well.
+                    if venom && hunter.immune_until < self.time {
+                        (hunter.sick_until, hunter.immune_until) = (self.time + 40.0, self.time + 400.0);
+                    }
                 }
             }
         }
@@ -959,9 +994,17 @@ impl World {
             });
             for _ in 0..young {
                 let at = self.beside(m.at, 50.0);
-                let genes = Genes::child(&m.genes, &father, &mut self.rng);
+                let mut genes = Genes::child(&m.genes, &father, &mut self.rng);
                 let female = self.rng.chance(0.5);
-                self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                genes.gift = self.handed(m.kind, m.genes.gift, father.gift);
+                let changed = if genes.gift == gift::Gift::Plain { self.mutate(m.kind, m.at) } else { gift::Gift::Plain };
+                if changed != gift::Gift::Plain {
+                    genes.gift = changed;
+                }
+                let id = self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                if changed != gift::Gift::Plain {
+                    self.events.push(Event::Mutant { id, kind: m.kind, gift: changed, at });
+                }
             }
             self.tally.born += young as u64;
             self.events.push(Event::Born { kind: m.kind, at: m.at, mother, young });
@@ -1006,6 +1049,22 @@ impl World {
                         caught.push(seen.id);
                     }
                 });
+            }
+        }
+        // Beside a healer the sick of its kind get well.
+        let mut mended = Vec::new();
+        for a in self.animals.iter().filter(|a| a.genes.gift == gift::Gift::Healer) {
+            self.near(a.at, 140.0, |seen| {
+                if seen.kind == a.kind && seen.sick {
+                    mended.push(seen.id);
+                }
+            });
+        }
+        for id in mended {
+            if let Some(&index) = self.scratch.by_id.get(&id)
+                && self.rng.chance(0.2)
+            {
+                self.animals[index as usize].sick_until = 0.0;
             }
         }
         for id in caught {
@@ -1221,6 +1280,128 @@ mod tests {
         beast.moods.push(after::Mood::InLove("Уголёк".to_owned()));
         let new = rmp_serde::to_vec_named(&beast).expect("written");
         assert_eq!(rmp_serde::from_slice::<after::Beast>(&new).expect("the newer save"), beast);
+    }
+
+    /// Anything a save may hold, whatever it means: for taking out of one what an older server never wrote.
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        Yes(bool),
+        Whole(u64),
+        Signed(i64),
+        Number(f64),
+        Text(String),
+        Fields(Fields),
+        List(Vec<Any>),
+        // Last: an empty map would pass for nothing.
+        Nothing(()),
+    }
+
+    struct Fields(Vec<(Any, Any)>);
+
+    impl Serialize for Fields {
+        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            to.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Fields {
+        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            struct Pairs;
+            impl<'de> serde::de::Visitor<'de> for Pairs {
+                type Value = Fields;
+
+                fn expecting(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    to.write_str("fields by their names")
+                }
+
+                fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Fields, M::Error> {
+                    let mut pairs = Vec::new();
+                    while let Some(pair) = map.next_entry()? {
+                        pairs.push(pair);
+                    }
+                    Ok(Fields(pairs))
+                }
+            }
+            from.deserialize_map(Pairs)
+        }
+    }
+
+    fn take_out(from: &mut Any, names: &[&str]) -> usize {
+        match from {
+            Any::Fields(Fields(pairs)) => {
+                let before = pairs.len();
+                pairs.retain(|(name, _)| !matches!(name, Any::Text(name) if names.contains(&name.as_str())));
+                before - pairs.len() + pairs.iter_mut().map(|(_, value)| take_out(value, names)).sum::<usize>()
+            }
+            Any::List(list) => list.iter_mut().map(|one| take_out(one, names)).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_save_from_before_the_deck_and_the_gifts_is_read_and_a_spoiled_deck_is_an_empty_one() {
+        let mut world = a_full_world();
+        world.animals[1].genes.gift = gift::Gift::Ember;
+        assert!(!world.deck.cards.is_empty());
+        let saved = world.save();
+        let as_kept = |all: &Any| {
+            let mut out = saved[..6].to_vec();
+            rmp_serde::encode::write_named(&mut out, all).expect("written");
+            out
+        };
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        // Of every animal its gift, and of the world its deck.
+        assert_eq!(take_out(&mut all, &["gift", "deck"]), world.animals.len() + 1);
+        let mut back = World::load(&as_kept(&all)).expect("an older save");
+        assert_eq!((back.counts(), back.time, back.animals[0].ward.clone()), (world.counts(), world.time, world.animals[0].ward.clone()));
+        assert!(back.animals.iter().all(|a| a.genes.gift == gift::Gift::Plain) && back.deck == deck::Deck::default());
+        seconds(&mut back, 30.0);
+        assert!(back.offers().count() > 0, "a card within half a minute");
+        // A deck that makes no sense, and gifts of a later server: the world is whole all the same.
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        if let Any::Fields(Fields(pairs)) = &mut all {
+            for (name, value) in pairs.iter_mut() {
+                match name {
+                    Any::Text(name) if name == "deck" => *value = Any::List((0..40).map(Any::Whole).collect()),
+                    Any::Text(name) if name == "animals" => strange_gifts(value),
+                    _ => {}
+                }
+            }
+        }
+        let back = World::load(&as_kept(&all)).expect("a save with a spoiled deck");
+        assert!(back.deck == deck::Deck::default() && back.animals.iter().all(|a| a.genes.gift == gift::Gift::Plain));
+        assert_eq!((back.counts(), back.animals[0].ward.clone()), (world.counts(), world.animals[0].ward.clone()));
+        // And a server from before both reads what this one saves.
+        #[derive(Deserialize)]
+        struct Genes {
+            coat: [f32; 3],
+        }
+        #[derive(Deserialize)]
+        struct Beast {
+            id: u32,
+            genes: Genes,
+        }
+        #[derive(Deserialize)]
+        struct Earlier {
+            number: u32,
+            animals: Vec<Beast>,
+        }
+        let earlier: Earlier = rmp_serde::from_slice(&saved[6..]).expect("read by an earlier server");
+        assert_eq!((earlier.number, earlier.animals.len()), (world.number, world.animals.len()));
+        assert!(earlier.animals.iter().zip(&world.animals).all(|(was, is)| was.id == is.id && was.genes.coat == is.genes.coat));
+    }
+
+    fn strange_gifts(from: &mut Any) {
+        match from {
+            Any::Fields(Fields(pairs)) => {
+                for (name, value) in pairs {
+                    if matches!(name, Any::Text(name) if name == "gift") { *value = Any::Whole(77) } else { strange_gifts(value) }
+                }
+            }
+            Any::List(list) => list.iter_mut().for_each(strange_gifts),
+            _ => {}
+        }
     }
 
     #[test]

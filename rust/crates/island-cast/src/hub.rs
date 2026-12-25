@@ -3,6 +3,7 @@
 
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector};
+use island_world::deed::Deed;
 use island_world::Power;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
@@ -34,6 +35,12 @@ pub enum Ask {
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
     Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
+    /// A card of the living deck by its name, as it stands now, if it can be carried out now.
+    Deal { id: String, reply: oneshot::Sender<Result<Box<Deed>, String>> },
+    /// Whether a card sold earlier can still be carried out.
+    Fits { deed: Box<Deed>, reply: oneshot::Sender<Result<(), String>> },
+    /// A paid card, under its order's name: answered and repeated as `Cast` is.
+    Enact { order: String, deed: Box<Deed>, by: String, reply: oneshot::Sender<Result<(), String>> },
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -44,6 +51,32 @@ pub struct Item {
     pub stars: u32,
     pub good: bool,
     pub of_a_kind: bool,
+}
+
+/// A card of the living deck as a page shows it. It has all that an `Item` has and is bought in the same way.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Offer {
+    pub id: String,
+    pub label: String,
+    pub note: String,
+    /// Why the card is here.
+    pub reason: String,
+    pub stars: u32,
+    pub good: bool,
+    /// Never: whom it is for is chosen already.
+    pub of_a_kind: bool,
+    pub rarity: u8,
+    /// Seconds it stays on the table, if nothing changes.
+    pub expires_in: u32,
+    /// The picture to show on it, by a power's name where there is one like it.
+    pub icon: &'static str,
+    /// Whom it is for, by the kind's number, and the gift it is about; none and 0 for no one kind and no gift.
+    pub kind: Option<u8>,
+    pub gift: u8,
+    /// What comes with it, by name; empty for nothing.
+    pub twist: &'static str,
+    /// The viewer whose purchase bred it; empty for no one.
+    pub by: String,
 }
 
 /// The world for a page that has just opened or wants its numbers: made anew every second.
@@ -63,6 +96,8 @@ pub struct Now {
     pub vote: Option<(f32, Vec<(String, usize)>)>,
     pub next_vote: f32,
     pub menu: Vec<Item>,
+    /// The living cards, beside the menu: only those that can be carried out at this moment.
+    pub deck: Vec<Offer>,
     pub sectors: usize,
     /// The world has died and is shown a while before the next begins: nothing can be done to it.
     pub ended: bool,
@@ -86,6 +121,8 @@ pub struct Hub {
     pub watching: Mutex<HashMap<String, u64>>,
     /// The server has been told to stop: the world saves itself and ends its thread.
     pub stop: AtomicBool,
+    /// The admins have put the living deck away: no page shows it, so no card may be held to have been seen.
+    pub deck_off: AtomicBool,
 }
 
 #[must_use]
@@ -107,6 +144,7 @@ impl Hub {
             targets: RwLock::new(Vec::new()),
             watching: Mutex::new(HashMap::new()),
             stop: AtomicBool::new(false),
+            deck_off: AtomicBool::new(false),
         }
     }
 
@@ -131,6 +169,13 @@ impl Hub {
                 all.pop_front();
             }
         }
+    }
+
+    /// How many pages are open and heard from of late.
+    #[must_use]
+    pub fn pages(&self) -> usize {
+        let now = unix();
+        self.watching.lock().map_or(0, |seen| seen.values().filter(|at| now.saturating_sub(**at) < 45).count())
     }
 
     /// Whether anyone wants video: a stream address is set, or someone watched it here in the last 90 seconds.

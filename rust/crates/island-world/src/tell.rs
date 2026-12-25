@@ -1,7 +1,7 @@
 //! The world's news in words, for the banner over the picture.
 
 use crate::animal::Cause;
-use crate::{Event, Stage, World};
+use crate::{words, Event, Stage, World};
 
 /// The first letter a capital.
 #[must_use]
@@ -44,6 +44,23 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
             let animal = world.animals.iter().find(|a| a.id == *id)?;
             (format!("{by} берёт под опеку: {} {}", animal.kind.life().one, animal.name()), "plain")
         }
+        Event::Deed { deed, by, .. } => {
+            let tone = match (deed.good, deed.rarity) {
+                (true, 3) => "gold",
+                (false, 3) => "hell",
+                (true, _) => "good",
+                (false, _) => "bad",
+            };
+            (format!("{by}: {}", deed.name), tone)
+        }
+        Event::Dealt { name, reason, good } => (format!("Новая карта: {name}. {reason}"), if *good { "good" } else { "bad" }),
+        Event::Bred { name, by } => (format!("{by} выводит новую карту: {name}"), "plain"),
+        Event::Mutant { id, kind, gift, .. } => {
+            let animal = world.animals.iter().find(|a| a.id == *id)?;
+            (format!("Мутант! {} {} {}", capital(kind.life().one), animal.name(), words::of_one(*gift)), "gold")
+        }
+        Event::Risen { kind, gift } => (format!("Новая порода: {}", words::breed(*kind, *gift)), "gold"),
+        Event::Faded { kind, gift } => (format!("{} исчезли", capital(&words::breed(*kind, *gift))), "plain"),
         Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "bad"),
         Event::End => ("Остров погиб. Рождается новый мир".to_owned(), "hell"),
         Event::Died { ward: None, .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
