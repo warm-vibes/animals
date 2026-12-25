@@ -19,7 +19,10 @@ const lift = e => { fingers.delete(e.pointerId); if (moved <= 8 && e.type === 'p
 canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift)
 canvas.addEventListener('wheel', e => { e.preventDefault(); sought = null; viewer.roam(0, 0, e.deltaY < 0 ? 1.12 : .89, e.clientX * view.scale, e.clientY * view.scale) }, { passive: false })
 
-$('back').onclick = () => { sought = null; viewer.follow(); fill() }
+const home = () => { sought = null; viewer.follow(); fill() }
+$('back').onclick = home
+// What a viewer has paid for happens where the live camera looks.
+on('home', home)
 $('map').onclick = () => { sought = null; viewer.map() }
 
 let tapped = 0
@@ -29,11 +32,11 @@ function tap(e) {
   if (viewer.descend(x, y)) return fill()
   if (twice) { hideAnimal(); viewer.nearer(x, y); return fill() }
   const found = viewer.tap(x, y)
-  if (found) showAnimal(JSON.parse(found)); else hideAnimal()
+  if (found) showAnimal(JSON.parse(found), e.clientX, e.clientY); else hideAnimal()
 }
 
-// A camera that has moved lacks the animals of where it now is: they are fetched for the stretches already laid,
-// till nothing is lacking.
+// A camera that has moved lacks the animals of where it now is, and one that has just set out those of where it is
+// bound: they are fetched for the stretches already laid, till nothing is lacking.
 let filling = false
 async function fill() {
   const lacks = filling ? '' : viewer.missing(); if (!lacks) return

@@ -1,15 +1,22 @@
 // What stands over the island: the tug of war between good and ill, the animals by number and whom one cheers on,
 // the season, the news and what the camera shows, the vote for the weather, and the buttons of the camera.
-import { $, burst, clock, el, game, left, on, pop, spaced, tell, toast } from './core.js'
+import { $, burst, clock, el, game, left, move, on, pop, spaced, tell, toast, wideScreen } from './core.js'
+import { castOf, strike } from './impact.js'
 import { dress, iconOf, look, ring, write } from './pixel.js'
 import { layer, mind } from './sheet.js'
 import { play } from './sound.js'
+import { loud } from './stage.js'
 import { ask, buzz } from './tg.js'
 
 const SEASON = ['Весна', 'Лето', 'Осень', 'Зима'], NEAR = ['зверь', 'стая', 'долина', 'вся земля']
 
 for (const node of document.querySelectorAll('[data-ic]')) dress(node, node.dataset.ic)
 for (const node of document.querySelectorAll('canvas[data-t]')) write(node, node.dataset.t, { colour: node.dataset.c, size: +(innerWidth < 360 && node.dataset.narrow || node.dataset.s) || 2 })
+
+// The two rails stand between the top and the bottom, whose heights change with what they hold.
+const root = document.documentElement.style
+const measure = () => { root.setProperty('--toph', `${$('top').offsetHeight}px`); root.setProperty('--dockh', `${$('bottom').offsetHeight}px`) }
+if (window.ResizeObserver) { const watch = new ResizeObserver(measure); watch.observe($('top')); watch.observe($('bottom')) } else setInterval(measure, 1000)
 
 // ---------------------------------------------------------------- good against ill
 /** How the island fares, in a word or two, and that word's colour. */
@@ -26,13 +33,15 @@ function showMood(state) {
   document.body.classList.toggle('gold', state.stage === 1); document.body.classList.toggle('hell', state.stage === 2)
   write($('stage'), word, { colour, size: 1.5 })
   if (m === mood) return
+  // The side that has won some ground is seen to pull.
+  if (mood >= 0) pop($('harmony').querySelector(m > mood ? '[data-ic=leaf]' : '[data-ic=flame]'), 1.35)
   mood = m
-  $('ropeGood').style.transform = `scaleX(${m / 100})`; $('knot').style.transform = `translateX(${m}%)`; write($('mood'), m)
+  $('ropeGood').style.transform = `scaleX(${m / 100})`; $('knot').style.transform = `translateX(${m}%)`; write($('mood'), m, state.stage === 2 ? {} : { colour: 'dark', edge: false })
   $('harmony').setAttribute('aria-label', `Гармония ${m} из 100: ${word}`)
 }
 
 // ---------------------------------------------------------------- the animals
-let kinds = 0
+let kinds = 0; const was = []
 function showCounts(state) {
   if (kinds !== state.kinds.length) {
     kinds = state.kinds.length
@@ -43,7 +52,12 @@ function showCounts(state) {
   }
   ;[...$('counts').children].forEach((b, n) => {
     const count = spaced(state.counts[n]), node = b.lastChild
-    if (node.textContent !== count) { if (node.textContent) pop(node, 1.3); node.textContent = count }
+    if (node.textContent !== count) {
+      // A life more shines green for a moment, a life less red.
+      if (node.textContent) { pop(node, 1.3); move(node, [{ color: state.counts[n] > was[n] ? '#7dffa8' : '#ff6a45' }, {}], { duration: 1400, easing: 'ease-in' }) }
+      node.textContent = count
+    }
+    was[n] = state.counts[n]
     b.classList.toggle('low', state.counts[n] < 6); b.classList.toggle('mine', game.team === n)
   })
 }
@@ -53,7 +67,7 @@ export async function cheer(n) {
   play('tap')
   if (!await ask('cheer', { kind: n }, `c_${n}`)) return
   game.team = n; showCounts(game.state); burst($('counts').children[n], true, 10); play('coin')
-  toast(`Ты болеешь: ${k.many}. Самым дружным раз в 5 минут достаётся выводок`)
+  toast(`${k.of_many ? `Ты болеешь за ${k.of_many}` : `Твои теперь ${k.many}`}. Самым дружным раз в 5 минут достаётся выводок`)
 }
 
 // ---------------------------------------------------------------- the vote for the weather
@@ -71,9 +85,12 @@ function showVote(state) {
       b.append(el('i', 'level'), iconOf(look(power ? power.id : '', !power || power.good)), el('small', '', name), el('b')); b.setAttribute('aria-label', `Голос: ${name}`)
       b.onclick = () => vote(n, name); return b
     }))
-    dress($('voteIcon'), v ? 'rainc' : ['leaf', 'sun', 'rainc', 'snow'][state.season] || 'sun')
   }
-  orb.classList.toggle('open', !!v && voted < 0); orb.classList.toggle('voted', voted >= 0)
+  dress($('voteIcon'), v ? 'rainc' : ['leaf', 'sun', 'rainc', 'snow'][state.season] || 'sun')
+  const open = !!v && voted < 0
+  orb.classList.toggle('open', open); orb.classList.toggle('voted', voted >= 0); loud('vote', open)
+  // What the clock on it counts to is always said: the weather's own time, or a vote and what it costs.
+  $('voteName').textContent = v ? 'Голос' : 'Погода'; $('voteFree').textContent = voted >= 0 ? 'Принят' : 'Даром'; $('voteFree').hidden = !v
   if (v) {
     const all = v[1].reduce((sum, c) => sum + c[1], 0)
     ;[...$('voteChoices').children].forEach((b, n) => { b.firstChild.style.transform = `scaleY(${all ? v[1][n][1] / all : 0})`; b.lastChild.textContent = v[1][n][1]; b.classList.toggle('mine', voted === n) })
@@ -114,24 +131,62 @@ on('lost', () => $('live').classList.add('off'))
 on('second', tickVote)
 
 // ---------------------------------------------------------------- what is said over the picture
-let captionTimer = 0, bannerTimer = 0
+let captionTimer = 0
 on('caption', (text, seconds) => {
   const c = $('caption'); c.textContent = text; c.hidden = !text
   clearTimeout(captionTimer); captionTimer = setTimeout(() => { c.hidden = true }, 1000 * Math.max(4, seconds))
 })
 const FAIR = { good: 'good', gold: 'good', bad: 'ill', hell: 'ill' }
+
+// News comes in bursts, and each is to be read: what comes while one is up waits its turn, a few at most, and only
+// the viewer's own deed goes before all. What has been up goes down into the line of late deeds.
+const banner = $('banner'), waiting = []
+let showing = null, bannerTimer = 0
 on('news', (text, tone) => {
-  const b = $('banner'); b.hidden = true; void b.offsetWidth
-  b.className = `banner ${tone}`; dress(b.querySelector('i'), tone === 'gold' ? 'crown' : FAIR[tone] === 'good' ? 'leaf' : FAIR[tone] === 'ill' ? 'flame' : 'eye')
-  b.querySelector('span').textContent = text; b.hidden = false; document.body.classList.add('news')
-  clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { b.hidden = true; document.body.classList.remove('news') }, 6000)
-  if (tone !== 'plain') buzz(FAIR[tone] === 'good' ? 'ok' : 'bad')
-  deeds.unshift([text, FAIR[tone] || 'plain']); deeds.length = Math.min(deeds.length, 8); deed = 0; tellDeed()
+  // A vote's outcome is told of twice in the same words: as the choice, and as the deed.
+  if ([showing, ...waiting].some(one => one && one.text === text)) return
+  const cast = castOf(text), item = { text, tone, cast, at: 0 }
+  if (cast) strike(cast)
+  if (!showing || cast && cast.mine) return raise(item)
+  waiting.push(item); while (waiting.length > 3) tellOf(waiting.shift())
+  hold()
 })
+function hold() {
+  const stay = showing.cast && showing.cast.mine ? 4500 : waiting.length ? 2600 : 6000
+  clearTimeout(bannerTimer); bannerTimer = setTimeout(lower, Math.max(0, showing.at + stay - performance.now()))
+}
+function raise(item) {
+  const { text, tone, cast } = item, side = FAIR[tone]
+  if (showing) tellOf(showing)
+  showing = item; item.at = performance.now()
+  banner.hidden = true; void banner.offsetWidth
+  banner.className = `banner ${tone}${cast && cast.mine ? ' mine' : ''}`
+  dress(banner.querySelector('i'), cast ? look(cast.it.id, cast.it.good) : tone === 'gold' ? 'crown' : side === 'good' ? 'leaf' : side === 'ill' ? 'flame' : 'eye')
+  banner.querySelector('span').textContent = text; $('bannerTag').hidden = !(cast && cast.mine); banner.hidden = false
+  makeWay(wideScreen() ? 0 : banner.offsetHeight + 14)
+  loud('news', true)
+  if (!cast) play('drop', .6)
+  if (tone !== 'plain') buzz(side === 'good' ? 'ok' : 'bad')
+  hold()
+}
+function lower() {
+  if (waiting.length) return raise(waiting.shift())
+  tellOf(showing); showing = null; banner.hidden = true; makeWay(0); loud('news', false)
+}
+/** The rails and whatever is said go down by the banner's own height. They are laid out there at once and seen to
+ *  glide. */
+let way = 0
+function makeWay(by) {
+  if (by === way) return
+  const from = way - by; way = by
+  root.setProperty('--news', `${by}px`)
+  for (const rail of [$('railL'), $('railR')]) move(rail, [{ transform: `translateY(${from}px)` }, { transform: 'none' }], { duration: 350, easing: 'cubic-bezier(.2,1.2,.4,1)' })
+}
 
 // The deeds of late, one line at a time: the newest as it comes, and then the last eight round and round. Before
 // the first of them there is no line at all.
 const deeds = []; let deed = 0, sinceDeed = 0
+const tellOf = ({ text, tone }) => { deeds.unshift([text, FAIR[tone] || 'plain']); deeds.length = Math.min(deeds.length, 8); deed = 0; tellDeed() }
 function tellDeed() {
   sinceDeed = 0
   const line = el('span', `deed ${deeds[deed][1]}`), box = $('ticker'), old = box.lastChild

@@ -14,6 +14,9 @@ export const el = (tag, name = '', text = '') => { const e = document.createElem
 export const pause = ms => new Promise(then => setTimeout(then, ms))
 export const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 export const spaced = n => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ' ')
+/** The word that goes with a number: `one` with 1 and 21, `few` with 2 to 4, `many` with the rest. */
+export const plural = (n, one, few, many) => { const tens = n % 100, last = n % 10; return tens > 10 && tens < 20 ? many : last === 1 ? one : last > 1 && last < 5 ? few : many }
+export const stars = n => `${spaced(n)} ${plural(n, 'звезда', 'звезды', 'звёзд')}`
 export const capital = words => words.charAt(0).toUpperCase() + words.slice(1)
 export const wideScreen = () => innerWidth >= 900
 /** What is left just now of the seconds a thing had when `/now` told of it. */
@@ -21,7 +24,9 @@ export const left = seconds => Math.max(0, seconds - (performance.now() - game.a
 
 // The parts speak to each other by a few words: 'state' and 'me' when either is heard anew, 'news' (text, tone) and
 // 'caption' (text, seconds) as they fall due, 'frame' (what was drawn) after each frame, 'second' once a second while
-// the page is seen, 'fly' (an animal) to take the camera to it. One part's failure does not silence the others.
+// the page is seen, 'loud' (what) when another thing on the screen becomes the loudest. And they ask of each other:
+// 'fly' (an animal) and 'home' take the camera to it and back to the live one, 'power' (id, kind) opens its card,
+// 'board' the patrons, 'door' (what was wanted) the way into Telegram. One part's failure does not silence the others.
 const hearers = {}
 export const on = (what, then) => { (hearers[what] = hearers[what] || []).push(then) }
 export function tell(what, ...rest) { for (const then of hearers[what] || []) try { then(...rest) } catch (e) { console.error(what, e) } }
@@ -35,7 +40,8 @@ export function toast(text) {
 }
 
 /** Plays a movement again from its start, whether or not the last has ended. */
-export const move = (node, frames, how) => node && node.animate ? node.animate(frames, how) : null
+export const calm = matchMedia('(prefers-reduced-motion:reduce)').matches
+export const move = (node, frames, how) => node && node.animate ? node.animate(frames, calm ? { ...how, duration: 1, delay: 0 } : how) : null
 export const pop = (node, by = 1.18) => move(node, [{ transform: `scale(${by})` }, { transform: 'scale(1)' }], { duration: 340, easing: 'cubic-bezier(.3,1.6,.5,1)' })
 export const shake = node => move(node, [0, -8, 7, -5, 3, 0].map(x => ({ transform: `translateX(${x}px)` })), { duration: 360 })
 /** Sparks from the middle of a thing on the page. */

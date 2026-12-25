@@ -76,6 +76,10 @@ pub struct Hub {
     pub tv_wanted: AtomicU64,
     /// Whether video is being made just now.
     pub tv_on: AtomicU64,
+    /// When a frame of video was last made here, in seconds since 1970.
+    pub tv_at: AtomicU64,
+    /// This server keeps no world and only makes video of another's feed: its health is the video's.
+    pub follower: AtomicBool,
     /// Where else the video goes: stream addresses, as the admins set them.
     pub targets: RwLock<Vec<String>>,
     /// Who is watching, by a number their page made up, and when each was last heard.
@@ -98,6 +102,8 @@ impl Hub {
             ask: Mutex::new(ask),
             tv_wanted: AtomicU64::new(0),
             tv_on: AtomicU64::new(0),
+            tv_at: AtomicU64::new(0),
+            follower: AtomicBool::new(false),
             targets: RwLock::new(Vec::new()),
             watching: Mutex::new(HashMap::new()),
             stop: AtomicBool::new(false),

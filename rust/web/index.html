@@ -17,7 +17,10 @@
 <link rel="stylesheet" href="/assets/app.css">
 <link rel="modulepreload" href="/assets/island_web.js">
 <link rel="preload" href="/assets/island_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="preload" href="/assets/ostrov.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="modulepreload" href="/assets/core.js">
+<link rel="modulepreload" href="/assets/stage.js">
+<link rel="modulepreload" href="/assets/impact.js">
 <link rel="modulepreload" href="/assets/pixel.js">
 <link rel="modulepreload" href="/assets/view.js">
 <link rel="modulepreload" href="/assets/feed.js">
@@ -48,10 +51,10 @@
     <i data-ic="flame"></i>
   </button>
   <div class="meta"><canvas id="stage" class="pt" role="presentation"></canvas><span id="live" class="live"><i></i>эфир</span><span id="sky"></span></div>
-  <div id="banner" class="banner" role="status" hidden><i></i><span></span></div>
+  <div id="banner" class="banner" role="status" hidden><i></i><span></span><b id="bannerTag" hidden>Твой ход</b></div>
   <nav id="railL" class="rail" aria-label="Моё">
     <button id="ward" class="own" hidden><span id="wardFace" class="face-round"></span><b id="wardLine" hidden></b><small id="wardName"></small></button>
-    <button id="patrons" class="b3 tool gd" aria-label="Чей остров" hidden><i data-ic="crown"></i></button>
+    <button id="patrons" class="b3 tool" aria-label="Чей остров" hidden><i data-ic="crown"></i></button>
     <button id="admin" class="b3 tool" aria-label="Эфир" hidden><i data-ic="mast"></i><small>Эфир</small></button>
   </nav>
   <nav id="railR" class="rail" aria-label="Звук и камера">
@@ -78,7 +81,7 @@
     </div>
     <div class="faces">
       <button id="faceGood" class="b3 face jd" aria-label="Спаси: добрые силы"><i data-ic="leaf"></i><span><canvas class="pt" data-t="Спаси" data-s="3" data-narrow="2.5"></canvas><canvas id="priceGood" class="pt"></canvas></span><i class="glint"></i></button>
-      <button id="orb" class="b3 orb" aria-label="Голосование за погоду" aria-expanded="false"><canvas id="voteRing"></canvas><i id="voteIcon"></i><canvas id="voteClock" class="pt"></canvas><small class="free">Голос</small></button>
+      <button id="orb" class="b3 orb" aria-label="Голосование за погоду" aria-expanded="false"><canvas id="voteRing"></canvas><i id="voteIcon"></i><canvas id="voteClock" class="pt"></canvas><small id="voteName" class="plaque">Погода</small><small id="voteFree" class="plaque gold" hidden>Даром</small></button>
       <button id="faceIll" class="b3 face em cx" aria-label="Сожги: силы хаоса"><i data-ic="flame"></i><span><canvas class="pt" data-t="Сожги" data-s="3" data-narrow="2.5"></canvas><canvas id="priceIll" class="pt"></canvas></span><i class="glint"></i></button>
     </div>
     <div id="voteFan" class="voteFan"><small>Погода. Голос бесплатный</small><div id="voteChoices"></div></div>
@@ -87,6 +90,7 @@
 
 <div id="veil"></div>
 <section id="tray" class="tray" aria-label="Силы">
+  <div id="trayGrab" class="grab"><i></i></div>
   <div class="tabs">
     <button id="tabGood" class="tab" aria-pressed="true"><i data-ic="leaf"></i><canvas class="pt" data-t="Спаси" data-s="2"></canvas></button>
     <button id="tabIll" class="tab ill" aria-pressed="false"><i data-ic="flame"></i><canvas class="pt" data-t="Сожги" data-s="2"></canvas></button>
@@ -94,7 +98,7 @@
   </div>
   <div class="table">
     <div id="hand" class="hand" aria-label="Колода сил"></div>
-    <div id="picker" class="picker" role="dialog" aria-label="Кому"><button id="pickShut" class="x" aria-label="Назад"></button><b id="pickTitle"></b><div id="pickKinds" class="whoms"></div></div>
+    <div id="picker" class="picker" role="dialog" aria-label="Для кого"><button id="pickShut" class="x" aria-label="Назад"></button><b id="pickTitle"></b><div id="pickKinds" class="whoms"></div></div>
   </div>
   <p class="note"><b id="noteRank"></b> <span id="noteText"></span></p>
   <div class="payrow">
@@ -104,15 +108,35 @@
 </section>
 
 <section id="animal" class="animal" aria-label="Зверь">
+  <div id="animalGrab" class="grab"><i></i></div>
   <button id="animalShut" class="x" aria-label="Закрыть"></button>
   <div id="animalCard"></div>
-  <div class="words"><b id="animalName"></b><small id="animalKind"></small><ul id="animalStory"></ul><button id="animalAct" class="b3 jd"><b>Опекать</b></button></div>
+  <div class="words"><b id="animalName"></b><small id="animalKind"></small><ul id="animalStory"></ul></div>
+  <div class="acts"><button id="animalAct" class="b3 jd"><b>Опекать</b></button><button id="animalGift" class="b3 gd" hidden><b></b><canvas id="giftPrice" class="pt"></canvas></button></div>
 </section>
 
 <div id="sheet" class="sheet" hidden></div>
 <div id="toast" class="toast" role="status" hidden></div>
+<div id="flash" aria-hidden="true"></div>
 <div id="fx" aria-hidden="true"></div>
-<div id="wait" class="wait"><i></i><b>Остров просыпается…</b></div>
+<div id="wait" class="wait"><img src="/og.jpg" width="1200" height="630" alt="" onerror="this.remove()"><i></i><b id="waitLine">Остров просыпается…</b><button id="again" class="b3 jd" hidden onclick="location.reload()"><b>Ещё раз</b></button></div>
+<script>
+// Apart from all the rest, for the day the rest does not come: whoever still sees the curtain then is told so and
+// given a way on. The curtain goes by itself with the first frame, however late that is.
+(function (curtain) {
+  function say(line) {
+    if (curtain.classList.contains('gone')) return
+    document.getElementById('waitLine').textContent = line; document.getElementById('again').hidden = false
+  }
+  addEventListener('error', function (e) {
+    // Only of the page's own files: Telegram's script may stumble with the island well. (Their folder is not written
+    // here with its slashes, or the server would put its build's number into this line too.)
+    var from = e.filename || e.target && e.target.tagName === 'SCRIPT' && e.target.src || ''
+    if (from.indexOf('assets') > 0) say('Остров не отвечает')
+  }, true)
+  setTimeout(function () { say('Остров долго не отвечает') }, 12000)
+})(document.getElementById('wait'))
+</script>
 <script type="module" src="/assets/app.js"></script>
 </body>
 </html>

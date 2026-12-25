@@ -6,16 +6,31 @@ import { el } from './core.js'
 const EDGE = '#140e0a'
 const { round, max, min, abs, floor, hypot } = Math
 
+/** The nearest size to `px` at which a dot of a drawing covers whole pixels of the screen: any other size draws some
+ *  dots wider than others. */
+export const snap = px => { const fine = window.devicePixelRatio || 1; return max(1, round(px * fine)) / fine }
+
+// The sizes everything drawn is in, told to the page's style: `--k` puts right what is a round number of dots there,
+// `--u` is a dot of the cards in the hand and `--big` of a card shown alone, `--t` to `--t3` the font's three sizes.
+export function fit() {
+  const w = innerWidth, h = innerHeight, tell = (name, value) => document.documentElement.style.setProperty(name, value)
+  const u = w >= 900 ? h > 640 ? 3.5 : 2.5 : h <= 560 ? 2 : w >= 360 && h >= 740 ? 3 : 2.5
+  tell('--k', snap(2) / 2); tell('--u', `${snap(u)}px`); tell('--big', `${snap(h <= 620 ? 2.5 : 3.5)}px`)
+  tell('--t', `${snap(1.5) * 10}px`); tell('--t2', `${snap(2) * 10}px`); tell('--t3', `${snap(3) * 10}px`)
+}
+fit(); addEventListener('resize', fit)
+
 export function blank(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c }
 
 // ---------------------------------------------------------------- letters
 // Each is nine signs: the letter, how many dots it is wide, and its seven rows, a row being one digit to the base 32.
-// Small letters are written as capitals and Ё as Е; `*` is a star. Latin letters are not here: a viewer's name is
-// never written with these.
+// Small letters are written as capitals and Ё as Е; `*` is a star. The page's own font is made of these same dots, by
+// ostrov.py, for lines that are read and names that may have any letter in them.
 const LETTERS = { '*': [7, [8, 28, 127, 62, 28, 54, 34]] }
 {
-  const all = 'А4699f999Б4f88e99eВ4e99e99eГ4f888888Д5eaaaavhЕ4f88e88fЖ5lleelllЗ4e11611eИ499bd999Й469bd999К49aacaa9Л47555559М5hrllhhhН4999f999О46999996П4f999999Р4e99e888С46988896Т37222222У4999711eФ54ellle4Х49996999Ц5iiiiiv1Ч49997111Ш5llllllvЩ5lllllv1Ъ5o88e99eЫ5hhhpllpЬ4888e99eЭ4e11711eЮ5illtlliЯ479975990469bd99613262222724691248f34e11611e44999f11154f8e119664688e99674f112444846996996946997116 20000000:10100100+30027200-30007000!11111101?46912404.10000001,20000012·10001000▲504eevv0▼50vvee40'
+  const all = 'А4699f999Б4f88e99eВ4e99e99eГ4f888888Д5eaaaavhЕ4f88e88fЖ5lleelllЗ4e11611eИ499bd999Й46099bd9К49aacaa9Л47555559М5hrllhhhН4999f999О46999996П4f999999Р4e99e888С46988896Т37222222У4999711eФ54ellle4Х49996999Ц5iiiiiv1Ч49997111Ш5llllllvЩ5lllllv1Ъ5o88e99eЫ5hhhpllpЬ4888e99eЭ4e11711eЮ5illtlliЯ479975990469bd99613262222724691248f34e11611e44999f11154f8e119664688e99674f112444846996996946997116 20000000:10100100+30027200-30007000!11111101?46912404.10000001,20000012·10001000▲504eevv0▼50vvee40D4e99999eF4f88e888G4788b997I37222227J43111196L4888888fN5hppljjhQ469999a5R4e99ea99S4788611eU49999996V5hhhhaa4W5hhhlllaY5hha4444Z4f12488f'
   for (let i = 0; i < all.length; i += 9) LETTERS[all[i]] = [+all[i + 1], [...all.slice(i + 2, i + 9)].map(c => parseInt(c, 32))]
+  for (const [i, c] of [...'ABCEHKMOPTX'].entries()) LETTERS[c] = LETTERS['АВСЕНКМОРТХ'[i]]
 }
 // A colour is two: of a letter's upper half and of its lower.
 const INK = {
@@ -27,26 +42,31 @@ const plain = words => String(words).toUpperCase().replace(/Ё/g, 'Е')
 /** How many dots wide a line is. */
 export const wide = words => { let w = -1; for (const c of plain(words)) w += letter(c)[0] + 1; return max(0, w) }
 
-function letters(g, words, left, top, colour, edged) {
+/** Sets the dots of a line, each `dot` pixels of the canvas, from `left` and `top` on, with a dark edge about them
+ *  `edge` pixels wide and twice that below. */
+function letters(g, words, left, top, colour, edge = 0, dot = 1) {
   const dots = []
-  let x = left
+  let x = 0
   for (const c of words) {
     const [w, rows] = letter(c)
-    for (let r = 0; r < 7; r++) for (let b = 0; b < w; b++) if (rows[r] >> (w - 1 - b) & 1) dots.push([x + b, top + r, c === '*' && colour !== INK.dark])
+    for (let r = 0; r < 7; r++) for (let b = 0; b < w; b++) if (rows[r] >> (w - 1 - b) & 1) dots.push([left + (x + b) * dot, top + r * dot, r, c === '*' && colour !== INK.dark])
     x += w + 1
   }
-  if (edged) { g.fillStyle = EDGE; for (const [x, y] of dots) g.fillRect(x - 1, y - 1, 3, 4) }
-  for (const [x, y, star] of dots) { g.fillStyle = (star ? INK.gold : colour)[y - top < 4 ? 0 : 1]; g.fillRect(x, y, 1, 1) }
+  if (edge) { g.fillStyle = EDGE; for (const [x, y] of dots) g.fillRect(x - edge, y - edge, dot + edge * 2, dot + edge * 3) }
+  for (const [x, y, r, star] of dots) { g.fillStyle = (star ? INK.gold : colour)[r < 4 ? 0 : 1]; g.fillRect(x, y, dot, dot) }
 }
 
-/** Writes `words` on a canvas of the page, a dot `size` pixels; written the same again, it does nothing. */
+/** Writes `words` on a canvas of the page, a dot about `size` pixels; written the same again, it does nothing. */
 export function write(canvas, words, { colour = 'ink', size = 2, edge = true } = {}) {
+  size = snap(size)
   const line = plain(words), key = `${line}|${colour}|${size}|${edge}`
   if (canvas.dataset.k === key) return canvas
   canvas.dataset.k = key
-  const by = edge ? 1 : 0, w = wide(line) + by * 2, h = 7 + by * 3
-  canvas.width = w; canvas.height = h; canvas.style.width = `${w * size}px`; canvas.style.height = `${h * size}px`
-  letters(canvas.getContext('2d'), line, by, by, INK[colour], edge)
+  // The canvas is in the screen's own pixels. Its letters stand one dot apart, so the edge is under half a dot: any
+  // wider, and the edges of two would run together into a black board.
+  const fine = window.devicePixelRatio || 1, dot = round(size * fine), by = edge ? max(1, floor((dot - 1) / 2)) : 0, w = wide(line) * dot + by * 2, h = 7 * dot + by * 3
+  canvas.width = w; canvas.height = h; canvas.style.width = `${w / fine}px`; canvas.style.height = `${h / fine}px`
+  letters(canvas.getContext('2d'), line, by, by, INK[colour], by, dot)
   return canvas
 }
 export const written = (words, how) => write(el('canvas', 'pt'), words, how)
@@ -109,7 +129,7 @@ const address = {}
 /** Makes `node` show an icon. */
 export function dress(node, name) {
   if (node.dataset.icon === name) return node
-  node.dataset.icon = name; node.classList.add('ic')
+  node.dataset.icon = name; node.classList.add('ic'); node.style.setProperty('--n', icon(name, true).width)
   node.style.backgroundImage = `url(${address[name] || (address[name] = icon(name, true).toDataURL())})`
   return node
 }
@@ -135,10 +155,10 @@ export function sheet(art) {
   if (!sheets[art]) { sheets[art] = new Image(); sheets[art].src = `/art/${art}_atlas.png` }
   return sheets[art]
 }
-/** An animal that breathes, `size` times its own 32 dots. */
+/** An animal that breathes, about `size` times its own 32 dots. */
 export function sprite(art, size = 1) {
   const s = el('span', 'spr'), i = el('i')
-  s.style.setProperty('--s', size); i.style.backgroundImage = `url(/art/${art}_atlas.png)`; s.append(i)
+  s.style.setProperty('--s', snap(size)); i.style.backgroundImage = `url(/art/${art}_atlas.png)`; s.append(i)
   return s
 }
 
@@ -192,7 +212,7 @@ function frameOf(good, rank, price) {
     g.fillStyle = EDGE; g.fillRect(8, 1, 1, 1); g.fillRect(6, 2, 5, 1); g.fillRect(7, 3, 3, 1); g.fillRect(6, 4, 1, 1); g.fillRect(10, 4, 1, 1)
     const digits = String(price), x = 9 - round(wide(digits) / 2), arrows = (good ? '▲' : '▼').repeat(rank + 1)
     letters(g, digits, x, 7, INK.edge); letters(g, digits, x, 6, INK.ink)
-    letters(g, arrows, 20 - round(wide(arrows) / 2), 43, INK[good ? 'jade' : 'ember'], true)
+    letters(g, arrows, 20 - round(wide(arrows) / 2), 43, INK[good ? 'jade' : 'ember'], 1)
   }
   return frames[key] = c
 }
@@ -227,7 +247,7 @@ function scene(g, what, f) {
   for (let x = 0; x < 30; x += 4) g.fillRect((x + (drift === 'w' ? f : 0)) % 30, 19 + (x & 4 ? 1 : 0), 2, 1)
   if (what.art) {
     const animals = sheet(what.art)
-    if (animals.complete && animals.naturalWidth) g.drawImage(animals, f % 4 * 32, 0, 32, 32, -1, -6, 32, 32)
+    if (animals.complete && animals.naturalWidth) g.drawImage(animals, f % 4 * 32, 96, 32, 32, -1, -4, 32, 32) // seen from its side, all of it
   } else {
     const picture = icon(what.icon, true), falls = what.icon === 'meteor' ? f : 0, side = picture.width
     if (what.icon === 'fire' && f & 1) { g.save(); g.scale(-1, 1); g.drawImage(picture, -24, 1); g.restore() }
@@ -276,3 +296,11 @@ export function copyOf(host) { const c = blank(40, 54); c.getContext('2d').drawI
 let lively = null, look3 = 0
 export const enliven = host => { lively = host }
 setInterval(() => { if (lively && lively.isConnected && cards.has(lively) && !document.hidden) paint(lively, look3 = (look3 + 1) % 3) }, 280)
+
+// The grain of the wood and the nap of the cloth, dot by dot as all else is, laid thinly over their colours.
+{
+  let seed = 7; const chance = () => (seed = seed * 16807 % 2147483647) / 2147483647
+  const cloth = (name, lay) => { const c = blank(48, 48); lay(c.getContext('2d')); document.documentElement.style.setProperty(name, `url(${c.toDataURL()})`) }
+  cloth('--grain', g => { for (let y = 0; y < 48; y++) for (let n = 0; n < 2; n++) { g.fillStyle = chance() < .6 ? 'rgba(10,5,2,.16)' : 'rgba(255,226,180,.07)'; const x = floor(chance() * 48), long = 5 + floor(chance() * 20); g.fillRect(x, y, long, 1); g.fillRect(x - 48, y, long, 1) } })
+  cloth('--nap', g => { for (let n = 0; n < 520; n++) { g.fillStyle = chance() < .5 ? 'rgba(0,0,0,.13)' : 'rgba(255,255,255,.055)'; g.fillRect(floor(chance() * 48), floor(chance() * 48), 1, 1) } })
+}

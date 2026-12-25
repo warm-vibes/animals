@@ -1,13 +1,13 @@
 // An animal picked on the island: its card, its story and the taking of it under one's care; and one's own animal,
 // always at hand.
-import { $, burst, capital, el, game, on, pop, tell, toast } from './core.js'
-import { card, enliven, RARE, sprite } from './pixel.js'
-import { layer, mind } from './sheet.js'
+import { $, burst, capital, el, game, move, on, pop, stars, tell, toast } from './core.js'
+import { card, enliven, RARE, sprite, write } from './pixel.js'
+import { drawer, layer, mind } from './sheet.js'
 import { play } from './sound.js'
 import { ask, buzz, readMe } from './tg.js'
 
-const box = $('animal'), story = $('animalStory'), act = $('animalAct')
-let shown = null, timer = 0
+const box = $('animal'), story = $('animalStory'), act = $('animalAct'), gift = $('animalGift')
+let shown = null, timer = 0, soon = 0
 
 // How each kind lives, in the kinds' order: true of every one of them.
 const NATURE = ['Ходит стадом и кормится лугом', 'Живёт в одиночку, ловит зайцев и тетеревов', 'Охотится стаей на оленей и зайцев', 'Живёт в одиночку, спасается прыжком', 'Держится стаи, ест понемногу']
@@ -15,17 +15,35 @@ const NATURE = ['Ходит стадом и кормится лугом', 'Жи�
 const rankOf = count => count < 6 ? 3 : count < 15 ? 2 : count < 40 ? 1 : 0
 
 const isOpen = () => box.classList.contains('on')
-export function hideAnimal() { clearTimeout(timer); if (!isOpen()) return; box.classList.remove('on'); document.body.classList.remove('picked'); shown = null; enliven(null); mind() }
+export function hideAnimal() { clearTimeout(timer); clearTimeout(soon); if (!isOpen()) return; box.classList.remove('on'); document.body.classList.remove('picked'); shown = null; enliven(null); mind() }
 layer(5, isOpen, hideAnimal)
 $('animalShut').onclick = hideAnimal
+drawer(box, [$('animalGrab'), $('animalCard')], hideAnimal)
 
-/** Shows the card of an animal as the viewer's `tap` gives it: { id, name, kind, ward }, and once the feed tells
- *  them also { gen, story: [line, …] }. */
-export function showAnimal(a) {
-  const { state } = game; if (!state) return
+// A second tap in the same place, within 320 ms of the first, draws the island nearer, and the card must neither catch
+// it nor be opened by the first: it waits a little, and is deaf to fingers for a little more. That the first tap has
+// found an animal is seen at once by a ring about it.
+const WAITS = 200, DEAF = 160
+/** Shows the card of an animal, tapped at `x`, `y` of the page, as the viewer's `tap` gives it: { id, name, kind,
+ *  ward }, and once the feed tells them also { gen, story: [line, …] }. */
+export function showAnimal(a, x, y) {
+  if (!game.state) return
+  const ring = el('i', 'ping'), about = `translate(${x}px,${y}px)`; $('fx').append(ring)
+  const spread = move(ring, [{ transform: `${about} scale(.4)`, opacity: 1 }, { transform: `${about} scale(1.5)`, opacity: 0 }], { duration: 520, easing: 'ease-out' })
+  if (spread) spread.onfinish = () => ring.remove(); else ring.remove()
+  play('tap'); buzz()
+  clearTimeout(soon); soon = setTimeout(() => open(a), WAITS)
+}
+/** What may be given to a kind from its animal's card: a litter, or when few of it are left, more of them. */
+function giftFor(n) {
+  const { state } = game, few = state.counts[n] < 6, of = id => state.menu.find(it => it.id === id)
+  return n < 0 ? null : few && of('ark') || state.counts[n] && of('litter') || null
+}
+function open(a) {
+  const { state } = game
   const n = state.kinds.findIndex(k => k.one === a.kind), count = state.counts[n] || 0, own = game.me.ward && game.me.ward.id === a.id
-  shown = a; play('tap'); buzz()
-  box.classList.add('on'); document.body.classList.add('picked')
+  shown = a
+  box.classList.add('on', 'deaf'); setTimeout(() => box.classList.remove('deaf'), DEAF); document.body.classList.add('picked')
   const picture = $('animalCard'); card(picture, { good: true, rank: rankOf(count), name: a.name, art: n < 0 ? 'herbivore' : state.kinds[n].art, season: state.season }); enliven(picture)
   $('animalName').textContent = a.name
   $('animalKind').textContent = capital(a.kind) + (a.gen > 1 ? ` · ${a.gen}-е поколение` : '') + (rankOf(count) ? ` · ${RARE[rankOf(count)].toLowerCase()} карта` : '')
@@ -33,9 +51,19 @@ export function showAnimal(a) {
   lines.unshift(own ? 'Под твоей опекой' : a.ward ? `Под опекой: ${a.ward}` : 'Пока без опекуна. Возьми под опеку, и все увидят твоё имя')
   story.replaceChildren(...lines.map(line => el('li', '', line)))
   act.hidden = !!a.ward && !own; act.querySelector('b').textContent = own ? 'Найти' : 'Опекать'
+  // Caring is free and once; giving is for any animal, and stands alone and large where the animal has its carer.
+  const it = giftFor(n); gift.hidden = !it
+  if (it) {
+    gift.querySelector('b').textContent = it.id === 'ark' ? 'Призвать ещё' : act.hidden ? 'Подарить выводок' : 'Выводок'
+    write($('giftPrice'), `${it.stars}*`, { colour: 'dark', size: 2, edge: false }); gift.dataset.power = it.id; gift.dataset.kind = n
+    gift.setAttribute('aria-label', `${it.label}: ${state.kinds[n].many}, ${stars(it.stars)}`)
+  }
   clearTimeout(timer); timer = setTimeout(hideAnimal, 12000); mind()
 }
 box.addEventListener('pointerdown', () => { clearTimeout(timer); timer = setTimeout(hideAnimal, 20000) })
+
+// The hand opens on that very card, for that very kind: what is left is to pay.
+gift.onclick = () => tell('power', gift.dataset.power, +gift.dataset.kind)
 
 act.onclick = async () => {
   const a = shown; if (!a) return
@@ -60,7 +88,7 @@ function showOwn() {
   const key = `${w.id}|${w.name}|${w.generation}`
   if (key === dressed) return
   dressed = key
-  $('wardFace').replaceChildren(sprite(kind.art, 1.5)); $('wardName').textContent = w.name
+  $('wardFace').replaceChildren(sprite(kind.art, 2)); $('wardName').textContent = w.name
   $('wardLine').hidden = !(w.generation > 1); $('wardLine').textContent = w.generation
   own.setAttribute('aria-label', `Мой зверь: ${w.name}`)
 }

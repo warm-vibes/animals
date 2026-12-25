@@ -6,7 +6,9 @@
 //   sound.js    the music and the buttons' sounds                            tg.js      who the viewer is, and paying
 //   pixel.js    letters, icons and cards, dot by dot                         sheet.js   what opens over the island
 //   hud.js      the top, the news, the vote                                  deck.js    СПАСИ and СОЖГИ, the cards
+//   stage.js    which one thing may call for the eye                         impact.js  how a power strikes the screen
 //   animal.js   an animal's card, and one's own                              admin.js   the stream's addresses
+//   door.js     from the plain page into Telegram
 //   offers.js, auction.js, patrons.js   each says at its top what the server is to tell for it to appear
 import './hud.js'
 import './deck.js'
@@ -15,16 +17,13 @@ import './offers.js'
 import './auction.js'
 import './patrons.js'
 import './admin.js'
+import './door.js'
 import { startFeed } from './feed.js'
 import { startSound } from './sound.js'
-import { readMe, tg } from './tg.js'
+import { readMe } from './tg.js'
 import { start } from './view.js'
 
-const SEA = '#1f3d63'
-if (tg) {
-  tg.ready(); tg.expand(); try { tg.disableVerticalSwipes(); tg.setHeaderColor(SEA); tg.setBackgroundColor(SEA) } catch (e) { /* an older Telegram */ }
-  readMe()
-}
+readMe()
 // A phone shows a button pressed only on a page that listens for touches.
 document.addEventListener('touchstart', () => {}, { passive: true })
 startSound(); startFeed(); start()

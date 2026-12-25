@@ -1,17 +1,29 @@
 // The two sides and their powers. СПАСИ and СОЖГИ stand at the bottom of the screen; either opens a hand of cards,
 // one for each power the server has on its menu, that the thumb swipes through; the card in the middle is the one
 // the button below pays for.
-import { $, burst, el, game, move, on, pop, shake, toast } from './core.js'
+import { $, burst, el, game, move, on, pop, shake, stars, tell, toast } from './core.js'
 import { hideAnimal } from './animal.js'
+import { expect, flash } from './impact.js'
 import { card, copyOf, enliven, look, RARE, rarity, sprite, verb, write } from './pixel.js'
-import { layer, mind } from './sheet.js'
+import { drawer, layer, mind } from './sheet.js'
 import { play } from './sound.js'
-import { buy, buzz, post } from './tg.js'
+import { buy, buzz, needTelegram, post, tg } from './tg.js'
 
 const tray = $('tray'), hand = $('hand'), pay = $('pay'), free = $('free'), picker = $('picker')
 let good = true, slots = [], at = -1, kind = -1, busy = false, turning = false, middles = [], step = 80, raf = 0
-// Where each side was left, by the power's name: the third card at first, with its neighbours on both hands.
+// Where each side was left, by the power's name.
 const kept = {}
+// A side opens at first on what is one touch to do, never on a power that asks a question before it can be paid for:
+// good on its rain, ill on its fire, which is the finest to look at.
+const FIRST = { true: 'rain', false: 'fire' }
+/** The card a side will open on, among `items`: where it was left, or its first. */
+function opening(which, items) {
+  for (const id of [kept[which], FIRST[which]]) { const n = items.findIndex(it => it.id === id); if (n >= 0) return n }
+  return Math.max(0, items.findIndex(it => !it.of_a_kind))
+}
+// What is asked of a power for one kind: on the button, and over the kinds to choose from.
+const WHOM = { litter: ['Кому?', 'Кому подарить выводок?'], ark: ['Кого?', 'Кого призвать на остров?'], plague: ['На кого?', 'На кого наслать мор?'] }
+const whomOf = it => WHOM[it.id] || ['Кого?', `${it.label}: выбери зверей`]
 
 const side = which => (game.state ? game.state.menu : []).filter(it => it.good === which)
 const isOpen = () => tray.classList.contains('on')
@@ -20,6 +32,8 @@ const chosen = () => slots[at] && slots[at].it
 // ---------------------------------------------------------------- the hand
 function lay() {
   const items = side(good)
+  // The card a side opens on has a neighbour on either hand: it is seen at once that there are more, and where.
+  if (items.length > 2 && items[0].id === FIRST[good]) items.splice(0, 2, items[1], items[0])
   hand.replaceChildren(); at = -1; kind = -1
   slots = items.map((it, n) => {
     const slot = el('div', 'slot'), b = el('button')
@@ -29,12 +43,11 @@ function lay() {
   })
   for (const s of slots) face(s)
   measure()
-  const was = items.findIndex(it => it.id === kept[good])
-  hand.scrollLeft = scrollFor(was < 0 ? Math.min(2, items.length - 1) : was); fan()
+  hand.scrollLeft = scrollFor(opening(good, items)); fan()
 }
 function face(s) {
   card(s.b, { good: s.it.good, rank: rarity(s.it.stars), name: s.it.label, price: s.it.stars, icon: look(s.it.id, s.it.good) })
-  s.b.setAttribute('aria-label', `${s.it.label}, ${s.it.stars} звёзд`)
+  s.b.setAttribute('aria-label', `${s.it.label}, ${stars(s.it.stars)}`)
 }
 function measure() {
   middles = slots.map(s => s.slot.offsetLeft + s.slot.offsetWidth / 2)
@@ -72,13 +85,14 @@ addEventListener('resize', () => { if (isOpen()) { for (const s of slots) face(s
 
 /** Writes what the middle card does and what the button is for. */
 function say() {
-  const it = chosen(), need = it && it.of_a_kind && kind < 0
-  $('noteRank').textContent = it ? RARE[rarity(it.stars)] : ''; $('noteRank').dataset.rank = it ? rarity(it.stars) : 0
+  const it = chosen(), need = it && it.of_a_kind && kind < 0 && !!tg, rank = it ? rarity(it.stars) : 0
+  // The arrows are those at the foot of the card: here they are told to be its strength.
+  $('noteRank').textContent = it ? `${RARE[rank]} · сила ${(it.good ? '▲' : '▼').repeat(rank + 1)}` : ''; $('noteRank').dataset.rank = rank
   $('noteText').textContent = it ? it.note : ''
   pay.disabled = free.disabled = !it || busy
   if (!it) return
-  write($('payVerb'), need ? 'Кому?' : verb(it.id, it.good), { size: 2 }); write($('payPrice'), `*${it.stars}`, { colour: 'gold', size: 2 })
-  pay.setAttribute('aria-label', need ? `${it.label}: выбрать, кому` : `${it.label} за ${it.stars} звёзд`)
+  write($('payVerb'), !tg ? 'В Telegram' : need ? whomOf(it)[0] : verb(it.id, it.good), { size: 2 }); write($('payPrice'), `${it.stars}*`, { colour: 'gold', size: 2 })
+  pay.setAttribute('aria-label', need ? whomOf(it)[1] : `${it.label}, ${stars(it.stars)}`)
   $('payKind').replaceChildren(...(kind >= 0 ? [sprite(game.state.kinds[kind].art, 1)] : [])); $('payKind').hidden = kind < 0
   free.hidden = !game.me.admin
 }
@@ -90,10 +104,10 @@ layer(7, picking, shutPicker)
 function pick() {
   const it = chosen(), { state } = game; if (!it) return
   play('tap')
-  $('pickTitle').textContent = `${it.label}: кому?`
+  $('pickTitle').textContent = whomOf(it)[1]
   $('pickKinds').replaceChildren(...state.kinds.map((k, n) => {
     const b = el('button', 'whom')
-    b.append(sprite(k.art, 1.25), el('small', '', k.many)); b.disabled = it.id !== 'ark' && !state.counts[n]
+    b.append(sprite(k.art, 1.5), el('small', '', k.many)); b.disabled = it.id !== 'ark' && !state.counts[n]
     b.onclick = () => { kind = n; shutPicker(); say(); play('coin'); buzz('pick'); pop(pay, 1.08) }; return b
   }))
   picker.classList.add('on'); mind()
@@ -102,7 +116,7 @@ $('pickShut').onclick = shutPicker
 
 // ---------------------------------------------------------------- opening, turning over, shutting
 function wear() {
-  tray.classList.toggle('ill', !good)
+  tray.classList.toggle('ill', !good); document.body.classList.toggle('forIll', !good)
   $('tabGood').setAttribute('aria-pressed', good); $('tabIll').setAttribute('aria-pressed', !good)
 }
 /** Opens a side's hand, on a power if one is named, and for a kind if one is: `true` is good, `false` ill. */
@@ -118,9 +132,11 @@ export function openDeck(which, power = '', whom = -1) {
 export function openPower(id, whom = -1) { const it = game.state && game.state.menu.find(one => one.id === id); if (it) openDeck(it.good, id, whom) }
 export function shutDeck() {
   if (!isOpen()) return
-  shutPicker(); tray.classList.remove('on'); $('veil').classList.remove('on'); document.body.classList.remove('dealing'); enliven(null); mind()
+  shutPicker(); prices(); tray.classList.remove('on'); $('veil').classList.remove('on'); document.body.classList.remove('dealing'); enliven(null); mind()
 }
 layer(6, isOpen, shutDeck)
+drawer(tray, [$('trayGrab'), tray.querySelector('.tabs'), tray.querySelector('.note')], shutDeck)
+on('power', openPower)
 $('veil').onclick = () => { play('tap'); shutDeck() }
 $('trayShut').onclick = () => { play('tap'); shutDeck() }
 
@@ -142,41 +158,47 @@ $('faceGood').onclick = () => openDeck(true); $('faceIll').onclick = () => openD
 const order = () => ({ power: chosen().id, ...(kind >= 0 ? { kind } : {}) })
 async function press(how) {
   const it = chosen(); if (!it || busy) return
+  if (needTelegram(`p_${it.id}${kind >= 0 ? `_${kind}` : ''}`)) return
   if (it.of_a_kind && kind < 0) { play('no'); shake(pay); return pick() }
   const s = slots[at], whom = kind
   busy = true; say(); pay.classList.add('charging'); play('charge'); buzz()
   const done = await how(order(), `p_${it.id}${whom >= 0 ? `_${whom}` : ''}`)
   busy = false; pay.classList.remove('charging'); say()
   if (!done) return
-  play(it.good ? 'good' : 'bad'); buzz('ok')
-  if (isOpen()) { burst(s.b, it.good, 18); cast(s.b); shutDeck() }
+  // The deed is done where the live camera looks, a few seconds from now: the viewer is taken there to see it, and
+  // the news of it will be known for theirs.
+  const rank = rarity(it.stars)
+  expect(it.id); tell('home'); play(it.good ? 'good' : 'bad'); buzz('ok'); flash(it.good ? '#ffe27a' : '#ff5a26', .2 + rank * .08)
+  if (isOpen()) { burst(s.b, it.good, 12 + rank * 6); cast(s.b, it.good, rank); shutDeck() }
   toast('Принято. Смотри на остров')
 }
 pay.onclick = () => press((body, want) => buy('invoice', body, want))
 free.onclick = () => press(async body => { const r = await post('gift', body); if (r.error) toast(r.error); return !r.error })
 
 /** The card flies off to the rope that good and ill pull. */
-function cast(host) {
+function cast(host, fair, rank) {
   const from = host.getBoundingClientRect(), to = $('knot').firstElementChild.getBoundingClientRect(), ghost = copyOf(host)
   ghost.className = 'ghost'; ghost.style.cssText = `left:${from.left}px;top:${from.top}px;width:${from.width}px;height:${from.height}px`
   $('fx').append(ghost)
   const dx = to.left + to.width / 2 - from.left - from.width / 2, dy = to.top + to.height / 2 - from.top - from.height / 2
   const flight = move(ghost, [{ transform: 'none', opacity: 1 }, { transform: 'scale(1.14)', opacity: 1, offset: .28 }, { transform: `translate(${dx}px,${dy}px) scale(.08) rotate(24deg)`, opacity: .3 }], { duration: 650, easing: 'cubic-bezier(.5,0,.8,.4)' })
-  if (flight) flight.onfinish = () => { ghost.remove(); pop($('knot').firstElementChild.firstElementChild, 1.4) }; else ghost.remove()
+  const hit = () => { const gem = $('knot').firstElementChild.firstElementChild; ghost.remove(); pop(gem, 1.4); burst(gem, fair, 6 + rank * 4) }
+  if (flight) flight.onfinish = hit; else hit()
 }
 
 // ---------------------------------------------------------------- the menu as it is
 // The server may change a price, or take a power off for a while, with the page open: the cards say so at once,
 // though not under the finger of one who is paying.
 let menu = ''
+/** Under each side's word stands the price of the card it opens on, and no other. */
+function prices() {
+  for (const [which, node] of [[true, 'priceGood'], [false, 'priceIll']]) { const items = side(which); if (items.length) write($(node), `${items[opening(which, items)].stars}*`, { colour: 'gold', size: 2 }) }
+}
 function read() {
   const now = JSON.stringify(game.state.menu)
   if (now === menu || busy || turning) return
   menu = now
-  for (const [which, node] of [[true, 'priceGood'], [false, 'priceIll']]) {
-    const prices = side(which).map(it => it.stars)
-    if (prices.length) write($(node), `от ${Math.min(...prices)}*`, { colour: 'gold', size: 1.5 })
-  }
+  prices()
   if (!isOpen()) return
   const was = chosen(), whom = kind
   lay(); if (was && chosen() && chosen().id === was.id) { kind = whom; say() }

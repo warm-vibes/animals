@@ -2,7 +2,7 @@
 //
 // `/now` tells of them as `patrons`, the most generous first, and without it there is no board:
 //   { name, stars, good }   good: whether more of what they did was for good than for ill
-import { $, el, game, on, spaced } from './core.js'
+import { $, el, game, on, plural, spaced } from './core.js'
 import { fares } from './hud.js'
 import { iconOf, written } from './pixel.js'
 import { openSheet } from './sheet.js'
@@ -13,13 +13,14 @@ on('state', () => { $('patrons').hidden = !patrons().length })
 $('patrons').onclick = () => { play('tap'); show() }
 on('board', show)
 
+const watching = n => `${plural(n, 'Смотрит', 'Смотрят', 'Смотрят')} ${spaced(n)}`
 function show() {
   const { state } = game; if (!state) return
   const box = el('div', 'board'), mood = Math.round(state.mood), war = el('div', 'war'), good = el('span'), ill = el('span', 'ill')
   // Neither side is ever drawn so narrow that its number does not fit.
   good.style.flexGrow = Math.max(18, mood); ill.style.flexGrow = Math.max(18, 100 - mood)
   good.append(iconOf('leaf'), el('b', '', String(mood))); ill.append(el('b', '', String(100 - mood)), iconOf('flame')); war.append(good, ill)
-  box.append(el('h2', '', 'Чей остров'), war, el('p', '', `${fares(state)[0]}. От 86 начинается золотой век, а с 27 вниз открывается ад. Решают все, кто смотрит.`))
+  box.append(war, el('p', '', `${fares(state)[0]}. От 86 начинается золотой век, а с 27 вниз открывается ад. Решают все, кто смотрит.`))
   const list = patrons().slice(0, 10)
   if (list.length) {
     const rows = el('ol', 'patrons')
@@ -30,6 +31,6 @@ function show() {
     }))
     box.append(rows)
   }
-  box.append(el('small', 'fine', `Мир №${state.number}, год ${state.year}. Сейчас смотрят: ${spaced(Math.max(1, state.watching || 1))}`))
-  openSheet(box)
+  box.append(el('small', 'fine', `Мир №${state.number}, год ${state.year}. ${watching(Math.max(1, state.watching || 1))}`))
+  openSheet(box, 'Чей остров')
 }

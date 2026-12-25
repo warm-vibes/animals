@@ -119,9 +119,9 @@ cp tools/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
 also a Telegram Mini App (`rust/web/`), whose picture and music are the same Rust compiled to WASM (`island-web`,
 `island-draw`, `island-sound`). The server does not send video to the page. Every two seconds it writes where the
 animals are into small files that never change, and each viewer's own device draws them with the game's sprites -
-so a viewer costs about a kilobyte a second, and any cache can stand in between. Video is made only for platforms
-and for the player at `/tv/`, by the same renderer feeding ffmpeg, to the addresses the admins give in the page's
-«Эфир» sheet. Viewers vote on the weather, back a kind and take wards for free; for Telegram Stars they order a
+so a viewer costs about a kilobyte a second, and any cache can stand in between. Video is made only for platforms,
+and for the player at `/tv/` where the admins have opened it, by the same renderer feeding ffmpeg, to the addresses
+the admins give in the page's «Эфир» sheet. Viewers vote on the weather, back a kind and take wards for free; for Telegram Stars they order a
 power (`island-world/src/power.rs`): it never finishes a kind, and is refunded when it cannot be carried out.
 `.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`. The Godot game takes no part in the service but its pictures
 (`assets/sprites`, `assets/tiles/props_atlas.png`).

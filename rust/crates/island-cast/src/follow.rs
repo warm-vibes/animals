@@ -49,16 +49,27 @@ async fn stretch(client: &reqwest::Client, from: &str, n: u64) -> Result<Option<
     Ok(Some(Stretch { n, beat, patches, beat_json, patch_json }))
 }
 
+/// A follower this many stretches behind the newest leaves those between and goes on from the newest.
+const LAG: u64 = 6;
+
+/// Where to go on from: the server followed has stretches `first` to `seq`, and `next` was to be asked for, 0 for
+/// not known yet. One started again numbers its stretches further on, and what was before it is not to be had.
+fn from_here(next: u64, first: u64, seq: u64) -> u64 {
+    if next < first || next + LAG < seq { seq.saturating_sub(2).max(first).max(1) } else { next }
+}
+
 /// Follows the feed at `from` for good. Never returns.
 pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
     let from = from.trim_end_matches('/').to_owned();
     let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(6)).build() else { return };
     println!("follow: the feed of {from}");
+    hub.follower.store(true, Ordering::Relaxed);
     let (mut next, mut misses, mut asked_now) = (0_u64, 0_u32, 0_u64);
     loop {
         // Where the video goes is the admins' word, kept in the book of the server followed.
         if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
-            let told: Vec<String> = serde_json::from_str(&saved).unwrap_or_default();
+            let mut told: Vec<String> = serde_json::from_str(&saved).unwrap_or_default();
+            told.retain(|target| crate::web::target_ok(target));
             if *targets != told {
                 *targets = told;
             }
@@ -70,8 +81,8 @@ pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
                 if now["tv_want"].as_bool() == Some(true) {
                     hub.tv_wanted.store(unix(), Ordering::Relaxed);
                 }
-                if next == 0 && now["live"].as_bool() == Some(true) {
-                    next = now["seq"].as_u64().unwrap_or(0).saturating_sub(2).max(now["first"].as_u64().unwrap_or(0));
+                if now["live"].as_bool() == Some(true) {
+                    next = from_here(next, now["first"].as_u64().unwrap_or(0), now["seq"].as_u64().unwrap_or(0));
                 }
             }
             if next == 0 {
@@ -96,5 +107,21 @@ pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
                 tokio::time::sleep(Duration::from_millis(if answer.is_ok() { 400 } else { 1000 })).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_started_again_is_followed_from_its_first_stretch_at_once() {
+        assert_eq!(from_here(0, 100, 150), 148, "beginning: the newest three");
+        assert_eq!(from_here(0, 100, 99), 100, "a server that has made nothing yet");
+        assert_eq!(from_here(151, 100, 150), 151, "the next one, not written yet");
+        assert_eq!(from_here(151, 160, 159), 160, "started again: its first");
+        assert_eq!(from_here(151, 160, 175), 173);
+        assert_eq!(from_here(151, 100, 155), 151, "a little behind is made up");
+        assert_eq!(from_here(151, 100, 180), 178, "a long way behind is not");
     }
 }
