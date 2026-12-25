@@ -47,15 +47,17 @@ async function feed() {
       if (viewer.ahead() > 9 && !document.hidden) { await pause(300); continue }
       if (atTip && performance.now() - gotAt > 4500) atTip = false // fell behind (a sleeping phone): catch up at once
       if (atTip) { const early = gotAt + 1900 - performance.now(); if (early > 0) await pause(early) }
-      const beat = await fetch(`/live/${next}/beat.json`)
-      if (beat.status === 404) { atTip = true; if (++misses > 14) { next = 0; misses = 0; atTip = false; await readNow() }; await pause(350); continue }
+      // `next` may be put to 0 from outside while this one is being fetched, and is then left so.
+      const n = next; if (!n) continue
+      const beat = await fetch(`/live/${n}/beat.json`)
+      if (beat.status === 404) { atTip = true; if (++misses > 14 || n < (state.first || 0)) { next = 0; misses = 0; atTip = false; await readNow() }; await pause(350); continue }
       if (!beat.ok) throw new Error(beat.status)
       const wanted = viewer.beat(await beat.text())
       await Promise.all(wanted.split(' ').filter(Boolean).map(async name => {
-        const r = await fetch(`/live/${next}/${name}.json`); if (!r.ok) return
+        const r = await fetch(`/live/${n}/${name}.json`); if (!r.ok) return
         const [x, y] = name.split('_').map(Number); viewer.patch(x, y, await r.text())
       }))
-      viewer.lay(); next++; misses = 0; gotAt = performance.now()
+      viewer.lay(); if (next === n) next++; misses = 0; gotAt = performance.now()
     } catch (e) {
       if (++misses > 5) { next = 0; misses = 0; atTip = false; await readNow() }
       await pause(misses < 3 ? 350 : 900)
@@ -64,26 +66,30 @@ async function feed() {
 }
 
 // ---------------------------------------------------------------- the picture
-// Drawn at up to twice the page's pixels, less on a device that cannot keep up. The ground new to the view is
-// painted a few tiles a frame, `room` of them: more each time that many were painted and the frame was still
-// quick, fewer as soon as one was not. So a fast phone fills a wide view at once and a slow one does not stumble.
-let room = 3
+// Drawn at up to twice the page's pixels, less on a device whose frames take over QUICK milliseconds without any
+// painting. The ground new to the view is painted a few tiles a frame, `room` of them, and that is timed apart:
+// more each time it took little or the frame was still quick, fewer when it was the painting that held the frame
+// up, and never under three. So a fast phone fills a wide view at once, and one slow for another reason still fills it.
+const QUICK = 12
+let room = 3, drawing = false
 let scale = Math.min(2, window.devicePixelRatio || 1), last = performance.now(), slow = 0, frames = 0, labels = [], far = false
 function size() { canvas.width = Math.round(innerWidth * scale); canvas.height = Math.round(innerHeight * scale); viewer.resize(canvas.width, canvas.height) }
 addEventListener('resize', size); size()
 function draw(t) {
   requestAnimationFrame(draw)
   const dt = Math.min(.1, (t - last) / 1000); last = t
-  const begun = performance.now()
+  const begun = performance.now(), painted = viewer.paint(Math.floor(room)), painting = performance.now() - begun
   const told = viewer.draw(dt, state && state.live === false ? .3 : 1)
   if (!told) return
+  // The pictures were long in coming and the feed did not wait for them: it goes on from the newest.
+  if (!drawing) { drawing = true; if (performance.now() - gotAt > 5000) next = 0 }
   const view = new Uint8ClampedArray(wasm.memory.buffer, viewer.pixels(), viewer.pixels_len())
   g.putImageData(new ImageData(view, canvas.width, canvas.height), 0, 0)
   const cost = performance.now() - begun
-  slow = slow * .95 + cost * .05
-  if (cost > 12) room = Math.max(1, room * .6); else if (cost < 10 && viewer.painted() >= Math.floor(room)) room = Math.min(12, room + 1)
-  viewer.budget(Math.floor(room))
-  if (++frames % 120 === 0 && slow > 13 && scale > 1) { scale = Math.max(1, scale - .5); size() }
+  slow = slow * .95 + (cost - painting) * .05
+  if (cost > QUICK && painting > 4) room = Math.max(3, room * .7)
+  else if (painted >= Math.floor(room) && (painting < 4 || cost < QUICK - 2)) room = Math.min(12, room + 1)
+  if (++frames % 120 === 0 && slow > QUICK && scale > 1) { scale = Math.max(1, scale - .5); size() }
   const now = JSON.parse(told)
   far = now.far; $('back').hidden = !now.free; $('map').hidden = now.far
   $('scale').hidden = !now.free; $('scale').textContent = ['зверь', 'стая', 'долина', 'вся земля'][now.scale]
@@ -233,17 +239,21 @@ canvas.addEventListener('wheel', e => { e.preventDefault(); viewer.roam(0, 0, e.
 $('back').onclick = () => { viewer.follow(); fill() }
 $('map').onclick = () => viewer.map()
 // A camera that has moved lacks the animals of where it now is, and one that has just set out those of where it
-// is bound: they are fetched for the stretches already laid, till nothing is lacking.
+// is bound: they are fetched for the stretches already laid, a dozen at a time with a breath between, for the
+// server is a small one, till nothing is lacking or what is lacking does not come.
 let filling = false
 async function fill() {
-  const lacks = filling ? '' : viewer.missing(); if (!lacks) return
+  if (filling) return
   filling = true
-  await Promise.all(lacks.split(' ').map(async word => {
-    const [n, name] = word.split('/'), [x, y] = name.split('_').map(Number); let body = ''
-    try { const r = await fetch(`/live/${n}/${name}.json`); if (r.ok) body = await r.text() } catch (_) {}
-    viewer.late(+n, x, y, body)
-  }))
-  filling = false; fill()
+  for (let lacks = viewer.missing(), before = ''; lacks && lacks !== before; before = lacks, lacks = viewer.missing()) {
+    await Promise.all(lacks.split(' ').map(async word => {
+      const [n, name] = word.split('/'), [x, y] = name.split('_').map(Number); let body = ''
+      try { const r = await fetch(`/live/${n}/${name}.json`); if (r.ok) body = await r.text() } catch (_) {}
+      viewer.late(+n, x, y, body)
+    }))
+    await pause(100)
+  }
+  filling = false
 }
 setInterval(fill, 350)
 let tapped = 0

@@ -32,15 +32,20 @@ use std::time::{Duration, Instant};
 const DRAIN: Duration = Duration::from_secs(4);
 const WORLD_STOPS: Duration = Duration::from_secs(5);
 
-/// Held by the world's thread for as long as it lives. A world that ends without being told to stop (a panic,
-/// since it does not return otherwise) would leave a server that answers and does nothing, with paid orders
-/// waiting for ever: the whole server ends instead, with an error, so that whatever keeps it starts it again.
-struct Watch(Arc<Hub>);
+/// How long after its thread has fallen video is begun again, on a server that has a world to keep besides.
+const VIDEO_AGAIN: Duration = Duration::from_secs(30);
+
+/// Held for as long as it lives by the thread a server is there for: the world's, or a follower's video, and
+/// named by it. One that ends without the server being told to stop (a panic, since it does not return
+/// otherwise) would leave a server that answers and does nothing, with paid orders waiting for ever or a stream
+/// that never comes back: the whole server ends instead, with an error, so that whatever keeps it starts it
+/// again.
+struct Watch(Arc<Hub>, &'static str);
 
 impl Drop for Watch {
     fn drop(&mut self) {
         if !self.0.stop.load(Ordering::Relaxed) {
-            eprintln!("world: its thread ended; the server stops, to be started again");
+            eprintln!("{}: its thread ended; the server stops, to be started again", self.1);
             std::process::exit(1);
         }
     }
@@ -91,7 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let world = if follow.is_empty() {
         let (hub, data) = (hub.clone(), data.clone());
         Some(std::thread::Builder::new().name("world".into()).spawn(move || {
-            let _watch = Watch(hub.clone());
+            let _watch = Watch(hub.clone(), "world");
             run::run(&hub, &asked, &data);
         })?)
     } else {
@@ -102,7 +107,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
         // word with Telegram, which is later than this.
         let invite = move || book.get("bot").filter(|name| !name.is_empty()).map_or_else(|| origin.clone(), |name| format!("https://t.me/{name}"));
-        std::thread::Builder::new().name("video".into()).spawn(move || video::run(&hub, &data, &game, &invite))?;
+        let following = !follow.is_empty();
+        std::thread::Builder::new().name("video".into()).spawn(move || {
+            let _watch = following.then(|| Watch(hub.clone(), "video"));
+            loop {
+                // A panic has said what it was by itself; its senders and its encoder are stopped as it unwinds.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| video::run(&hub, &data, &game, &invite)));
+                hub.tv_on.store(0, Ordering::Relaxed);
+                if following {
+                    return;
+                }
+                eprintln!("video: its thread ended; it begins again in {} s", VIDEO_AGAIN.as_secs());
+                std::thread::sleep(VIDEO_AGAIN);
+            }
+        })?;
     }
     {
         let (app, game) = (app.clone(), game.clone());

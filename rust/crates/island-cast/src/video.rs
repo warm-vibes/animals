@@ -15,7 +15,8 @@
 //! the world is being renewed, and the picture moves again when the feed is back.
 //!
 //! What may hang is watched: the encoder is stopped and started again when it has taken no frame for ten
-//! seconds, a sender when it has sent nothing for thirty or its connection has been still for fifteen.
+//! seconds, a sender when it has sent nothing for thirty, has not begun to in forty-five, or its connection has
+//! been still for fifteen.
 //!
 //! A stream's address ends in its key, and whoever has the key can broadcast in the admin's name. The encoder
 //! is never told the addresses. A sender is told on its command line only where the platform is; the name of
@@ -39,7 +40,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const SIZE: (usize, usize) = (1280, 720);
@@ -70,6 +71,9 @@ const LATE: Duration = Duration::from_millis(500);
 const STALL: Duration = Duration::from_secs(10);
 /// A sender that had been sending and has sent nothing for this long is hung.
 const SILENT: Duration = Duration::from_secs(30);
+/// One that has sent nothing at all this long after it was started never will: a platform may take the
+/// connection, keep it alive and never let the stream begin.
+const UNBEGUN: Duration = Duration::from_secs(45);
 /// How long a sender's connection may neither take nor give a byte before ffmpeg itself gives it up, in
 /// microseconds, as ffmpeg counts.
 const STILL: &str = "15000000";
@@ -183,9 +187,10 @@ fn hush(line: &str, targets: &[String]) -> String {
 
 /// What an ffmpeg says, to our log under `name`, a line at a time and hushed; read to its end, for ffmpeg would
 /// wait for ever on words nobody takes. One that says the same thing all month must not fill the disk: after
-/// `most` lines the rest are counted, or with `most` 0 not told at all.
-fn relate(from: impl Read + Send + 'static, name: String, targets: Vec<String>, most: usize) {
-    std::thread::spawn(move || {
+/// `most` lines the rest are counted, or with `most` 0 not told at all. Fails when the system has no thread to
+/// give, which over months it once may not; so do the others here that begin one.
+fn relate(from: impl Read + Send + 'static, name: String, targets: Vec<String>, most: usize) -> std::io::Result<()> {
+    let thread = std::thread::Builder::new().spawn(move || {
         let (mut from, mut line, mut lines) = (BufReader::new(from), Vec::new(), 0_usize);
         while from.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
             lines += 1;
@@ -198,6 +203,7 @@ fn relate(from: impl Read + Send + 'static, name: String, targets: Vec<String>, 
             eprintln!("{name}: and {} lines more", lines - most);
         }
     });
+    thread.map(drop)
 }
 
 /// A program to be started knowing nothing of the server's own secrets, the bot's token among them: of the
@@ -314,8 +320,8 @@ fn sent(line: &str) -> Option<u64> {
 
 /// Notes, in milliseconds on `clock`, each moment a sender's count of bytes sent grows. Never 0, which stands
 /// for "not yet".
-fn follow(progress: ChildStdout, clock: Instant, moved: Arc<AtomicU64>) {
-    std::thread::spawn(move || {
+fn follow(progress: ChildStdout, clock: Instant, moved: Arc<AtomicU64>) -> std::io::Result<()> {
+    let thread = std::thread::Builder::new().spawn(move || {
         let mut most = 0;
         for bytes in BufReader::new(progress).lines().map_while(Result::ok).filter_map(|line| sent(&line)) {
             if bytes > most {
@@ -324,6 +330,7 @@ fn follow(progress: ChildStdout, clock: Instant, moved: Arc<AtomicU64>) {
             }
         }
     });
+    thread.map(drop)
 }
 
 /// One platform and the ffmpeg that sends to it.
@@ -336,6 +343,14 @@ struct Platform {
     wait: Duration,
     /// How many times in a row it has stopped before it had run `STEADY`.
     failed: u32,
+}
+
+/// However the video ends, a panic too, no sender is left behind it: a child does not end with what held it, and
+/// the next run's sender would find the platform taken.
+impl Drop for Platform {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl Platform {
@@ -373,15 +388,17 @@ impl Platform {
     fn tend(&mut self, hls: &Path, clock: Instant, private: bool) {
         if let Some((child, since, moved)) = &mut self.running {
             let (ran, moved) = (since.elapsed(), moved.load(Ordering::Relaxed));
-            let silent = moved > 0 && clock.elapsed().saturating_sub(Duration::from_millis(moved)) > SILENT;
+            let begun = moved > 0;
+            let silent = begun && clock.elapsed().saturating_sub(Duration::from_millis(moved)) > SILENT;
             let why = match child.try_wait() {
                 Ok(Some(status)) => format!("stopped ({status})"),
                 Err(e) => format!("lost ({e})"),
                 Ok(None) if silent => format!("sent nothing for {} s", SILENT.as_secs()),
+                Ok(None) if !begun && ran > UNBEGUN => format!("never began to send in {} s", UNBEGUN.as_secs()),
                 Ok(None) if ran > RENEW => "begun afresh before its clock runs out".to_owned(),
                 Ok(None) => {
                     // Its failures may have gone untold for a while; that it holds again is worth a line.
-                    if self.failed > 0 && ran > STEADY {
+                    if begun && self.failed > 0 && ran > STEADY {
                         println!("video: {}: sending steadily again, after stopping {} times in a row", bare(&self.target), self.failed);
                         self.failed = 0;
                     }
@@ -389,31 +406,36 @@ impl Platform {
                 }
             };
             self.retry(&why, ran);
-        } else if Instant::now() >= self.again {
-            let (mut command, file) = sender(hls, &self.target, private);
-            match command.spawn() {
-                Ok(mut child) => {
-                    // The few lines fit the pipe whole, so this never waits; ffmpeg reads them when it comes to
-                    // its output, and finds the file ended, for our end is shut here.
-                    if let (Some(mut input), Some(file)) = (child.stdin.take(), &file) {
-                        let _ = input.write_all(file.as_bytes());
-                    }
-                    let moved = Arc::new(AtomicU64::new(0));
-                    if let Some(words) = child.stderr.take() {
-                        relate(words, format!("video: {}", bare(&self.target)), vec![self.target.clone()], if self.told() { SAID } else { 0 });
-                    }
-                    if let Some(progress) = child.stdout.take() {
-                        follow(progress, clock, moved.clone());
-                    }
-                    if self.told() {
-                        let open = if file.is_some() { "" } else { ", its key on the sender's command line" };
-                        println!("video: {}: sending{open}", bare(&self.target));
-                    }
-                    self.running = Some((child, Instant::now(), moved));
-                }
-                Err(e) => self.retry(&format!("ffmpeg: {e}"), Duration::ZERO),
-            }
+        } else if Instant::now() >= self.again
+            && let Err(e) = self.start(hls, clock, private)
+        {
+            self.retry(&format!("not started: {e}"), Duration::ZERO);
         }
+    }
+
+    /// Starts the sender and what reads its words and its progress. After an error it may be running without
+    /// them, and is `retry`'s to stop.
+    fn start(&mut self, hls: &Path, clock: Instant, private: bool) -> std::io::Result<()> {
+        let (mut command, file) = sender(hls, &self.target, private);
+        let mut child = command.spawn()?;
+        // The few lines fit the pipe whole, so this never waits; ffmpeg reads them when it comes to its output,
+        // and finds the file ended, for our end is shut here.
+        if let (Some(mut input), Some(file)) = (child.stdin.take(), &file) {
+            let _ = input.write_all(file.as_bytes());
+        }
+        let (words, progress, moved) = (child.stderr.take(), child.stdout.take(), Arc::new(AtomicU64::new(0)));
+        self.running = Some((child, Instant::now(), moved.clone()));
+        if let Some(words) = words {
+            relate(words, format!("video: {}", bare(&self.target)), vec![self.target.clone()], if self.told() { SAID } else { 0 })?;
+        }
+        if let Some(progress) = progress {
+            follow(progress, clock, moved)?;
+        }
+        if self.told() {
+            let open = if file.is_some() { "" } else { ", its key on the sender's command line" };
+            println!("video: {}: sending{open}", bare(&self.target));
+        }
+        Ok(())
     }
 }
 
@@ -446,18 +468,30 @@ impl Platforms {
     }
 
     fn stop(&mut self) {
-        for platform in &mut self.all {
-            platform.stop();
-        }
         self.all.clear();
+    }
+}
+
+/// The encoder, and the word to its watcher that it is over. However the video ends, a panic too, it is stopped.
+struct Encoder {
+    child: Arc<Mutex<Child>>,
+    over: Arc<AtomicBool>,
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
 /// Stops an encoder that has taken no frame for `stall`, so that the write the video hangs on fails and it can
 /// begin again. `taken` is the moment of the last frame taken, in milliseconds since `since`; `over` is set
 /// when the video ends of itself.
-fn watch(child: Arc<Mutex<Child>>, since: Instant, taken: Arc<AtomicU64>, over: Arc<AtomicBool>, stall: Duration) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+fn watch(child: Arc<Mutex<Child>>, since: Instant, taken: Arc<AtomicU64>, over: Arc<AtomicBool>, stall: Duration) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().spawn(move || {
         while !over.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100).min(stall));
             let idle = since.elapsed().saturating_sub(Duration::from_millis(taken.load(Ordering::Relaxed)));
@@ -551,19 +585,22 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
             return;
         }
     };
-    if let Some(words) = child.stderr.take() {
-        relate(words, "video: ffmpeg".to_owned(), Vec::new(), SAID);
+    let (words, pipe) = (child.stderr.take(), child.stdin.take());
+    let encoder = Encoder { child: Arc::new(Mutex::new(child)), over: Arc::new(AtomicBool::new(false)) };
+    if let Some(words) = words
+        && let Err(e) = relate(words, "video: ffmpeg".to_owned(), Vec::new(), SAID)
+    {
+        eprintln!("video: no thread for ffmpeg's words: {e}");
+        return;
     }
-    let (Some(mut pipe), Some(sound)) = (child.stdin.take(), let_in(&door)) else {
+    let (Some(mut pipe), Some(sound)) = (pipe, let_in(&door)) else {
         eprintln!("video: ffmpeg did not come for the sound");
-        let _ = child.kill();
-        let _ = child.wait();
         return;
     };
     // The sound goes out on a thread of its own, so that a full pipe of one never holds up the other.
     let (to_sound, from_music) = std::sync::mpsc::channel::<Vec<u8>>();
     let ear = sound.try_clone();
-    let singer = std::thread::spawn(move || {
+    let singer = std::thread::Builder::new().spawn(move || {
         let mut sound = sound;
         while let Ok(block) = from_music.recv() {
             if sound.write_all(&block).is_err() {
@@ -571,6 +608,16 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
             }
         }
     });
+    let (since, taken) = (Instant::now(), Arc::new(AtomicU64::new(0)));
+    let watcher = watch(encoder.child.clone(), since, taken.clone(), encoder.over.clone(), STALL);
+    let (singer, watcher) = match (singer, watcher) {
+        (Ok(singer), Ok(watcher)) => (singer, watcher),
+        (Err(e), _) | (_, Err(e)) => {
+            // Whichever of the two did begin ends by itself: the sound's channel is shut, and the encoder over.
+            eprintln!("video: no thread for the sound or the watch: {e}");
+            return;
+        }
+    };
     let mut music = Music::new(crate::hub::unix());
     let mut samples = vec![0.0_f32; SAMPLES * 2];
     // ffmpeg reads a tenth of a second of sound before it turns to the picture at all, so the music runs that
@@ -581,10 +628,6 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
     }
     println!("video: on");
     hub.tv_on.store(1, Ordering::Relaxed);
-    let since = Instant::now();
-    let child = Arc::new(Mutex::new(child));
-    let (taken, over) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-    let watcher = watch(child.clone(), since, taken.clone(), over.clone(), STALL);
     let mut platforms = Platforms { hls: hls.to_owned(), clock: since, private, all: Vec::new() };
     let mut reel = Reel::new(hub);
     let mut scene = Scene::new(0);
@@ -670,17 +713,15 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
             let_go = Duration::ZERO;
         }
     }
-    over.store(true, Ordering::Relaxed);
+    // Said before the pipe is shut, or the watcher might take the end for a stall.
+    encoder.over.store(true, Ordering::Relaxed);
     platforms.stop();
     drop(pipe);
     drop(to_sound);
     if let Ok(ear) = ear {
         let _ = ear.shutdown(Shutdown::Both);
     }
-    if let Ok(mut child) = child.lock() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    drop(encoder);
     let _ = singer.join();
     let _ = watcher.join();
 }
@@ -691,7 +732,8 @@ fn near(before: View, now: View) -> bool {
     went < SIZE.0 as f32 / 4.0 && (0.8..1.25).contains(&nearer)
 }
 
-/// Makes video for as long as the server runs, whenever it is wanted. Never returns.
+/// Makes video for as long as the server runs, whenever it is wanted. Returns only when the pictures or the font
+/// for it cannot be read.
 pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String) {
     let hls: PathBuf = data.join("hls");
     // Pieces left by an earlier run of the server are not this one's video.
@@ -822,7 +864,7 @@ mod tests {
         let mut pipe = child.stdin.take().expect("its input");
         let child = Arc::new(Mutex::new(child));
         let (taken, over, since) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)), Instant::now());
-        let watcher = watch(child.clone(), since, taken, over, Duration::from_millis(300));
+        let watcher = watch(child.clone(), since, taken, over, Duration::from_millis(300)).expect("a thread");
         // The pipe fills, and the write waits; only the watcher can end it.
         let written = (0..10_000).try_for_each(|_| pipe.write_all(&[0; 65_536]));
         assert!(written.is_err(), "the write failed when the child was stopped");
@@ -967,6 +1009,25 @@ mod tests {
         assert_eq!((platform.wait, platform.failed, platform.told()), (AGAIN.0, 0, true));
     }
 
+    #[test]
+    fn a_sender_that_never_begins_to_send_is_started_again() {
+        // A stand-in that runs and says nothing of any progress, as ffmpeg does while a platform keeps it waiting
+        // to begin; it was started `ran` seconds ago, and `moved` is when its count of bytes last grew.
+        let clock = Instant::now().checked_sub(Duration::from_secs(100)).expect("a machine up for a while");
+        let tended = |ran: u64, moved: u64| {
+            let mut platform = Platform::new("rtmp://a.example/live2/SECRETKEY-abcd");
+            let child = Command::new("sleep").arg("30").spawn().expect("sleep");
+            platform.failed = 2;
+            platform.running = Some((child, clock + Duration::from_secs(100 - ran), Arc::new(AtomicU64::new(moved))));
+            platform.tend(Path::new("/nowhere"), clock, true);
+            (platform.running.is_some(), platform.failed)
+        };
+        assert_eq!(tended(20, 0), (true, 2), "it is given time to come to the platform");
+        assert_eq!(tended(46, 0), (false, 3), "and no longer than that");
+        assert_eq!(tended(61, 99_000), (true, 0), "one that has sent for a minute holds again");
+        assert!(!tended(61, 60_000).0, "one that fell silent does not");
+    }
+
     /// What ffmpeg itself makes of an address: the service's name and the stream's, as it says them at its most
     /// talkative once a listener has shaken its hand. `more` goes before the address, `file` to its input.
     fn as_ffmpeg_takes_it(more: &[&str], address: impl Fn(u16) -> String, file: &str) -> Option<(String, String)> {
@@ -1025,7 +1086,7 @@ mod tests {
         std::fs::create_dir_all(&hls).expect("a folder");
         let (door, port) = sound_door().expect("a door");
         let mut making = encoder(&hls, port).spawn().expect("ffmpeg");
-        relate(making.stderr.take().expect("its words"), "encoder".to_owned(), Vec::new(), SAID);
+        relate(making.stderr.take().expect("its words"), "encoder".to_owned(), Vec::new(), SAID).expect("a thread");
         let (mut pipe, mut sound) = (making.stdin.take().expect("its input"), let_in(&door).expect("ffmpeg came for the sound"));
         let over = Arc::new(AtomicBool::new(false));
         let feeder = std::thread::spawn({

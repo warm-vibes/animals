@@ -177,21 +177,41 @@ impl Ground {
     /// and nobody sees them wait, so they have a quarter of the budget. Gives back how many it painted.
     pub fn draw(&mut self, frame: &mut Frame, view: View, paint: &Paint, budget: usize) -> usize {
         self.clock += 1;
-        // The level whose pixel is nearest a screen pixel from above.
+        let size = (frame.w, frame.h);
+        let mut painted = self.prepare(size, view, paint, budget);
+        for key in Self::seen(size, view) {
+            if self.tiles.contains_key(&key) {
+                self.lay(frame, view, key, key);
+            } else {
+                painted += self.stand_in(frame, view, key, paint);
+            }
+        }
+        self.forget();
+        painted
+    }
+
+    /// The tiles under a view on a frame of this width and height, all of one level: the one whose pixel is
+    /// nearest a screen pixel from above.
+    fn seen((w, h): (usize, usize), view: View) -> Vec<Key> {
         let level = ((1.0 / (view.k * UNIT)).log2() + 0.7).floor().clamp(0.0, f32::from(WIDEST)) as u8;
         let span = span_of(level);
-        let (right, bottom) = (view.left + frame.w as f32 / view.k, view.top + frame.h as f32 / view.k);
-        let middle = Vec2::new(view.left + right, view.top + bottom) / (2.0 * span) - Vec2::splat(0.5);
-        let (mut seen, mut lacking, mut old) = (Vec::new(), Vec::new(), Vec::new());
-        for ty in (view.top / span).floor() as i32..=(bottom / span).floor() as i32 {
-            for tx in (view.left / span).floor() as i32..=(right / span).floor() as i32 {
-                let key = (level, tx, ty);
-                seen.push(key);
-                match self.tiles.get(&key) {
-                    None => lacking.push((middle.distance_squared(Vec2::new(tx as f32, ty as f32)), key)),
-                    Some(tile) if tile.shows != paint.shows(key) => old.push((tile.made, key)),
-                    Some(_) => {}
-                }
+        let (right, bottom) = (view.left + w as f32 / view.k, view.top + h as f32 / view.k);
+        let across = (view.left / span).floor() as i32..=(right / span).floor() as i32;
+        ((view.top / span).floor() as i32..=(bottom / span).floor() as i32).flat_map(|ty| across.clone().map(move |tx| (level, tx, ty))).collect()
+    }
+
+    /// The painting of `draw` by itself, without laying anything on a frame: for a page, which times it apart
+    /// from the rest of a frame, and then draws with a budget of nothing.
+    pub fn prepare(&mut self, size: (usize, usize), view: View, paint: &Paint, budget: usize) -> usize {
+        let seen = Self::seen(size, view);
+        let Some(&(level, ..)) = seen.first() else { return 0 };
+        let middle = view.world(Vec2::new(size.0 as f32, size.1 as f32) / 2.0) / span_of(level) - Vec2::splat(0.5);
+        let (mut lacking, mut old) = (Vec::new(), Vec::new());
+        for key in seen {
+            match self.tiles.get(&key) {
+                None => lacking.push((middle.distance_squared(Vec2::new(key.1 as f32, key.2 as f32)), key)),
+                Some(tile) if tile.shows != paint.shows(key) => old.push((tile.made, key)),
+                Some(_) => {}
             }
         }
         lacking.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -211,14 +231,6 @@ impl Ground {
             self.renew(key, paint);
             painted += 1;
         }
-        for key in seen {
-            if self.tiles.contains_key(&key) {
-                self.lay(frame, view, key, key);
-            } else {
-                painted += self.stand_in(frame, view, key, paint);
-            }
-        }
-        self.forget();
         painted
     }
 
@@ -458,6 +470,18 @@ mod tests {
         assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 1), 0, "all are done, and then no more");
         let mut whole = Frame::new(400, 300);
         Ground::new(5).draw(&mut whole, view, &Paint::new(&fields, &open, &sky), 99);
+        assert_eq!(frame.px, whole.px);
+    }
+
+    #[test]
+    fn ground_painted_ahead_of_the_drawing_is_the_same_and_leaves_nothing_to_paint() {
+        let ((open, view), fields, sky) = (at_home(0.5), HashMap::new(), Sky::default());
+        let paint = Paint::new(&fields, &open, &sky);
+        let (mut ground, mut frame, mut whole) = (Ground::new(5), Frame::new(400, 300), Frame::new(400, 300));
+        assert_eq!(ground.prepare((400, 300), view, &paint, 2), 2);
+        assert!(ground.prepare((400, 300), view, &paint, 99) > 0);
+        assert_eq!(ground.draw(&mut frame, view, &paint, 0), 0);
+        Ground::new(5).draw(&mut whole, view, &paint, 99);
         assert_eq!(frame.px, whole.px);
     }
 

@@ -4,6 +4,7 @@
 
 use island_core::feed::{Beat, Patch, Said};
 use island_core::{Kind, Land, Sector, Vec2, SECTOR};
+use island_draw::ground::Paint;
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
 use island_sound::{Mood, Music, Sting};
@@ -12,6 +13,9 @@ use wasm_bindgen::prelude::*;
 
 /// How far behind the newest of the feed the picture runs, in seconds: a slow network is not seen.
 const BEHIND: f32 = 3.2;
+/// A picture that has fallen this many seconds behind the newest (the page was asleep) goes straight to where it
+/// should be, and does not hurry through what it missed. The page lays no more once it has nine seconds to show.
+const LOST: f32 = 9.0;
 
 #[derive(Serialize)]
 struct Label<'a> {
@@ -65,6 +69,9 @@ pub struct Viewer {
     /// Where the picture is on the timeline's clock, in seconds: `f64` as the timeline's own, for a page left
     /// open for days.
     head: f64,
+    /// The picture has been put near the newest of the feed. The feed is laid before the pictures it is drawn
+    /// with are in, and how long they take is not known, so this is done when the drawing begins.
+    placed: bool,
     rate: f32,
     /// A beat taken in and its patches so far, until all are in.
     coming: Option<(Beat, Vec<(Sector, Patch)>)>,
@@ -75,8 +82,6 @@ pub struct Viewer {
     was: Option<Vec2>,
     going: Vec2,
     music: Music,
-    /// How many of the ground's tiles may be painted in a frame, as the page finds its device can.
-    tiles: usize,
 }
 
 impl Default for Viewer {
@@ -99,6 +104,7 @@ impl Viewer {
             drawn: Drawn::default(),
             view: View { left: 0.0, top: 0.0, k: 1.0 },
             head: 0.0,
+            placed: false,
             rate: 1.0,
             coming: None,
             free: None,
@@ -106,7 +112,6 @@ impl Viewer {
             was: None,
             going: Vec2::ZERO,
             music: Music::new(7),
-            tiles: 3,
         }
     }
 
@@ -128,22 +133,22 @@ impl Viewer {
         }
     }
 
-    /// How many tiles of the ground may be painted in a frame from now on: the page measures what its frames
-    /// cost and says, 1 for a slow phone.
-    pub fn budget(&mut self, tiles: usize) {
-        self.tiles = tiles.clamp(1, TILES);
-    }
-
-    /// How many the last frame painted.
-    #[must_use]
-    pub fn painted(&self) -> usize {
-        self.drawn.painted
+    /// Paints up to `tiles` tiles of the ground that the last frame's view lacks, and gives back how many it did.
+    /// The page calls this before each `draw`, which then paints none but the few coarse ones that stand in: so
+    /// it can time the painting by itself, and let it have what its device can spare.
+    pub fn paint(&mut self, tiles: usize) -> usize {
+        if !self.placed || self.scene.ground.seed() != self.line.seed {
+            return 0;
+        }
+        let paint = Paint::new(&self.line.fields, &self.line.open, &self.line.sky);
+        self.scene.ground.prepare((self.frame.w, self.frame.h), self.view, &paint, tiles.clamp(1, TILES))
     }
 
     /// A stretch's beat, as fetched. Gives back the sectors whose patches are wanted for it, as `x_y` words
     /// with spaces between: the ones alive about where the camera is.
     pub fn beat(&mut self, json: &str) -> String {
-        let Ok(beat) = serde_json::from_str::<Beat>(json) else { return String::new() };
+        // One laid already, met again after the page went back for the newest, is let pass.
+        let Some(beat) = serde_json::from_str::<Beat>(json).ok().filter(|beat| !self.line.has(beat)) else { return String::new() };
         let mut places = self.bound_for();
         if places.is_empty() {
             places.extend(beat.shots.iter().map(|shot| (Vec2::new(shot.x, shot.y), shot.zoom)));
@@ -193,10 +198,25 @@ impl Viewer {
     pub fn lay(&mut self) {
         let Some((beat, patches)) = self.coming.take() else { return };
         let patches: Vec<_> = patches.iter().map(|(sector, patch)| (*sector, patch)).collect();
-        if self.line.lay(&beat, &patches) || self.head == 0.0 {
-            self.head = (self.line.laid - f64::from(beat.long)).max(0.0);
-            self.free = None;
+        if self.line.lay(&beat, &patches) {
+            // Another world: its timeline has begun again from nothing.
+            (self.head, self.placed) = (0.0, false);
         }
+        if !self.placed {
+            (self.free, self.flight) = (None, None);
+        }
+    }
+
+    /// Puts the picture `BEHIND` the newest, when the drawing begins and again should it be `LOST` behind. What the
+    /// camera was then on is given back to be said; the news and blows from before that moment are old, and are
+    /// dropped.
+    fn place(&mut self) -> Option<Said> {
+        if self.placed && self.ahead() < LOST {
+            return None;
+        }
+        (self.placed, self.rate) = (true, 1.0);
+        self.head = (self.line.laid - f64::from(BEHIND)).max(0.0);
+        self.line.advance(self.head).0.into_iter().rev().find(|one| matches!(one, Said::Caption { .. }))
     }
 
     /// Seconds of the feed not yet shown.
@@ -208,17 +228,18 @@ impl Viewer {
     /// Draws the next frame, `seconds` after the last; `pace` is the world's own, under 1 when its server is
     /// busy. Gives back, as JSON, the names to write over it and what is due to be said.
     pub fn draw(&mut self, seconds: f32, pace: f32) -> String {
-        let Some(art) = &self.art else { return String::new() };
-        if self.line.looks.len() < 2 {
+        if self.art.is_none() || self.line.looks.len() < 2 {
             return String::new();
         }
+        let caption = self.place();
+        let Some(art) = &self.art else { return String::new() };
         let ahead = self.ahead();
         let wanted = (pace.clamp(0.1, 1.0) * (1.0 + (ahead - BEHIND) * 0.14)).clamp(0.12, 1.25);
         self.rate += (wanted - self.rate) * (seconds * 1.5).min(1.0);
         self.head = (self.head + f64::from(seconds * self.rate)).min((self.line.laid - 0.001).max(0.0));
         let (said, blows) = self.line.advance(self.head);
         let mut told = Told { ahead, free: self.free.is_some(), ..Told::default() };
-        for one in said {
+        for one in caption.into_iter().chain(said) {
             match one {
                 Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
                 Said::News { text, tone, .. } => {
@@ -264,7 +285,7 @@ impl Viewer {
             k if k < 1.3 => 1,
             _ => 0,
         };
-        self.drawn = self.scene.draw(&mut self.frame, &self.line, self.head, seconds, self.view, art, self.tiles);
+        self.drawn = self.scene.draw(&mut self.frame, &self.line, self.head, seconds, self.view, art, 0);
         told.labels = self.drawn.labels.iter().map(|l| serde_json::json!(Label { x: l.at.x, y: l.at.y, name: &l.name, ward: &l.ward })).collect();
         serde_json::to_string(&told).unwrap_or_default()
     }
@@ -487,10 +508,49 @@ mod tests {
 
     #[test]
     fn the_page_says_how_much_is_painted_within_bounds() {
+        let mut viewer = viewer();
+        assert_eq!(viewer.paint(5), 0, "nothing before the first frame");
+        viewer.place();
+        viewer.scene = Scene::new(viewer.line.seed);
+        viewer.view = View::of(Vec2::new(1500.0, 1500.0), 1.0, 780, 1600);
+        assert_eq!([viewer.paint(0), viewer.paint(5), viewer.paint(900)], [1, 5, TILES]);
+    }
+
+    fn stretch(n: u64) -> String {
+        let shot = |at: f32| Shot { at, x: 1500.0, y: 1500.0, zoom: 1.0, cut: false };
+        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into() }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
+        serde_json::to_string(&Beat { n, long: 2.0, seed: 5, number: 1, shots: vec![shot(0.0), shot(1.0)], said, ..Beat::default() }).expect("a beat")
+    }
+
+    #[test]
+    fn the_picture_begins_near_the_newest_however_long_the_pictures_took() {
         let mut viewer = Viewer::new();
-        for (said, taken) in [(0, 1), (5, 5), (900, TILES)] {
-            viewer.budget(said);
-            assert_eq!(viewer.tiles, taken);
+        for n in 1..=5 {
+            viewer.beat(&stretch(n));
+            viewer.lay();
         }
+        assert_eq!(viewer.ahead(), 10.0, "all of it is still to be shown");
+        assert!(matches!(viewer.place(), Some(Said::Caption { text, .. }) if text == "caption 4"), "what the camera is on, and no old news");
+        assert!((viewer.ahead() - BEHIND).abs() < 1e-4);
+        // While it keeps near it is let be; when the page has slept it is put there again.
+        viewer.beat(&stretch(6));
+        viewer.lay();
+        assert!(viewer.place().is_none() && viewer.ahead() > BEHIND + 1.0);
+        for n in 40..=43 {
+            viewer.beat(&stretch(n));
+            viewer.lay();
+        }
+        assert!(viewer.place().is_some() && (viewer.ahead() - BEHIND).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_stretch_met_again_is_not_laid_again() {
+        let mut viewer = viewer();
+        let laid = viewer.line.laid;
+        for n in 3..=5 {
+            viewer.beat(&stretch(n));
+            viewer.lay();
+        }
+        assert_eq!((viewer.line.laid, viewer.line.looks.iter().filter(|look| look.n == 3).count()), (laid + 2.0, 2));
     }
 }
