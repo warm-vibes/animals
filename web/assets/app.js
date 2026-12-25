@@ -57,15 +57,29 @@ const pause = ms => new Promise(r => setTimeout(r, ms))
 let follow = -1
 
 // ---------------------------------------------------------------- the map
-let tiles = new Map(), map = null, oldTiles = null
+let tiles = new Map(), map = null, oldTiles = null, whole = null
 function tile(kind, x, y) {
   const key = `${kind}_${x}_${y}`; let t = tiles.get(key)
-  if (!t) { t = art(`/map/${map.rev}/${key}.webp`); tiles.set(key, t) }
+  if (!t || (t.complete && !t.naturalWidth && !(frames % 120))) { t = art(`/map/${map.rev}/${key}.webp`); tiles.set(key, t) }
   return ok(t) ? t : oldTiles && oldTiles.get(key) && ok(oldTiles.get(key)) ? oldTiles.get(key) : null
 }
 function setMap(m) {
   if (!m || (map && map.rev === m.rev)) return
   oldTiles = map && map.seed === m.seed ? tiles : null; tiles = new Map(); map = m
+  if (m.whole) { const w = art(`/map/${m.rev}/whole.webp`); w.onload = () => { whole = w; loadRest(m) } }
+}
+// The rest of the ground, one tile at a time, so the camera never flies over bare water.
+async function loadRest(m) {
+  for (let y = 0; y < m.rows; y++) for (let x = 0; x < m.columns; x++) for (const kind of ['ground', 'over']) {
+    if (map !== m) return
+    const key = `${kind}_${x}_${y}`; if (!tiles.has(key)) tiles.set(key, art(`/map/${m.rev}/${key}.webp`))
+    try { await tiles.get(key).decode() } catch (e) { tiles.delete(key) }
+  }
+}
+function drawWhole(v) {
+  if (!whole || !map) return
+  const s = map.tile * map.units / (whole.naturalWidth / map.columns)
+  g.imageSmoothingEnabled = true; g.drawImage(whole, -v.left * v.k, -v.top * v.k, whole.naturalWidth * s * v.k, whole.naturalHeight * s * v.k)
 }
 function drawTiles(kind, v) {
   if (!map) return
@@ -170,7 +184,7 @@ function draw(t) {
   const W = canvas.width, H = canvas.height
   const K = Math.max(W / 1700, Math.min(W / 720, H / 900), H / 1900) * zoom   // about 720 world units across a phone
   const v = { k: K, left: cx - W / 2 / K, top: cy - H * .47 / K }; v.right = v.left + W / K; v.bottom = v.top + H / K
-  g.imageSmoothingEnabled = K * 3 < 1; g.fillStyle = '#2c5f86'; g.fillRect(0, 0, W, H)
+  g.fillStyle = '#1f3d63'; g.fillRect(0, 0, W, H); drawWhole(v); g.imageSmoothingEnabled = K * 3 < 1
   drawTiles('ground', v)
   while (bodies.length > 1 && bodies[1][0] <= head) bodies.shift()
   const lie = bodies.length ? bodies[0][1] : []
@@ -185,7 +199,7 @@ function draw(t) {
     const y = x.sy - x.w * .5; label(x.card[2], x.sx, y, 13 * D, x.card[3] ? '#ffd45e' : '#fff'); if (x.card[3]) label(x.card[3], x.sx, y - 15 * D, 11 * D, '#fff') }
   while (said.length && said[0][0] <= head) tell(said.shift()[1])
   if (++frames % 300 === 0) for (const [id, m] of seen) if (now - m.at > 20000) { seen.delete(id); if (!drawn.some(q => q.id === id)) who.delete(id) }
-  if (!$('wait').classList.contains('gone') && map) $('wait').classList.add('gone')
+  if (!$('wait').classList.contains('gone') && (whole || (map && !map.whole && [...tiles.values()].some(ok)))) $('wait').classList.add('gone')
 }
 
 // ---------------------------------------------------------------- what is said over the picture

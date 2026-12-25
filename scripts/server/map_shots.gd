@@ -10,12 +10,15 @@ extends SceneTree
 ##       --script res://scripts/server/map_shots.gd -- --reserve <out folder>
 ##
 ## Run it with a home of its own holding a copy of the save: the scene it opens keeps saves too.
-## Writes `ground_<x>_<y>.webp`, `over_<x>_<y>.webp` and, last, `map.json`.
+## Writes `ground_<x>_<y>.webp`, `over_<x>_<y>.webp`, the whole island small (`whole.webp`, what a viewer sees
+## until the tiles come) and, last, `map.json`.
 
 const TILE := 1080
 ## World units per pixel: the size of an art pixel on the usual cell of 96 units.
 const UNITS := 3.0
 const SETTLE := 2
+## A tile's side in the whole island's picture.
+const SMALL := 180
 
 var out := ""
 var main = null
@@ -65,6 +68,7 @@ func _shoot() -> void:
 	var span := float(TILE) * UNITS
 	var columns := ceili(bounds.size.x / span)
 	var rows := ceili(bounds.size.y / span)
+	var whole := Image.create(columns * SMALL, rows * SMALL, false, Image.FORMAT_RGB8)
 	for pass_name in ["ground", "over"]:
 		var ground: bool = pass_name == "ground"
 		main.terrain_tiles.visible = ground
@@ -84,10 +88,13 @@ func _shoot() -> void:
 				if ground:
 					image.convert(Image.FORMAT_RGB8)
 					image.save_webp(path, true, 0.86)
+					image.resize(SMALL, SMALL, Image.INTERPOLATE_LANCZOS)
+					whole.blit_rect(image, Rect2i(0, 0, SMALL, SMALL), Vector2i(x, y) * SMALL)
 				else:
 					image.save_webp(path)
+	whole.save_webp(out.path_join("whole.webp"), true, 0.8)
 	var file := FileAccess.open(out.path_join("map.json"), FileAccess.WRITE)
-	file.store_string(JSON.stringify({"tile": TILE, "units": UNITS, "columns": columns, "rows": rows, "seed": manager.seed}))
+	file.store_string(JSON.stringify({"tile": TILE, "units": UNITS, "columns": columns, "rows": rows, "whole": true, "seed": manager.seed}))
 	file.close()
 	print("map: %d x %d tiles" % [columns, rows])
 	quit()

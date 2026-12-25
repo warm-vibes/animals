@@ -118,7 +118,7 @@ def keep_map():
             seed = json.loads((FEED / "world.json").read_text()).get("seed")
         except (OSError, ValueError):
             continue
-        if now[1] > WORLD_STALE or (have and have.get("seed") == seed and time.time() - int(have["rev"]) < MAP_EVERY):
+        if now[1] > WORLD_STALE or (have and have.get("whole") and have.get("seed") == seed and time.time() - int(have["rev"]) < MAP_EVERY):
             continue
         begun = time.time(); rev = draw_map(); log("map:", rev or "not drawn", f"{time.time() - begun:.0f} s")
         if not rev:
