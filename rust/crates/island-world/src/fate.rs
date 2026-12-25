@@ -10,7 +10,7 @@ use crate::animal::{Animal, Doing};
 use crate::echo::Echo;
 use crate::lives::{called, plural, Moment};
 use crate::secrets::Secrets;
-use crate::sky::{Sky, Spell, DAY};
+use crate::sky::{Force, Sky, Spell, DAY};
 use crate::tell::capital;
 use crate::{Event, Power, Stage, World, NATURE, STUBBLE, TICKS, YEAR};
 use island_core::{Kind, Land, Sort, Vec2, HEX};
@@ -28,7 +28,8 @@ const REIGN: f64 = 1.4 * YEAR as f64;
 const FEW: u32 = 4;
 const CROWD: u32 = 12;
 /// How far the lakes stray in a year of high water or of low, and what of it stays with them for good.
-const TIDE: f32 = 0.55;
+const HIGH: f32 = 0.55;
+const LOW: f32 = -0.4;
 const BED: f32 = 0.1;
 const BED_AT_MOST: f32 = 0.2;
 /// Seconds a comet is seen before it falls or passes, and those left when the animals take fright.
@@ -440,6 +441,11 @@ impl World {
         self.stage != Stage::Hell && self.mood >= 50.0 && Kind::ALL.iter().all(|kind| self.count(*kind) >= FEW)
     }
 
+    /// Whether it can bear what weighs on every kind for long: a land where the hunters are a single pack cannot.
+    fn hale(&self) -> bool {
+        self.sound() && self.mood >= 80.0 && Kind::ALL.iter().all(|kind| self.count(*kind) >= 2 * FEW)
+    }
+
     /// Whether no one hunts and no one is feared at a place: by a truce, or on the hidden glade.
     pub(crate) fn at_peace(&self, p: Vec2) -> bool {
         self.fate.truce.as_ref().is_some_and(|truce| truce.at.distance_squared(p) < truce.wide * truce.wide) || self.fate.secrets.on_glade(p)
@@ -612,7 +618,8 @@ impl World {
         let Some((group, kind, old, heir, own)) = fallen.filter(|_| self.may(Omen::Succession)) else { return };
         self.begin(Omen::Succession, old.at, None);
         self.fate.echo.passes(group, own);
-        let mourners: Vec<u32> = self.animals.iter().filter(|a| a.group == group && a.at.distance(old.at) < 900.0).map(|a| a.id).collect();
+        // The hungry have no time for it.
+        let mourners: Vec<u32> = self.animals.iter().filter(|a| a.group == group && a.hunger < 55.0 && a.at.distance(old.at) < 900.0).map(|a| a.id).collect();
         for id in mourners {
             self.lead(id, old.at + Vec2::from_angle(id as f32 * 2.4) * (50.0 + (id % 5) as f32 * 24.0), false, 12.0);
         }
@@ -627,7 +634,7 @@ impl World {
 
     /// The sick of a crowded kind among another as crowded: one of those falls ill too, and it goes on from there.
     fn leap(&mut self) -> bool {
-        if !self.may(Omen::Leap) || !self.sound() {
+        if !self.may(Omen::Leap) || !self.hale() {
             return false;
         }
         let crowded = |kind: Kind| self.count(kind) >= CROWD && self.count(kind) as f32 > 0.7 * self.room(kind);
@@ -664,13 +671,13 @@ impl World {
         }
         self.fate.waters_year = year;
         let flood = self.sky.level > 0.3;
-        if !(flood || self.sky.level < 0.2) || !self.may(Omen::Waters) || !self.sound() || !self.rng.chance(0.45) {
+        if !(flood || self.sky.level < 0.2) || !self.may(Omen::Waters) || !self.hale() || !self.rng.chance(0.45) {
             return false;
         }
         let herd = self.largest_herd();
         let at = self.water_near(herd, 0, &[]).unwrap_or(herd);
         self.begin(Omen::Waters, at, None);
-        self.sky.tide = if flood { TIDE } else { -TIDE };
+        self.sky.tide = if flood { HIGH } else { LOW };
         self.fate.waters_until = Some(self.time + f64::from(YEAR));
         self.turn(Turn::WatersStray { flood, at });
         true
@@ -792,7 +799,9 @@ impl World {
     /// The range is bare under most herds at once: they set out together for the best grass that most of them have a dry
     /// way to. One bare herd alone walks by itself (`saga`).
     fn set_forth(&mut self) -> bool {
-        if !(self.tick / TICKS).is_multiple_of(3) || self.fate.exodus() || self.on_a_trek() || !self.may(Omen::Exodus) || !self.sound() {
+        // Not late in a year: whoever is on the way when the frost comes does not come through it.
+        let (season, through) = Sky::season(self.time);
+        if season == 3 || (season == 2 && through > 0.3) || !(self.tick / TICKS).is_multiple_of(3) || self.fate.exodus() || self.on_a_trek() || !self.may(Omen::Exodus) || !self.sound() {
             return false;
         }
         let herds: Vec<(u32, Vec2, bool)> = self.scratch.groups.iter().filter(|(_, (kind, _, size))| *kind == Kind::Deer && *size >= 5).map(|(herd, (_, middle, _))| (*herd, *middle, self.sward(*middle) < STUBBLE + 0.16)).collect();
@@ -807,7 +816,7 @@ impl World {
             if grass < STUBBLE + 0.3 {
                 continue;
             }
-            let walk: Vec<u32> = bare.iter().filter(|(_, from)| (600.0..WALK).contains(&from.distance(to)) && self.dry_way(*from, to)).map(|(herd, _)| *herd).take(6).collect();
+            let walk: Vec<u32> = bare.iter().filter(|(_, from)| (600.0..WALK).contains(&from.distance(to)) && self.dry_way(*from, to)).map(|(herd, _)| *herd).take(4).collect();
             if walk.len() >= 2 && best.as_ref().is_none_or(|(many, green, ..)| (walk.len(), grass) > (*many, *green)) {
                 best = Some((walk.len(), grass, to, walk));
             }
@@ -818,8 +827,9 @@ impl World {
         let count = self.animals.iter().filter(|a| walk.contains(&a.group)).count();
         self.begin(Omen::Exodus, to, None);
         let places = walk.into_iter().enumerate().map(|(n, herd)| {
-            let place = to + Vec2::from_angle(n as f32 * std::f32::consts::TAU / many as f32) * 240.0;
-            (herd, self.nearest_land(place, 300.0).unwrap_or(to))
+            // Apart, or they would have it as bare as what they left.
+            let place = to + Vec2::from_angle(n as f32 * std::f32::consts::TAU / many as f32) * 420.0;
+            (herd, self.nearest_land(place, 300.0).filter(|place| self.dry_way(to, *place)).unwrap_or(to))
         });
         let herds = places.collect();
         self.fate.exodus = Some(Exodus { herds, leader, until: self.time + f64::from(1.7 * WALK / Kind::Deer.life().walk) });
@@ -833,10 +843,14 @@ impl World {
         let (mut there, mut on_the_way) = (Vec::new(), Vec::new());
         for a in &self.animals {
             let Some(to) = exodus.herds.get(&a.group) else { continue };
-            if a.at.distance(*to) < 340.0 { there.push(a.id) } else { on_the_way.push((a.id, *to)) }
+            if a.at.distance(*to) < 340.0 {
+                there.push(a.id);
+            } else if a.hunger < 70.0 {
+                on_the_way.push((a.id, *to));
+            }
         }
         let (count, all) = (there.len(), there.len() + on_the_way.len());
-        if self.time > exodus.until || count * 3 >= all * 2 {
+        if self.time > exodus.until || self.sky.has(Force::Frost) || count * 3 >= all * 2 {
             self.fate.exodus = None;
             if let Some(id) = there.iter().find(|id| **id == exodus.leader).or_else(|| there.first()) {
                 self.turn(Turn::ExodusEnds { id: *id, count });
@@ -900,7 +914,6 @@ impl World {
 mod tests {
     use super::*;
     use crate::animal::{Cause, Genes};
-    use crate::sky::Force;
     use crate::DT;
     use island_core::SECTOR_CELLS;
 
@@ -929,6 +942,15 @@ mod tests {
         let genes = Genes::first(&mut world.rng);
         let spot = world.land_near(at, 60.0);
         world.spawn(kind, spot, 400.0, group, genes, female)
+    }
+
+    /// A world that is well: enough of every kind.
+    fn thrive(world: &mut World) {
+        for kind in Kind::ALL {
+            world.settle(kind, (2 * FEW).saturating_sub(world.count(kind)) as usize, None);
+        }
+        world.mood = 90.0;
+        world.look();
     }
 
     #[test]
@@ -1073,6 +1095,7 @@ mod tests {
     fn a_sickness_leaps_between_kinds_that_are_crowded_and_no_others() {
         let mut world = World::new(7, 1);
         at_time(&mut world, 30.0);
+        thrive(&mut world);
         let at = world.animals.iter().find(|a| a.kind == Kind::Deer).expect("a deer").at;
         for kind in [Kind::Hare, Kind::Deer] {
             let room = (world.room(kind) as usize).saturating_sub(world.count(kind) as usize);
@@ -1101,6 +1124,11 @@ mod tests {
             let mut world = World::new(7, 1);
             at_time(&mut world, 0.26 * f64::from(YEAR));
             world.sky.level = level;
+            assert!(!(0..60).any(|_| {
+                world.fate.waters_year = 0;
+                world.waters()
+            }), "not upon a single pack");
+            thrive(&mut world);
             let began = (0..60).any(|_| {
                 world.fate.waters_year = 0;
                 world.waters()
@@ -1118,7 +1146,7 @@ mod tests {
             assert_eq!((world.sky.tide, world.sky.bed), (0.0, bed));
             assert!(matches!(world.events[..], [Event::Turn(Turn::WatersBack { .. })]));
             for _ in 0..9 {
-                (world.sky.tide, world.fate.waters_until) = (bed.signum() * TIDE, Some(0.0));
+                (world.sky.tide, world.fate.waters_until) = (bed.signum() * HIGH, Some(0.0));
                 world.follow_waters();
             }
             assert!(world.sky.bed.abs() <= BED_AT_MOST, "never without end");

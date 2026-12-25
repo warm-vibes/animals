@@ -1022,14 +1022,16 @@ impl World {
         let anywhere = if self.animals.is_empty() { Vec2::ZERO } else { self.animals[self.rng.below(self.animals.len())].at };
         match season {
             1 => {
-                if self.rng.chance(0.3) {
-                    let _ = self.cast(Power::Drought, None, NATURE, anywhere);
-                }
-                if self.rng.chance(0.35) {
-                    let _ = self.cast(Power::Fire, None, NATURE, anywhere);
+                // One or the other: a small island that burns in its own drought is bare by the winter, and a frost on
+                // top of that starves all but a few. A year of low water is drought enough by itself.
+                if self.sky.tide >= 0.0 {
+                    let power = if self.rng.chance(0.3) { Some(Power::Drought) } else { self.rng.chance(0.5).then_some(Power::Fire) };
+                    if let Some(power) = power {
+                        let _ = self.cast(power, None, NATURE, anywhere);
+                    }
                 }
             }
-            3 if self.rng.chance(0.3) => {
+            3 if !self.starving() && self.rng.chance(0.3) => {
                 let _ = self.cast(Power::Frost, None, NATURE, anywhere);
             }
             _ => {
@@ -1041,6 +1043,16 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Whether a good part of those that graze go hungry already.
+    fn starving(&self) -> bool {
+        let (mut all, mut hungry) = (0, 0);
+        for a in self.animals.iter().filter(|a| a.kind.life().prey.is_empty()) {
+            all += 1;
+            hungry += u32::from(a.hunger > 65.0);
+        }
+        hungry * 3 > all
     }
 
     /// The quiet way back for a kind that cannot go on by itself. One that died out comes back as a pair a year

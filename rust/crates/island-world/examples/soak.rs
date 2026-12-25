@@ -17,7 +17,7 @@ use island_world::fate::Omen;
 use island_world::places::PATH;
 use island_world::saga::Told;
 use island_world::traits::NAMES;
-use island_world::{Event, Power, World, DT, NATURE, YEAR};
+use island_world::{Event, Power, Stage, World, DT, NATURE, YEAR};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -105,6 +105,8 @@ fn main() {
         }
         let mut news: BTreeMap<&str, u32> = BTreeMap::new();
         let (mut sorts, mut arose, mut lines) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+        // What came of late, printed when a kind dies out or a hell begins: what led to it.
+        let mut late: Vec<String> = Vec::new();
         // When the last new mark and the last drama were, and the longest anyone waited for the next.
         // Who hunts whom: each animal's kind by its number, kept past its death.
         let (mut wolves, mut deer_killed) = (std::collections::BTreeSet::new(), 0_u32);
@@ -128,6 +130,19 @@ fn main() {
                         && let Some((text, _)) = island_world::tell::tell(&event, &world)
                     {
                         println!("    {text}");
+                    }
+                    let word = match &event {
+                        Event::Turn(turn) => turn.sort().to_owned(),
+                        Event::Cast { power, kind, by, .. } => format!("{power:?} {kind:?} of {by}"),
+                        Event::Stage(stage) => format!("{stage:?}"),
+                        Event::Gone(kind) => format!("{kind:?} gone"),
+                        _ => String::new(),
+                    };
+                    if !word.is_empty() {
+                        late.push(format!("{:.2} {word} {:?} mood {:.0}", world.time / f64::from(YEAR), world.counts(), world.mood));
+                        if matches!(event, Event::Gone(_) | Event::Stage(Stage::Hell)) {
+                            println!("  what led to it in seed {seed}:\n    {}", late[late.len().saturating_sub(24)..].join("\n    "));
+                        }
                     }
                     match event {
                         Event::LineBorn { .. } => *news.entry("young").or_default() += 1,

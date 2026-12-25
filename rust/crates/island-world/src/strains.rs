@@ -406,10 +406,10 @@ mod tests {
 
     #[test]
     fn frost_after_frost_makes_the_coats_thicker_and_drought_the_thinner() {
-        // Five worlds each way, so that what is seen is the choosing and not one world's luck.
+        // Nine worlds each way, so that what is seen is the choosing and not one world's luck.
         let grown = |force: crate::sky::Force| {
             let (mut begun, mut ended, mut worlds) = (0.0, 0.0, 0.0_f32);
-            for seed in [3, 4, 5, 6, 7] {
+            for seed in 3..12 {
                 let mut world = World::new(seed, 1);
                 // The weather alone chooses here: no hidden glade mends the frozen, no year of the waters helps them.
                 world.fate.off = crate::fate::Omen::ALL.into_iter().collect();

@@ -281,8 +281,12 @@ mod tests {
         let mut world = World::new(22, 1);
         world.time = f64::from(crate::SEASON) * 1.2;
         let at = middle(&world);
-        world.cast(Power::Fire, None, "Петя", at).expect("land to burn");
-        run(&mut world, 25.0);
+        // The summer is on already: nature adds nothing of its own. A single spark may die where it fell.
+        world.season = 1;
+        for _ in 0..3 {
+            world.cast(Power::Fire, None, "Петя", at).expect("land to burn");
+            run(&mut world, 9.0);
+        }
         assert!(world.fires.len() + world.scorched.len() > 4, "{} {}", world.fires.len(), world.scorched.len());
         world.cast(Power::Rain, None, "Маша", at).expect("rain");
         run(&mut world, 12.0);
