@@ -7,6 +7,7 @@
 //!                               opened it, while a player asks for it
 //!     /art/…  /assets/<build>/… the game's pictures and the page's own files
 //!     /api/life/<id>            the life of one animal: its family, what it came through, its keeper's line
+//!     POST /api/find            {id} or {x, y}: whether what the viewer touched is one of the world's secrets
 //!     POST /api/…               a vote, a cheer, a ward, an invoice; for admins a gift and the stream addresses
 
 use crate::art;
@@ -18,7 +19,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use island_core::{Kind, Sector};
+use island_core::{Kind, Sector, Vec2};
 use island_world::Power;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -466,6 +467,15 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             let (reply, answer) = oneshot::channel();
             app.hub.send(Ask::Adopt { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, reply });
             if answer.await.unwrap_or(false) { done(json!({"ok": true})) } else { say(StatusCode::CONFLICT, "Не вышло: зверь уже под опекой или у тебя уже есть подопечный") }
+        }
+        "find" => {
+            let (reply, answer) = oneshot::channel();
+            let along = |name: &str| body[name].as_f64().unwrap_or(f64::NAN) as f32;
+            app.hub.send(Ask::Find { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, at: Vec2::new(along("x"), along("y")), reply });
+            match answer.await.ok().flatten() {
+                Some(found) => done(json!({"ok": true, "first": found.first, "text": found.text})),
+                None => done(json!({"ok": false})),
+            }
         }
         "invoice" | "gift" => {
             let (power, kind) = match power_of(&body) {

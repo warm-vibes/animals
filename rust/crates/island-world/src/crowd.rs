@@ -68,6 +68,7 @@ impl World {
                 self.events.push(Event::VoteWon(won));
                 let at = self.animals.first().map_or(Vec2::ZERO, |a| a.at);
                 let _ = self.cast(won, None, crate::VOTE, at);
+                self.vote_won(won);
             }
             self.crowd.next_vote = time + VOTE_EVERY;
         } else if self.crowd.vote.is_none() && time >= self.crowd.next_vote {
@@ -86,6 +87,7 @@ impl World {
             self.crowd.cheers.clear();
             let most = backers.iter().copied().max().unwrap_or(0);
             if let Some(kind) = Kind::of(backers.iter().position(|n| *n == most).unwrap_or(0)).filter(|_| most > 0) {
+                self.cheered(kind);
                 let mothers: Vec<u32> = self.animals.iter().filter(|a| a.kind == kind && a.female && a.grown()).map(|a| a.id).take(4).collect();
                 if !mothers.is_empty() {
                     self.births.extend(mothers.into_iter().map(|id| (id, 1)));

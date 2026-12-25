@@ -3,6 +3,7 @@
 //! few steps; nothing in it is guessed and none of it touches how the world lives or draws on its chance.
 
 use crate::animal::{Animal, Cause};
+use crate::fate::Omen;
 use crate::lines::Kin;
 use crate::lives::{called, doing_of, nothing, when, why, Grief, Moment, Past, Story};
 use crate::sky::Sky;
@@ -54,6 +55,8 @@ pub enum Deed {
     Gone,
     Back,
     Stage(Stage),
+    /// A rare turn of the whole world, or a secret found by a viewer.
+    Omen(Omen),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -286,6 +289,10 @@ impl World {
 
     pub(crate) fn note(&mut self, what: Deed, place: Vec2, kind: Kind, who: u32, name: &str, by: Option<String>) {
         push(&mut self.chronicle.notes, Note { at: self.time, what, place, kind: Some(kind), who, name: name.to_owned(), by }, NOTES);
+    }
+
+    pub(crate) fn note_omen(&mut self, omen: Omen, place: Vec2, by: Option<String>) {
+        push(&mut self.chronicle.notes, Note { at: self.time, what: Deed::Omen(omen), place, kind: None, who: 0, name: String::new(), by }, NOTES);
     }
 
     /// A note of the animal at a place in the list.

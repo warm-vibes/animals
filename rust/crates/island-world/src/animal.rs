@@ -354,7 +354,11 @@ impl World {
         let parched = a.thirst > 80.0;
         let mut nearest: Option<(Vec2, f32)> = None;
         // The bold let danger come nearer, and heed a hunter at a run only when it is well within their sight.
-        let (sight, bold) = (a.kind.life().sight, a.genes.nature.bold);
+        let (sight, bold) = (a.kind.life().sight, a.genes.nature.bold * self.fate.echo.boldness(a.group, a.kind));
+        // In a truce it is afraid of no one.
+        if self.at_peace(a.at) {
+            return None;
+        }
         self.near(a.at, sight * a.genes.eyes(self.scratch.shade.1), |seen| {
             let heed = if seen.running { 1.3 } else if parched || seen.resting { 0.2 } else { 0.5 };
             let noticed = seen.at.distance_squared(a.at) < (sight * heed / bold).powi(2);
@@ -511,10 +515,17 @@ impl World {
         if a.hunger < 38.0 {
             return false;
         }
+        // Where there is a truce it leaves off its hunt and begins none.
+        if self.at_peace(a.at) {
+            if a.doing == Doing::Hunt {
+                (a.doing, a.prey) = (Doing::Idle, None);
+            }
+            return false;
+        }
         if a.doing == Doing::Hunt {
             let prey = a.prey.and_then(|id| self.scratch.by_id.get(&id)).map(|&i| self.scratch.seen[i as usize]);
             match prey {
-                Some(p) if time - a.chase_from < CHASE_AT_MOST && p.at.distance(a.at) < life.sight * 1.5 => {
+                Some(p) if time - a.chase_from < CHASE_AT_MOST && p.at.distance(a.at) < life.sight * 1.5 && !self.at_peace(p.at) => {
                     a.goal = p.at;
                     return true;
                 }
@@ -529,7 +540,7 @@ impl World {
             return false;
         }
         // Prey standing in water, or where it has just failed to come, is no prey: it cannot be reached.
-        let within_reach = |at: Vec2| self.goes(a, at) && !a.shun.iter().any(|(given_up, _)| given_up.distance_squared(at) < 250.0 * 250.0);
+        let within_reach = |at: Vec2| self.goes(a, at) && !self.at_peace(at) && !a.shun.iter().any(|(given_up, _)| given_up.distance_squared(at) < 250.0 * 250.0);
         let mut choice: Option<(u32, Vec2, f32)> = self
             .scratch
             .hunts
@@ -614,7 +625,7 @@ impl World {
         }
         let rates = self.sky.rates(self.time);
         let room = 1.0 - self.count(a.kind) as f32 / self.room(a.kind);
-        if !self.rng.chance(0.25 * room.max(0.0) * rates.births) {
+        if !self.rng.chance(0.25 * room.max(0.0) * rates.births * self.fate.echo.fruitful(a.kind)) {
             return;
         }
         let mut mate = false;

@@ -2,8 +2,9 @@
 //! the way to ask the world for something.
 
 use island_core::feed::{Beat, Patch};
-use island_core::{Kind, Sector};
+use island_core::{Kind, Sector, Vec2};
 use island_world::lives::Story;
+use island_world::secrets::Found;
 use island_world::Power;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
@@ -39,6 +40,8 @@ pub enum Ask {
     Here { viewer: String },
     /// The life of one animal, living or lately dead.
     Life { id: u32, reply: oneshot::Sender<Option<Story>> },
+    /// A viewer touches an animal (0 for none) or a place: whether something hidden is there.
+    Find { viewer: String, shown: String, id: u32, at: Vec2, reply: oneshot::Sender<Option<Found>> },
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -48,11 +48,16 @@ pub struct Sky {
     /// The lakes: -1 dry, 0 as usual, 1 full.
     pub level: f32,
     pub forces: Vec<(Force, f64)>,
+    /// How far the lakes stray in a year of high water or of low, and how far such years have shifted them for good.
+    #[serde(default)]
+    pub tide: f32,
+    #[serde(default)]
+    pub bed: f32,
 }
 
 impl Default for Sky {
     fn default() -> Self {
-        Self { spell: Spell::Clear, spell_until: 0.0, level: 0.1, forces: Vec::new() }
+        Self { spell: Spell::Clear, spell_until: 0.0, level: 0.1, forces: Vec::new(), tide: 0.0, bed: 0.0 }
     }
 }
 
@@ -114,6 +119,9 @@ impl Sky {
                 Spell::Heat => -0.3,
                 _ => 0.0,
             };
+        if self.tide != 0.0 || self.bed != 0.0 {
+            towards = (towards + self.tide + self.bed).clamp(-0.8, 0.85);
+        }
         if self.has(Force::Drought) {
             towards = -1.0;
         } else if self.has(Force::Rain) {
@@ -155,6 +163,10 @@ impl Sky {
             Spell::Heat => (r.thirst, r.fire) = (1.3, r.fire * 1.4),
             Spell::Snow => r.fire *= 0.5,
             Spell::Clear | Spell::Fog => {}
+        }
+        if self.tide != 0.0 {
+            // High water keeps the grass green and fire down; low water the other way.
+            (r.growth, r.fire) = (r.growth * (1.0 + 0.3 * self.tide), r.fire * (1.0 - 0.6 * self.tide));
         }
         for (force, _) in &self.forces {
             match force {

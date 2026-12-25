@@ -3,7 +3,7 @@
 //! canvas, and makes the sound the page plays. A viewer may follow the world's camera or go where they like.
 
 use island_core::feed::{Beat, Patch, Said, FELT, HEARD};
-use island_core::{Kind, Land, Sector, Vec2, HEX, HEX_INNER};
+use island_core::{Kind, Land, Mark, Sector, Sort, Vec2, HEX, HEX_INNER};
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
 use island_sound::{Mood, Music, Sting};
@@ -258,6 +258,23 @@ impl Viewer {
         let Some(card) = self.line.who.get(&id) else { return String::new() };
         let kind = Kind::of(usize::from(card.kind)).map_or("", |k| k.life().one);
         serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward, "line": card.line, "state": card.state}).to_string()
+    }
+
+    /// What hidden thing a place on the screen may be, as the body of the page's `find`: the one that shines on a
+    /// winter's night by its number, or the place of the glade. Empty for all the rest: the server is asked only then.
+    pub fn secret(&self, x: f32, y: f32) -> String {
+        if self.view.k < FAR {
+            return String::new();
+        }
+        let tapped = Vec2::new(x, y);
+        let shines = |id: &u32| self.line.who.get(id).is_some_and(|card| card.mark == Mark::Glowing as u8 && card.noted);
+        if let Some((id, ..)) = self.drawn.animals.iter().find(|(id, at, half)| at.distance(tapped) < half.max(24.0) && shines(id)) {
+            return serde_json::json!({"id": id}).to_string();
+        }
+        let place = self.view.world(tapped);
+        let sites = self.line.fields.values().flat_map(island_draw::sites::told);
+        let glade = sites.into_iter().find(|site| site.what == Sort::Glade && site.at.distance(place) < Sort::Glade.reach());
+        glade.map_or_else(String::new, |_| serde_json::json!({"x": place.x.round(), "y": place.y.round()}).to_string())
     }
 
     /// The viewer drags the world by so many pixels, or draws it nearer by `nearer` (1 for neither) about the

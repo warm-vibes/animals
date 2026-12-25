@@ -411,6 +411,8 @@ mod tests {
             let (mut begun, mut ended, mut worlds) = (0.0, 0.0, 0.0_f32);
             for seed in [3, 4, 5, 6, 7] {
                 let mut world = World::new(seed, 1);
+                // The weather alone chooses here: no hidden glade mends the frozen, no year of the waters helps them.
+                world.fate.off = crate::fate::Omen::ALL.into_iter().collect();
                 let warm = |world: &World| {
                     let coats: Vec<f32> = world.animals.iter().filter(|a| a.kind.life().prey.is_empty()).map(|a| a.genes.nature.warm).collect();
                     (coats.len(), coats.iter().sum::<f32>() / coats.len().max(1) as f32)

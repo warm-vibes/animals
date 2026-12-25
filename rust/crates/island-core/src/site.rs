@@ -26,14 +26,18 @@ pub enum Sort {
     Grove,
     /// Trodden by the herds. It is kept by cells and not as a site: here only so that it is told of like the rest.
     Path,
+    /// Opened by a long golden age, where no one is told: no one hunts there and the ill get well.
+    Glade,
+    /// What comes up where the land has burnt again and again. Fire feeds it.
+    Emberwood,
 }
 
 /// How far from its middle a crater lake is water.
 pub const CRATER: f32 = 78.0;
 
 impl Sort {
-    pub const ALL: [Self; 11] =
-        [Self::Den, Self::Nest, Self::Bones, Self::GreatTree, Self::Berries, Self::Mushrooms, Self::Reeds, Self::Crater, Self::CraterLake, Self::Grove, Self::Path];
+    pub const ALL: [Self; 13] =
+        [Self::Den, Self::Nest, Self::Bones, Self::GreatTree, Self::Berries, Self::Mushrooms, Self::Reeds, Self::Crater, Self::CraterLake, Self::Grove, Self::Path, Self::Glade, Self::Emberwood];
 
     /// The sort of a number in the feed; none for one this build does not know, which is not drawn.
     #[must_use]
@@ -52,7 +56,8 @@ impl Sort {
             Self::Berries | Self::Mushrooms => 330.0,
             Self::Reeds => 150.0,
             Self::Crater | Self::CraterLake => 120.0,
-            Self::Grove => 230.0,
+            Self::Glade => 200.0,
+            Self::Grove | Self::Emberwood => 230.0,
             Self::Path => 48.0,
         }
     }
@@ -74,6 +79,8 @@ impl Sort {
             (Self::Crater, _) => ("От метеорита осталась воронка. Дожди её наполнят", "Воронка от метеорита"),
             (Self::CraterLake, _) => ("Воронка стала озером. Оно не мелеет даже в сушь", "Озеро из воронки"),
             (Self::Grove, _) => ("На гари поднялась новая роща. Таких деревьев здесь ещё не было", "Роща на гари"),
+            (Self::Glade, _) => ("На острове открылась тайная поляна. Где она, не знает никто", "Тайная поляна"),
+            (Self::Emberwood, _) => ("Земля горела снова и снова, и на ней вырос огнелес. Огонь его только кормит", "Огнелес"),
             (Self::Path, _) => ("Стада протоптали первую тропу. По ней шагают быстрее", "Первая тропа"),
         }
     }
@@ -81,7 +88,7 @@ impl Sort {
     /// The few of a sort that are told of each time: each is years in the making.
     #[must_use]
     pub const fn rare(self) -> bool {
-        matches!(self, Self::GreatTree | Self::CraterLake)
+        matches!(self, Self::GreatTree | Self::CraterLake | Self::Emberwood)
     }
 
     /// What is said of one more of a rare sort.
@@ -90,6 +97,7 @@ impl Sort {
         match self {
             Self::GreatTree => "Ещё одно Великое дерево поднялось над стадом",
             Self::CraterLake => "Ещё одна воронка стала озером",
+            Self::Emberwood => "На старой гари поднялся ещё один огнелес",
             _ => "",
         }
     }

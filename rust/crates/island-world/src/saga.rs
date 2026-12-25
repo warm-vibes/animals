@@ -194,7 +194,8 @@ impl Told {
 }
 
 /// Every title, and how it is said of one who is no more: «не стало Белого Князя».
-const TITLES: [(&str, &str); 24] = [
+const TITLES: [(&str, &str); 25] = [
+    (crate::secrets::SPIRIT, "Лунного Оленя"),
     ("Чёрная Волчица", "Чёрной Волчицы"),
     ("Зимний Дед", "Зимнего Деда"),
     ("Зимняя Бабка", "Зимней Бабки"),
@@ -332,16 +333,25 @@ impl World {
     }
 
     /// The animal of a number, as it stood when everyone was last looked at.
-    fn who(&self, id: u32) -> Option<&Animal> {
+    pub(crate) fn who(&self, id: u32) -> Option<&Animal> {
         self.scratch.by_id.get(&id).and_then(|&i| self.animals.get(i as usize)).filter(|a| a.id == id && a.health > 0.0)
     }
 
-    fn who_mut(&mut self, id: u32) -> Option<&mut Animal> {
+    pub(crate) fn who_mut(&mut self, id: u32) -> Option<&mut Animal> {
         let index = *self.scratch.by_id.get(&id)?;
         self.animals.get_mut(index as usize).filter(|a| a.id == id && a.health > 0.0)
     }
 
-    fn lead(&mut self, id: u32, to: Vec2, run: bool, seconds: f64) {
+    /// Has an animal's name written over it for so many seconds.
+    pub(crate) fn write_name(&mut self, id: u32, seconds: f64) {
+        let until = self.time + seconds;
+        if let Some(a) = self.who_mut(id) {
+            a.tale.noted_until = a.tale.noted_until.max(until);
+        }
+    }
+
+    /// Has an animal go somewhere for a while, whatever it would rather do.
+    pub(crate) fn lead(&mut self, id: u32, to: Vec2, run: bool, seconds: f64) {
         let until = self.time + seconds;
         if let Some(a) = self.who_mut(id) {
             a.tale.led = Some(Led { to, run, until });
@@ -365,7 +375,9 @@ impl World {
     #[must_use]
     pub fn aura(&self, a: &Animal) -> [u8; 3] {
         let mark = a.genes.mark;
-        if !a.tale.title.is_empty() {
+        if self.passing(a) {
+            Mark::Glowing.aura()
+        } else if !a.tale.title.is_empty() {
             [255, 214, 96]
         } else if a.tale.orphan {
             [150, 176, 226]
@@ -398,8 +410,14 @@ impl World {
             if trek.leader == a.id { "ведёт стадо" } else { "идёт со стадом" }
         } else if led.run {
             "бежит"
-        } else {
+        } else if self.fate.walks(a.group) {
+            "идёт со стадом"
+        } else if self.saga.feuds.iter().any(|(_, new, _)| *new == a.group) {
             "уходит с новой стаей"
+        } else if self.passing(a) {
+            "идёт по снегу"
+        } else {
+            "идёт к своим"
         })
     }
 
@@ -618,7 +636,7 @@ impl World {
     }
 
     /// What one weighs in a fight: its size, its health, its youth, its mark.
-    fn might(a: &Animal) -> f32 {
+    pub(crate) fn might(a: &Animal) -> f32 {
         a.size() * a.genes.mark.might() * (0.4 + 0.6 * a.health / 100.0) * if a.old() { 0.8 } else { 1.0 } * if a.grown() { 1.0 } else { 0.5 }
     }
 
@@ -777,13 +795,13 @@ impl World {
     }
 
     /// The sward about a place, of a full one.
-    fn sward(&self, p: Vec2) -> f32 {
+    pub(crate) fn sward(&self, p: Vec2) -> f32 {
         [(0.0, 0.0), (160.0, 0.0), (-160.0, 0.0), (0.0, 160.0), (0.0, -160.0)].iter().map(|(x, y)| self.grass_at(Land::cell_of(p + Vec2::new(*x, *y)))).sum::<f32>() / 5.0
     }
 
     /// Whether a herd can walk straight from one place to another. Looked at every few steps: a narrow lake across
     /// the way would hold it at the shore.
-    fn dry_way(&self, from: Vec2, to: Vec2) -> bool {
+    pub(crate) fn dry_way(&self, from: Vec2, to: Vec2) -> bool {
         let steps = (from.distance(to) / 75.0).ceil() as i32;
         (1..steps).all(|n| self.walkable(from.lerp(to, n as f32 / steps as f32)))
     }
@@ -791,7 +809,7 @@ impl World {
     /// A herd whose range is bitten bare sets out for the best grass there is a dry way to.
     fn set_out(&mut self) -> bool {
         let time = self.time;
-        if time < self.saga.rests.trek || self.saga.trek.is_some() || !(self.tick / TICKS).is_multiple_of(3) {
+        if time < self.saga.rests.trek || self.saga.trek.is_some() || self.fate.exodus() || !(self.tick / TICKS).is_multiple_of(3) {
             return false;
         }
         let bare = self.scratch.groups.iter().filter(|(_, (kind, _, size))| *kind == Kind::Deer && *size >= 8).map(|(herd, (_, middle, _))| (*herd, *middle, self.sward(*middle))).min_by(|a, b| a.2.total_cmp(&b.2));
@@ -818,6 +836,11 @@ impl World {
         Self::begun(time, 220.0, &mut self.saga.rests.trek, &mut self.saga.rests.any);
         self.told(told);
         true
+    }
+
+    /// Whether a herd is on its way to grass by itself.
+    pub(crate) const fn on_a_trek(&self) -> bool {
+        self.saga.trek.is_some()
     }
 
     /// A second of the walk: whoever is not there yet is led on, and most of the herd being there ends it.
@@ -887,6 +910,7 @@ mod tests {
         // No new marks, and no winner of a rut to father a whole herd's young: hunters alone choose here. A third of
         // the prey being white, no mate is favoured for it either.
         (world.saga.rests.mark, world.saga.rests.rut) = (f64::MAX, f64::MAX);
+        world.fate.off = crate::fate::Omen::ALL.into_iter().collect();
         let (mut whites, mut killed, mut killed_white) = (BTreeSet::new(), 0.0, 0.0);
         for tick in 0..(years as f32 * YEAR / DT) as u32 {
             if tick % 10 == 0 {

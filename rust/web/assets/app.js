@@ -238,6 +238,9 @@ function tap(e) {
   // From far off a tap flies down to a herd; twice in one place draws the world nearer.
   if (viewer.descend(e.clientX * scale, e.clientY * scale)) return
   if (twice) { $('card').hidden = true; return viewer.nearer(e.clientX * scale, e.clientY * scale) }
+  // Something hidden may be there: the server says what, and whether this viewer is the first to find it.
+  const secret = viewer.secret?.(e.clientX * scale, e.clientY * scale)
+  if (secret) post('find', JSON.parse(secret)).then(r => { if (r.ok) toast(r.text) }).catch(() => {})
   const found = viewer.tap(e.clientX * scale, e.clientY * scale), card = $('card'); card.hidden = !found; if (!found) return
   const a = JSON.parse(found), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
   $('caption').hidden = true; box.textContent = a.name; small.textContent = a.kind + (a.ward ? `, опекает ${a.ward}` : ''); box.append(small); card.replaceChildren(box)

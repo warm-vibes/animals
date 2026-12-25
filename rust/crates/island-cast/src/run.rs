@@ -8,6 +8,7 @@ use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RE
 use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::Doing;
 use island_world::director::Director;
+use island_world::fate::Omen;
 use island_world::herald::Herald;
 use island_world::places::PATH;
 use island_world::sky::{Sky as Weather, Spell};
@@ -49,12 +50,20 @@ fn menu() -> Vec<Item> {
 
 fn sky_of(world: &World) -> Sky {
     let (season, through) = Weather::season(world.time);
-    let day = Weather::daylight(world.time);
+    let signs = world.signs();
+    // A full moon is half a day.
+    let day = Weather::daylight(world.time).max(0.4 * signs.moon);
     let tint = [[1.0, 1.0, 1.0], [1.04, 1.01, 0.92], [1.03, 0.95, 0.85], [0.9, 0.95, 1.08]][usize::from(season)];
     let light = [0, 1, 2].map(|c| (([0.34, 0.4, 0.68][c] + (1.0 - [0.34, 0.4, 0.68][c]) * day) * tint[c] * 100.0_f32).round() / 100.0);
     let weather = world.sky.weather();
     let on = |spell: Spell| if weather == spell { 1.0 } else { 0.0 };
-    Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0 }
+    Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0, moon: signs.moon, rainbow: signs.rainbow, comet: signs.comet, stars: signs.stars }
+}
+
+/// Omens an operator has switched off, by their names with commas between: `OMENS_OFF=comet,waters`.
+fn quieted(mut world: World) -> World {
+    world.fate.off = std::env::var("OMENS_OFF").unwrap_or_default().split(',').filter_map(|id| Omen::of(id.trim())).collect();
+    world
 }
 
 /// What is gathered between two stretches.
@@ -263,6 +272,9 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
         Ask::Life { id, reply } => {
             let _ = reply.send(world.life(id));
         }
+        Ask::Find { viewer, shown, id, at, reply } => {
+            let _ = reply.send(world.find(&viewer, &shown, id, at));
+        }
     }
 }
 
@@ -292,6 +304,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
             World::new(seed_now(), 1)
         }),
     };
+    world = quieted(world);
     let mut director = Director::new(&world);
     let mut herald = Herald::default();
     let mut gathered = Gathered::default();
@@ -346,7 +359,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if ended_for >= MOURNING {
             println!("world №{} ended in year {} · good {} ill {}", world.number, Weather::year(world.time), world.tally.good, world.tally.bad);
-            world = after(&mut world, seed_now());
+            world = quieted(after(&mut world, seed_now()));
             director = Director::new(&world);
             ended_for = 0.0;
             save(&world, data);

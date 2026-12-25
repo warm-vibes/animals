@@ -23,7 +23,7 @@ const EXPOSED: f32 = 4.5;
 const EXPOSED_AT_MOST: f32 = 1.5;
 /// No trait goes past these.
 const LEAST: f32 = 0.45;
-const MOST: f32 = 1.9;
+pub(crate) const MOST: f32 = 1.9;
 
 /// The traits a breed may be told by, in the order of `Genes::traits`.
 pub const TRAITS: usize = 14;

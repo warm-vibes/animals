@@ -2,6 +2,7 @@
 //! a viewer did or cares for, and the turns of the world, are each shown their full time, and at once when only the
 //! island's own story is on; the story fills the pauses, and a line of it that has waited long is let go.
 
+use crate::fate::Turn;
 use crate::saga::Told;
 use crate::tell::{of_a_line, tell};
 use crate::{Event, World, NATURE};
@@ -76,7 +77,9 @@ pub struct Herald {
 impl Herald {
     fn weight(event: &Event) -> Weight {
         match event {
-            Event::End => Weight::End,
+            Event::End | Event::Turn(Turn::Epitaph(_)) => Weight::End,
+            Event::Turn(turn) if turn.owed() => Weight::Owed,
+            Event::Turn(turn) if turn.closes() => Weight::Great,
             Event::Cast { by, .. } if by == NATURE => Weight::News,
             Event::Cast { .. } | Event::Adopted { .. } | Event::VoteWon(_) | Event::Stage(_) | Event::NewLand { by: Some(_), .. } => Weight::Owed,
             Event::Saga(Told::Mutant { .. } | Told::Breed { .. } | Told::Rules { .. } | Told::Legend { .. } | Told::LegendDied { .. } | Told::Last { .. } | Told::Returned { .. } | Told::Strain { .. } | Told::StrainRules { .. } | Told::StrainWon { .. } | Told::StrainGone { .. })

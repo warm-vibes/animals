@@ -37,15 +37,19 @@ pub enum Moment {
     Oldest,
     /// It was the only one of its kind left.
     Last,
+    /// It was born under a rainbow; one that shines passed by it on a winter's night; it was the hundredth of a line.
+    Rainbow,
+    Moonlit,
+    Hundredth,
 }
 
 impl Moment {
     /// How much it says of a life: the heaviest is told first, the lightest let go first.
     const fn weight(&self) -> u8 {
         match self {
-            Self::LostMother { .. } => 9,
+            Self::LostMother { .. } | Self::Hundredth => 9,
             Self::Healed { .. } | Self::Oldest => 8,
-            Self::LostYoung { .. } | Self::Meteor { .. } | Self::Last => 7,
+            Self::LostYoung { .. } | Self::Meteor { .. } | Self::Last | Self::Rainbow | Self::Moonlit => 7,
             Self::Fire { .. } => 6,
             Self::Sickness { .. } => 5,
         }
@@ -236,6 +240,9 @@ impl Passed {
             Moment::Oldest if gone => format!("{} дольше всех {} своего времени", she("Прожила", "Прожил"), kind.of_many),
             Moment::Oldest => format!("Дольше всех живёт среди {}", kind.of_many),
             Moment::Last if gone => format!("{} на острове из {}", she("Оставалась последней", "Оставался последним"), kind.of_many),
+            Moment::Rainbow => format!("{} под радугой", she("Родилась", "Родился")),
+            Moment::Moonlit => format!("{} Лунного Оленя, {when}", she("Видела", "Видел")),
+            Moment::Hundredth => format!("{} малыш в большом роду", if self.times > 1 { "Двухсотый" } else { "Сотый" }),
             Moment::Last => format!("{} из {}, но род ожил", she("Оставалась последней", "Оставался последним"), kind.of_many),
         }
     }

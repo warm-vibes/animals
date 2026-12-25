@@ -137,6 +137,16 @@ pub struct Sky {
     pub heat: f32,
     /// The lakes' level, -1 dry to 1 full.
     pub level: f32,
+    /// What is seen in the sky of the world's omens, each 0 to 1: a full moon, a rainbow, how far a comet has come,
+    /// stars that fall.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub moon: f32,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub rainbow: f32,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub comet: f32,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub stars: f32,
 }
 
 /// Something told over the picture.

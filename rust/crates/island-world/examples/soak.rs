@@ -5,11 +5,15 @@
 //! Under it the world's saga: marks born and borne, breeds, legends, each sort of drama a year, and how long a
 //! watcher waits; what has come to stand on the land and the breeds by descent; and for the first two seeds the mean
 //! and the spread of every trait of each kind in the years 1, 4, 8 and 12.
+//! At the end how often each sort of omen and of drama came in each world and how many years lie between two of it.
+//! With a fourth number that is not 0 a crowd is there: it sends powers, three good to two ill, votes and cheers.
+//! A fifth that is not 0 switches every omen off, to tell what comes of them from what the crowd does.
 //! And whether anything runs away over the years: at ten times spread over them each kind's number, the share of it
 //! that is marked and its mean speed and size, and the deer that wolves have killed since the time before.
 
-use island_core::{Kind, Mark, Vec2};
+use island_core::{Kind, Mark, Rng, Vec2};
 use island_world::animal::{Animal, Cause};
+use island_world::fate::Omen;
 use island_world::places::PATH;
 use island_world::saga::Told;
 use island_world::traits::NAMES;
@@ -58,14 +62,35 @@ fn drift(world: &World) -> String {
     Kind::ALL.map(one).join(" · ")
 }
 
+/// A viewer does something: every forty seconds one sends a power, votes and cheers.
+fn act(world: &mut World, chance: &mut Rng) {
+    if world.animals.is_empty() {
+        return;
+    }
+    let (at, by) = (world.animals[chance.below(world.animals.len())].at, format!("Зритель {}", chance.below(4)));
+    let good = chance.chance(0.6);
+    let powers: Vec<Power> = Power::ALL.into_iter().filter(|power| power.good() == good && *power != Power::NewLand).collect();
+    let _ = world.cast(powers[chance.below(powers.len())], Kind::of(chance.below(5)), &by, at);
+    world.vote(&by, chance.below(3));
+    world.cheer(&by, if chance.chance(0.6) { Kind::Hare } else { Kind::Wolf });
+}
+
 fn main() {
     let args: Vec<u64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let (seeds, years) = (args.first().copied().unwrap_or(4), args.get(1).copied().unwrap_or(10));
     let keepers = args.get(2).copied().unwrap_or(0);
+    let (crowd, plain) = (args.get(3).copied().unwrap_or(0) > 0, args.get(4).copied().unwrap_or(0) > 0);
     let mut alive_at_end = [0_u64; 5];
+    // How often each sort came in each world.
+    let mut table: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let (mut whole, mut ends) = (0, 0);
     for seed in 1..=seeds {
         let begun = Instant::now();
         let mut world = World::new(seed, 1);
+        let mut chance = Rng::new(seed ^ 0xC407D);
+        if plain {
+            world.fate.off = Omen::ALL.into_iter().collect();
+        }
         let mut low = world.counts();
         let mut deaths = BTreeMap::new();
         let (mut moods, mut stages, mut ended) = (Vec::new(), [0_u32; 3], 0);
@@ -94,6 +119,9 @@ fn main() {
                     for keeper in 0..keepers {
                         world.greet(&format!("tg:{keeper}"));
                     }
+                }
+                if crowd && tick % 400 == 0 {
+                    act(&mut world, &mut chance);
                 }
                 for event in std::mem::take(&mut world.events) {
                     if seed == 1 && year == 1 + years / 2
@@ -127,9 +155,11 @@ fn main() {
                                 firsts.push(format!("{what:?} in year {year}"));
                             }
                         }
+                        Event::Turn(turn) => table.entry(turn.sort()).or_insert_with(|| vec![0; seeds as usize])[seed as usize - 1] += 1,
                         Event::Back(kind) => back.push(format!("{kind:?} in year {year}")),
                         Event::Saga(told) => {
                             *sorts.entry(told.sort()).or_insert(0_u32) += 1;
+                            table.entry(told.sort()).or_insert_with(|| vec![0; seeds as usize])[seed as usize - 1] += 1;
                             if let Told::Mutant { mark, .. } = told {
                                 *arose.entry(mark).or_insert(0_u32) += 1;
                                 mark_wait = mark_wait.max(world.time - mark_at);
@@ -189,6 +219,8 @@ fn main() {
         for kind in Kind::ALL {
             alive_at_end[kind.index()] += u64::from(world.count(kind) > 0);
         }
+        whole += u64::from(Kind::ALL.iter().all(|kind| world.count(*kind) > 0));
+        ends += u64::from(world.ended);
         let room: Vec<u32> = Kind::ALL.iter().map(|k| world.room(*k) as u32).collect();
         let ticks = years as f32 * YEAR / DT;
         println!(
@@ -220,5 +252,10 @@ fn main() {
         println!("  {}", lines.join("\n  "));
     }
     at_its_largest();
-    println!("alive at the end, of {seeds} worlds: {:?} {alive_at_end:?}", Kind::ALL);
+    println!("what came, in each of {seeds} worlds of {years} years, and the years between two of it:");
+    for (sort, counts) in &table {
+        let all: u32 = counts.iter().sum();
+        println!("  {sort:<15} {} · one in {:.1}", counts.iter().map(|n| format!("{n:>4}")).collect::<String>(), (seeds * years) as f32 / all as f32);
+    }
+    println!("alive at the end, of {seeds} worlds: {:?} {alive_at_end:?} · every kind in {whole} · ended {ends}", Kind::ALL);
 }

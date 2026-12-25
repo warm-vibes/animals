@@ -5,7 +5,7 @@ use crate::frame::{Frame, Picture};
 use crate::ground::{Ground, Paint, LIFT};
 use crate::sites;
 use crate::timeline::{curve, Spot, Timeline};
-use crate::weather;
+use crate::{omens, weather};
 use island_core::feed::{Dress, EATING, HURRYING, RESTING};
 use island_core::land::Prop;
 use island_core::rng::{mix, unit};
@@ -277,6 +277,7 @@ impl Scene {
             self.herds(frame, line, view, art, &mut drawn);
         }
         weather::over(frame, &line.sky, line.stage, self.clock, self.flash);
+        omens::over(frame, &line.sky, self.clock);
         // A coat that shines shines the more the darker it is: its light is laid over the night, not under it.
         if line.sky.light[1] < 0.7 {
             for (foot, scale, id) in shining {

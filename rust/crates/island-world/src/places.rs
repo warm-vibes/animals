@@ -100,7 +100,7 @@ impl Places {
         let hides = |site: &Site| match site.what {
             Sort::Den | Sort::Nest if small => 0.45,
             Sort::Reeds => if small { 0.5 } else { 0.8 },
-            Sort::Grove => if small { 0.65 } else { 0.9 },
+            Sort::Grove | Sort::Emberwood => if small { 0.65 } else { 0.9 },
             _ => 1.0,
         };
         self.at(survey, p).map(|(_, site)| hides(site)).fold(1.0, f32::min)
@@ -132,9 +132,10 @@ impl World {
         self.places.at(&self.scratch.survey, p)
     }
 
-    /// How sheltered a place is from frost and heat, 0 to 1: under a great tree, as far as it is grown.
+    /// How sheltered a place is from frost and heat, 0 to 1: under a great tree or in
+    /// an emberwood, as far as it is grown.
     pub(crate) fn shelter(&self, p: Vec2) -> f32 {
-        self.sites_at(p).filter(|(_, site)| site.what == Sort::GreatTree).map(|(_, site)| site.worth).fold(0.0, f32::max)
+        self.sites_at(p).filter(|(_, site)| matches!(site.what, Sort::GreatTree | Sort::Emberwood)).map(|(_, site)| site.worth).fold(0.0, f32::max)
     }
 
     /// Whether a place lies in a crater lake.
@@ -169,9 +170,16 @@ impl World {
     }
 
     /// Something new stands on the land. The first of its sort is told of, and each of the rare.
-    fn raise(&mut self, what: Sort, at: Vec2, worth: f32, kind: Option<Kind>) {
+    pub(crate) fn raise(&mut self, what: Sort, at: Vec2, worth: f32, kind: Option<Kind>) {
         self.places.sites.push(Site { what, at, since: self.time, worth, kind });
         self.told_of(what, at, kind);
+        self.survey();
+    }
+
+    /// The same with no word of it: it is for someone to find.
+    pub(crate) fn stand(&mut self, what: Sort, at: Vec2) {
+        self.places.sites.push(Site { what, at, since: self.time, worth: 1.0, kind: None });
+        self.places.had.insert(what);
         self.survey();
     }
 
@@ -220,6 +228,7 @@ impl World {
     /// A cell has burnt out.
     pub(crate) fn burnt_out(&mut self, cell: Cell) {
         let at = Land::middle_of(cell);
+        self.scar(at);
         if self.land.ground(at, 0.0) == Ground::Forest {
             let ashes = self.places.ashes.entry(block(at, TILE)).or_insert(Ashes { cells: 0, cell, last: 0.0 });
             ashes.cells = ashes.cells.saturating_add(1);
@@ -389,6 +398,14 @@ impl World {
                     richer.push((site.at, site.what.reach(), 0.002 * site.worth));
                     !burning && age < f64::from(10.0 * YEAR)
                 }
+                Sort::Emberwood => {
+                    // Fire is what it lives on.
+                    site.worth = (site.worth + if burning { 0.05 } else { seconds_in(3.0) }).min(1.0);
+                    richer.push((site.at, site.what.reach(), 0.002 * site.worth));
+                    age < f64::from(16.0 * YEAR)
+                }
+                // It comes and goes with the golden age (`secrets`).
+                Sort::Glade => true,
                 // Kept by cells: never one of these.
                 Sort::Path => false,
             }
@@ -407,7 +424,7 @@ impl World {
     }
 
     /// The grass about a place grows the better, up to what its ground bears.
-    fn enrich(&mut self, at: Vec2, reach: f32, by: f32) {
+    pub(crate) fn enrich(&mut self, at: Vec2, reach: f32, by: f32) {
         let (from, to) = (Land::cell_of(at - Vec2::splat(reach)), Land::cell_of(at + Vec2::splat(reach)));
         for y in from.1..=to.1 {
             for x in from.0..=to.0 {

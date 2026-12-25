@@ -195,7 +195,7 @@ impl World {
     /// Whether a viewer with no animal of their own may take this one: free, or shared where few are free.
     #[must_use]
     pub fn may_take(&self, a: &Animal) -> bool {
-        a.health > 0.0 && (a.ward.is_none() || (1 + a.co_keepers.len() < KEEPERS_AT_MOST && self.few_free(a.kind)))
+        a.health > 0.0 && !self.passing(a) && (a.ward.is_none() || (1 + a.co_keepers.len() < KEEPERS_AT_MOST && self.few_free(a.kind)))
     }
 
     /// Takes the animal under a viewer's care; false when it is gone, is someone's and others are free, or they
@@ -237,7 +237,7 @@ impl World {
     /// the whole kind is kept: then the line shares the nearest kin with its keepers.
     fn heir(&self, dead: Option<&Animal>, kind: Kind, clan: u32, place: Vec2) -> Option<(usize, Kin)> {
         let mut best: Option<((u8, f32, u32), usize, Kin)> = None;
-        for (index, a) in self.animals.iter().enumerate().filter(|(_, a)| a.kind == kind && a.health > 0.0) {
+        for (index, a) in self.animals.iter().enumerate().filter(|(_, a)| a.kind == kind && a.health > 0.0 && !self.passing(a)) {
             let (rank, kin) = match dead.map(|dead| (dead.id, &dead.past)) {
                 Some((id, _)) if a.past.mother == id || a.past.father == id => (0, Kin::Child),
                 Some((_, past)) if past.mother != 0 && a.past.mother == past.mother => (1, Kin::Sibling),

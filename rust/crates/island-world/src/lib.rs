@@ -6,6 +6,8 @@ pub mod animal;
 pub mod chronicle;
 pub mod crowd;
 pub mod director;
+mod echo;
+pub mod fate;
 pub mod herald;
 mod legacy;
 pub mod lines;
@@ -13,6 +15,7 @@ pub mod lives;
 pub mod places;
 pub mod power;
 pub mod saga;
+pub mod secrets;
 pub mod sky;
 pub mod strains;
 pub mod tell;
@@ -95,6 +98,8 @@ pub enum Event {
     Woke { to: u32, key: String, shown: String, name: String, generation: u16 },
     LineWaits { key: String, shown: String, kind: Kind },
     Saga(saga::Told),
+    /// An omen: a rare turn of the whole world, or something hidden that is found.
+    Turn(fate::Turn),
     /// Something the world did not have stands on it: the first of its sort in this world, or one more of a rare one.
     Arose { what: Sort, at: Vec2, kind: Option<Kind>, first: bool },
     /// One of them is lost to a fire.
@@ -277,6 +282,9 @@ pub struct World {
     pub chronicle: chronicle::Chronicle,
     #[serde(default)]
     pub lines: BTreeMap<String, lines::Line>,
+    /// Omens, what viewers' deeds come back as, and what is hidden.
+    #[serde(default)]
+    pub fate: fate::Fate,
     #[serde(skip)]
     pub events: Vec<Event>,
     #[serde(skip)]
@@ -321,6 +329,7 @@ impl World {
             hexes: BTreeSet::new(),
             chronicle: chronicle::Chronicle::default(),
             lines: BTreeMap::new(),
+            fate: fate::Fate::default(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
@@ -763,7 +772,14 @@ impl World {
     /// without this a kind would in time be one herd of hundreds, all drawn to one middle: a heap, not a herd.
     fn part_herds(&mut self) {
         let most = |kind: Kind| if kind == Kind::Wolf { PACK_AT_MOST } else { 2 * Self::together(kind) };
-        let Some((&group, &(kind, middle, _))) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > most(*kind)) else { return };
+        if let Some(group) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > most(*kind)).map(|(group, _)| *group) {
+            self.part(group);
+        }
+    }
+
+    /// One herd or pack becomes two.
+    pub(crate) fn part(&mut self, group: u32) {
+        let Some(&(kind, middle, _)) = self.scratch.groups.get(&group) else { return };
         let across = Vec2::from_angle(group as f32);
         let mut side: Vec<(f32, u32)> = self.animals.iter().filter(|a| a.group == group).map(|a| ((a.at - middle).dot(across), a.id)).collect();
         side.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -824,7 +840,9 @@ impl World {
         s.counts = [0; 5];
         s.marks = [[0; MARKS]; 5];
         let (snow, night) = (sky::Sky::season(self.time).0 == 3 || self.sky.weather() == sky::Spell::Snow, self.sky.night(self.time));
-        s.shade = (snow, night);
+        // Under a full moon's hunt all is seen as by day.
+        s.shade = (snow, night && !self.fate.moonlit());
+        let (night, guest) = (s.shade.1, self.fate.secrets.guest());
         for list in s.buckets.values_mut() {
             list.clear();
         }
@@ -840,7 +858,7 @@ impl World {
                 weak: !a.grown() || a.old() || a.health < 50.0 || a.sick_until > self.time,
                 grown_male: !a.female && a.grown(),
                 sick: a.sick_until > self.time,
-                shows: a.genes.mark.seen(snow, night) * self.places.cover(&s.survey, a.at, !a.grown()),
+                shows: if a.id == guest { 0.01 } else { a.genes.mark.seen(snow, night) * self.places.cover(&s.survey, a.at, !a.grown()) },
                 brittle: a.brittle(),
                 kin: a.genes.nature.kin,
             });
@@ -974,6 +992,7 @@ impl World {
             self.saga_step();
             self.places_step();
             self.strains_step();
+            self.fate_step();
         }
         let rates = self.sky.rates(self.time);
         let mut animals = std::mem::take(&mut self.animals);
@@ -1157,6 +1176,7 @@ impl World {
                     hunter.doing = Doing::Eat;
                     hunter.goal = at;
                     hunter.prey = None;
+                    self.fate.struck(hunter.group);
                 }
             }
         }
@@ -1205,6 +1225,7 @@ impl World {
             for _ in 0..young {
                 let at = self.beside(den.unwrap_or(m.at), 50.0);
                 let mut genes = Genes::child(&m.genes, &father, &mut self.rng);
+                genes.nature.bold = (genes.nature.bold + self.fate.echo.born_bold(m.group)).min(traits::MOST);
                 let new = self.mutates(&mut genes, m.kind, [m.genes.mark, father.mark], m.charmed_until > self.time);
                 let female = self.rng.chance(0.5);
                 let strain = self.bred(&genes, [m.strain, of]);
@@ -1213,8 +1234,10 @@ impl World {
                     (child.nurture, child.strain) = (nurture, strain);
                 }
                 self.born(id, &m, new);
+                self.bless(id);
             }
             self.welcome(mother, sire, first);
+            self.count_births([mother, sire], first);
             self.tally.born += young as u64;
             self.events.push(Event::Born { kind: m.kind, at: m.at, mother, young });
         }
@@ -1250,6 +1273,7 @@ impl World {
         for a in &mourned {
             self.fell(a.kind, a.at);
             self.mourn(a);
+            self.outlived(a);
         }
         self.farewell(&mourned);
         self.bodies.retain(|b| b.meat > 1.0 && b.until > time);
@@ -1332,6 +1356,7 @@ impl World {
         if self.animals.is_empty() {
             self.ended = true;
             self.events.push(Event::End);
+            self.epitaph();
         }
     }
 }
@@ -1419,6 +1444,7 @@ mod tests {
             (a.past, a.tale, a.nurture, a.strain, a.charmed_until) = (lives::Past::default(), saga::Tale::default(), 1.0, 0, 0.0);
             (a.genes.mark, a.genes.nature) = (Mark::Plain, traits::Nature::default());
         }
+        (bare.fate, bare.sky.tide, bare.sky.bed) = (fate::Fate::default(), 0.0, 0.0);
         let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
         assert_eq!(old.save(), named.save());
         let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
@@ -1592,6 +1618,21 @@ mod tests {
             Any::List(list) => list.iter_mut().map(|one| take_out(one, names)).sum(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn a_save_from_before_the_omens_is_read_and_goes_on() {
+        let world = a_full_world();
+        let saved = world.save();
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        assert_eq!(take_out(&mut all, &["fate", "tide", "bed"]), 3);
+        let mut old = saved[..6].to_vec();
+        rmp_serde::encode::write_named(&mut old, &all).expect("written as before");
+        let mut back = World::load(&old).expect("an older save");
+        assert_eq!((&back.fate, back.sky.tide, back.sky.bed), (&fate::Fate::default(), 0.0, 0.0));
+        assert_eq!((back.counts(), back.time, back.lines.len()), (world.counts(), world.time, world.lines.len()));
+        years(&mut back, 0.2);
+        assert!(back.animals.len() > 50 && back.fate != fate::Fate::default());
     }
 
     #[test]
@@ -1922,6 +1963,8 @@ mod tests {
     #[test]
     fn a_herd_is_seen_as_its_animals() {
         let mut world = World::new(3, 1);
+        // How a herd stands of itself: no omen calls it together or scatters it.
+        world.fate.off = fate::Omen::ALL.into_iter().collect();
         let (mut looked, mut heaped) = (0, 0);
         for _ in 0..24 {
             seconds(&mut world, 20.0);

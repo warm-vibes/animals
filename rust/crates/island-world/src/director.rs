@@ -2,6 +2,7 @@
 //! world, and goes to a hunt or a birth when nothing weightier is on.
 
 use crate::animal::Doing;
+use crate::fate::Turn;
 use crate::saga::Told;
 use crate::tell::capital;
 use crate::{Event, Power, World, NATURE};
@@ -13,18 +14,23 @@ const CUT: f32 = 2400.0;
 /// How long a drama is held before another may take the camera, and how long one waits its turn before it is stale.
 const HELD: f64 = 7.0;
 const STALE: f64 = 20.0;
+/// An omen waits longer for its turn than a drama does: there are a few in an hour.
+const AWAITED: f64 = 40.0;
 /// How long the words under what a viewer did stay: nothing else is written there meanwhile.
 const CREDIT: f32 = 9.0;
 
-/// A scene of the saga waiting for the camera.
+/// A scene of the saga, or an omen, waiting for the camera.
 #[derive(Debug, Clone)]
 struct Scene {
     id: u32,
+    /// The place it is, for one that is of no animal.
+    place: Option<Vec2>,
     wide: f32,
     seconds: f32,
     caption: String,
-    /// When it began.
+    /// When it began, and how long it waits.
     from: f64,
+    waits: f64,
     /// For so long no other drama takes the camera from it: a fight is seen to its end.
     held: f64,
 }
@@ -86,7 +92,7 @@ impl Director {
             Told::Duel { feud, ids, names: [a, b] } => (ids[0], 1.25, 14.0, format!("{}: {a} и {b}", if *feud { "Вражда стай" } else { "Гон" })),
             Told::DuelWon { winner: (id, name, _), .. } => (*id, 1.15, 8.0, format!("Победа: {name}")),
             Told::Split { id, names: [_, b] } => (*id, 0.75, 13.0, format!("Стая раскололась, {b} уводит своих")),
-            Told::Trek { id, name, count } => (*id, 0.66, 26.0, format!("Великий переход: оленей {count}, ведёт {name}")),
+            Told::Trek { id, name, .. } => (*id, 0.66, 26.0, format!("Стадо уходит за травой, ведёт {name}")),
             Told::Arrived { id, name, .. } => (*id, 0.8, 9.0, format!("{name} и стадо на свежей траве")),
             Told::Halted { id, name } => (*id, 0.8, 8.0, format!("{name} и стадо остались на полпути")),
             Told::Orphan { id, name, .. } => (*id, 1.3, 15.0, format!("{name} без матери")),
@@ -100,14 +106,21 @@ impl Director {
             Told::BreedGone { .. } | Told::StrainGone { .. } | Told::LegendDied { .. } => return None,
         };
         let held = if matches!(told, Told::Duel { .. }) { f64::from(seconds) } else { HELD };
-        Some(Scene { id, wide, seconds, caption, from: world.time, held })
+        Some(Scene { id, place: None, wide, seconds, caption, from: world.time, waits: STALE, held })
+    }
+
+    /// The same of an omen.
+    fn omen(world: &World, turn: &Turn) -> Option<Scene> {
+        let (id, at, wide, seconds, caption) = turn.view()?;
+        let place = if id.is_some() { None } else { Some(at) };
+        Some(Scene { id: id.unwrap_or(0), place, wide, seconds, caption, from: world.time, waits: AWAITED, held: HELD })
     }
 
     /// The saga's next scene, if the one on is lighter or has been held long enough. A fight's end follows the
     /// fight at once.
     fn turn(&mut self, world: &World) {
         let time = world.time;
-        self.waiting.retain(|scene| time - scene.from < STALE && world.animals.iter().any(|a| a.id == scene.id));
+        self.waiting.retain(|scene| time - scene.from < scene.waits && (scene.place.is_some() || world.animals.iter().any(|a| a.id == scene.id)));
         if self.hold.is_none()
             && time >= self.credit
             && (self.weight < 3 || time - self.since > self.held)
@@ -115,6 +128,10 @@ impl Director {
         {
             self.scene(world, scene.id, 3, scene.seconds, scene.caption);
             (self.wide, self.held, self.fight) = (scene.wide, scene.held, scene.held > HELD);
+            if let Some(place) = scene.place {
+                self.follow = None;
+                self.hold = Some((place, scene.wide, time + f64::from(scene.seconds)));
+            }
         }
     }
 
@@ -165,6 +182,13 @@ impl Director {
                     }
                 }
                 Event::Saga(told) => self.waiting.extend(Self::drama(world, told)),
+                // An omen comes before every drama that waits, after the omens before it.
+                Event::Turn(turn) => {
+                    if let Some(scene) = Self::omen(world, turn) {
+                        let after = self.waiting.iter().take_while(|scene| scene.waits > STALE).count();
+                        self.waiting.insert(after, scene);
+                    }
+                }
                 Event::Chase { hunter, .. } if self.hold.is_none() && time >= self.credit && self.weight < 3 && (self.weight < 2 || time - self.since > 12.0) => {
                     if let Some(a) = world.animals.iter().find(|a| a.id == *hunter) {
                         self.scene(world, *hunter, 2, 22.0, format!("Охота: {} {}", a.kind.life().one, a.name()));
@@ -282,6 +306,27 @@ mod tests {
             director.update(&world, &[], DT);
         }
         assert!(director.caption.take().is_some_and(|c| c.0.starts_with("Родился")));
+    }
+
+    #[test]
+    fn an_omen_comes_before_the_dramas_and_may_be_of_a_place() {
+        let mut world = World::new(41, 1);
+        let mut director = Director::new(&world);
+        let at = Vec2::new(900.0, -300.0);
+        let omens = [Event::Turn(Turn::Birthday { years: 10, at }), Event::Turn(Turn::Loved { id: world.animals[3].id, kind: world.animals[3].kind }), Event::Turn(Turn::GladeOpens)];
+        director.update(&world, &[mutant(&world, 0)], DT);
+        director.update(&world, &[mutant(&world, 1)], DT);
+        director.update(&world, &omens, DT);
+        world.time += HELD + 0.5;
+        director.update(&world, &[], DT);
+        assert!(director.follow.is_none() && director.caption.take().is_some_and(|caption| caption.0 == "Острову 10 лет"));
+        for _ in 0..300 {
+            director.update(&world, &[], DT);
+        }
+        assert!(director.at.distance(at) < 60.0 && director.zoom < 0.5, "{} {}", director.at, director.zoom);
+        world.time += 16.5;
+        director.update(&world, &[], DT);
+        assert_eq!(director.follow, Some(world.animals[3].id), "then the next omen, and the riddle is given no scene");
     }
 
     #[test]

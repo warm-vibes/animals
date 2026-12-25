@@ -76,6 +76,13 @@ pub fn standing(site: Told) -> Vec<(Prop, [u32; 3])> {
             let colour = GROVES[(seed(at, 0) % 3) as usize];
             about(at, 8, 0.15, 200.0).map(|(p, seed)| one(p, 4 + (seed % 3) as u8, 0.35 + 0.8 * worth, colour)).collect()
         }
+        // A ring of trees about flowers that shine.
+        Sort::Glade => about(at, 11, 0.86, 215.0)
+            .map(|(p, seed)| one(p, 4 + (seed % 3) as u8, 0.9, [200, 290, 230]))
+            .chain(about(at, 22, 0.2, 140.0).map(|(p, seed)| one(p, 23, 0.5, [[210, 420, 460], [420, 240, 470], [470, 420, 230]][(seed % 3) as usize])))
+            .collect(),
+        // Dark trunks and leaves the colour of embers.
+        Sort::Emberwood => about(at, 9, 0.12, 205.0).map(|(p, seed)| one(p, 4 + (seed % 3) as u8, 0.4 + 0.85 * worth, [[520, 170, 80], [330, 110, 90], [560, 260, 70]][(seed % 3) as usize])).collect(),
         Sort::Den | Sort::Nest | Sort::Bones | Sort::Crater | Sort::CraterLake | Sort::Path => Vec::new(),
     }
 }
@@ -170,6 +177,17 @@ pub fn lying(frame: &mut Frame, view: View, site: Told) {
             }
         }
         Sort::GreatTree => pen.oval(at, 60.0 + 190.0 * worth, 30.0 + 84.0 * worth, [28, 52, 26, 70]),
+        Sort::Glade => {
+            for (wide, alpha) in [(190.0, 40), (140.0, 46), (84.0, 54)] {
+                pen.oval(at, wide, wide * 0.6, [196, 255, 226, alpha]);
+            }
+        }
+        Sort::Emberwood => {
+            pen.oval(at, 215.0, 132.0, [54, 34, 30, 90]);
+            for (p, seed) in about(at, 16, 0.1, 190.0) {
+                pen.slab(p, 6.0, 6.0, if seed % 2 == 0 { [255, 150, 50, 230] } else { [226, 80, 34, 220] });
+            }
+        }
         Sort::Berries | Sort::Mushrooms | Sort::Reeds | Sort::Grove | Sort::Path => {}
     }
 }

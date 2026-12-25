@@ -78,7 +78,7 @@ fn saga(told: &Told) -> (String, &'static str) {
             (format!("{winner} {} верх, {loser} бежит: {after}", by(*she, "взяла", "взял")), "good")
         }
         Told::Split { names: [a, b], .. } => (format!("Стая раскололась: {a} и {b} теперь враги"), "bad"),
-        Told::Trek { name, count, .. } => (format!("Пастбища голы. Великий переход: оленей {count}, ведёт {name}"), "plain"),
+        Told::Trek { name, count, .. } => (format!("Трава кончилась, стадо снимается с места: оленей {count}, ведёт {name}"), "plain"),
         Told::Arrived { name, female, .. } => (format!("Дошли! {name} {} стадо к свежей траве", by(*female, "привела", "привёл")), "good"),
         Told::Halted { name, .. } => (format!("Стадо остановилось на полпути: {name} и все с ней пасутся здесь"), "plain"),
         Told::Orphan { name, female, mother, .. } => (format!("{} {name}: {mother} не вернулась", by(*female, "Осиротела", "Осиротел")), "bad"),
@@ -139,6 +139,7 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
             (format!("Радость в роду ({shown}): {name} и {count}: {first}{and}"), "good")
         }
         Event::Saga(told) => saga(told),
+        Event::Turn(turn) => turn.words(),
         Event::Arose { what, kind, first: true, .. } => (what.first(*kind).0.to_owned(), "good"),
         Event::Arose { what, .. } => (what.again().to_owned(), "good"),
         Event::Burnt { .. } => ("Великое дерево сгорело. На острове стало пустынно".to_owned(), "bad"),
