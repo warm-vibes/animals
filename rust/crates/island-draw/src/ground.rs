@@ -1,13 +1,14 @@
 //! The ground, painted from the land's seed a tile at a time and kept: sea, sand, lakes at their level, the four
 //! kinds of land with dithered borders, the grass as it stands, snow in winter, scorched earth, and mist over
-//! the sectors not opened yet. A tile is painted again when what grows or burns on it may have changed.
+//! the sectors not opened yet. A tile is painted again only when what it shows has changed: the grass or the
+//! scorched earth of a sector under it, the mist over one, the season's cover or the lakes' level.
 
 use crate::frame::Frame;
 use crate::scene::View;
 use crate::timeline::Field;
 use island_core::feed::Sky;
 use island_core::land::Fields;
-use island_core::rng::{at as hash, unit};
+use island_core::rng::{at as hash, mix as stir, unit};
 use island_core::{Ground as Kind, Land, Sector, Vec2, CELL, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet};
 
@@ -22,16 +23,58 @@ type Rgb = [f32; 3];
 
 struct Tile {
     px: Vec<[u8; 4]>,
-    revision: u64,
+    /// What it was painted from; None for one filled with a single colour until its turn comes.
+    shows: Option<(Cover, u64)>,
     used: u64,
 }
 
-/// What changes on the ground: grass, fire and mist, the season and the lakes.
+/// What of the sky lies on the ground: the season and how far its gold or snow has come, and the lakes' level.
+/// Both go in steps of a thirty-second, too small to see, so that a sky drifting a hair every stretch does not
+/// have every tile painted anew; and the ground is painted from the stepped values, so that tiles painted at
+/// different moments still meet without a seam.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cover {
+    season: u8,
+    come: f32,
+    level: f32,
+}
+
+impl Cover {
+    fn of(sky: &Sky) -> Self {
+        let stepped = |v: f32| (v * 32.0).round() / 32.0;
+        // A season's cover comes over its first fifth and goes over its last; only autumn and winter have one.
+        let come = if sky.season >= 2 { ease(sky.through / 0.18).min(ease((1.0 - sky.through) / 0.18)) } else { 0.0 };
+        Self { season: sky.season, come: stepped(come), level: stepped(sky.level) }
+    }
+}
+
+/// What changes on the ground: grass, scorched earth and mist, the season and the lakes.
 pub struct Paint<'a> {
     pub fields: &'a HashMap<Sector, Field>,
     pub open: &'a HashSet<Sector>,
-    pub sky: &'a Sky,
-    pub revision: u64,
+    cover: Cover,
+}
+
+impl<'a> Paint<'a> {
+    #[must_use]
+    pub fn new(fields: &'a HashMap<Sector, Field>, open: &'a HashSet<Sector>, sky: &Sky) -> Self {
+        Self { fields, open, cover: Cover::of(sky) }
+    }
+
+    /// What a square of ground from `corner`, `span` a side, is painted from in the sectors under it: which are
+    /// open, and when each one's ground last changed. A pixel reads its cell up to a third of a cell aside, so
+    /// the square is taken a cell wider all round.
+    fn under(&self, corner: Vec2, span: f32) -> u64 {
+        let (from, to) = (Land::sector_of(corner - Vec2::splat(CELL)), Land::sector_of(corner + Vec2::splat(span + CELL)));
+        let mut all = 0;
+        for sy in from.1..=to.1 {
+            for sx in from.0..=to.0 {
+                let changed = self.fields.get(&(sx, sy)).map_or(0, |field| field.revision);
+                all = stir(all ^ (changed << 1) ^ u64::from(self.open.contains(&(sx, sy))));
+            }
+        }
+        all
+    }
 }
 
 pub struct Ground {
@@ -62,8 +105,9 @@ impl Ground {
     }
 
     /// The ground under a view. At most `budget` tiles are painted in one call; one never painted shows a flat
-    /// colour until its turn, one out of date its old self.
-    pub fn draw(&mut self, frame: &mut Frame, view: View, paint: &Paint, mut budget: usize) {
+    /// colour until its turn, one out of date its old self. Gives back how many it painted.
+    pub fn draw(&mut self, frame: &mut Frame, view: View, paint: &Paint, budget: usize) -> usize {
+        let mut painted = 0;
         self.clock += 1;
         // The level whose pixel is nearest a screen pixel from above.
         let level = ((1.0 / (view.k * UNIT)).log2() + 0.7).floor().clamp(0.0, 6.0) as u8;
@@ -73,16 +117,17 @@ impl Ground {
         for ty in (view.top / span).floor() as i32..=(bottom / span).floor() as i32 {
             for tx in (view.left / span).floor() as i32..=(right / span).floor() as i32 {
                 let key = (level, tx, ty);
-                let known = self.tiles.get(&key).map(|t| t.revision);
-                if known != Some(paint.revision) && budget > 0 {
-                    budget -= 1;
+                let shows = Some((paint.cover, paint.under(Vec2::new(tx as f32, ty as f32) * span, span)));
+                let known = self.tiles.get(&key).map(|t| t.shows);
+                if known != Some(shows) && painted < budget {
+                    painted += 1;
                     let px = self.paint(level, tx, ty, paint);
-                    self.tiles.insert(key, Tile { px, revision: paint.revision, used: self.clock });
+                    self.tiles.insert(key, Tile { px, shows, used: self.clock });
                 } else if known.is_none() {
                     // No time for it this frame: one colour, and painted properly at its turn.
                     let middle = Vec2::new((tx as f32 + 0.5) * span, (ty as f32 + 0.5) * span);
                     let px = vec![self.shade(&self.land.fields(middle), middle, 0.5, 0.5, paint); TILE * TILE];
-                    self.tiles.insert(key, Tile { px, revision: u64::MAX, used: self.clock });
+                    self.tiles.insert(key, Tile { px, shows: None, used: self.clock });
                 }
                 if let Some(tile) = self.tiles.get_mut(&key) {
                     tile.used = self.clock;
@@ -95,6 +140,7 @@ impl Ground {
             let old = self.clock.saturating_sub(240);
             self.tiles.retain(|_, tile| tile.used >= old);
         }
+        painted
     }
 
     fn paint(&self, level: u8, tx: i32, ty: i32, paint: &Paint) -> Vec<[u8; 4]> {
@@ -126,10 +172,10 @@ impl Ground {
 
     /// The colour of one place. `grain` and `second` are its own two throws, for dithered edges.
     fn shade(&self, f: &Fields, place: Vec2, grain: f32, second: f32, paint: &Paint) -> [u8; 4] {
-        let sky = paint.sky;
+        let level = paint.cover.level;
         let edgy = Fields { wet: f.wet + (grain - 0.5) * 0.022, dry: f.dry + (grain - 0.5) * 0.022, ..*f };
-        let depth = f.lake_depth(sky.level);
-        let mut colour: Rgb = match edgy.ground(sky.level) {
+        let depth = f.lake_depth(level);
+        let mut colour: Rgb = match edgy.ground(level) {
             Kind::Sea if f.height > -0.0035 && grain < 0.55 => [226.0, 238.0, 240.0],
             Kind::Sea => mix([70.0, 142.0, 172.0], [22.0, 54.0, 100.0], -f.height / 0.085),
             Kind::Lake if depth < 0.005 && grain < 0.5 => [196.0, 220.0, 226.0],
@@ -177,11 +223,10 @@ impl Ground {
                 colour = mix(colour, [56.0, 46.0, 40.0], 0.82);
             }
         }
-        let sky = paint.sky;
-        let edge = |through: f32| ease(through / 0.18).min(ease((1.0 - through) / 0.18));
-        match sky.season {
-            2 => colour = mix(colour, [200.0, 152.0, 62.0], 0.24 * edge(sky.through)),
-            3 if grain < edge(sky.through) * 1.25 => colour = mix(colour, [236.0, 241.0, 247.0], 0.8),
+        let cover = paint.cover;
+        match cover.season {
+            2 => colour = mix(colour, [200.0, 152.0, 62.0], 0.24 * cover.come),
+            3 if grain < cover.come * 1.25 => colour = mix(colour, [236.0, 241.0, 247.0], 0.8),
             _ => {}
         }
         colour
@@ -193,27 +238,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ground_is_painted_once_and_again_only_when_it_may_have_changed() {
+    fn ground_is_painted_once_and_again_only_where_what_it_shows_has_changed() {
         let mut ground = Ground::new(5);
         let home = Land { seed: 5 }.home();
         let open: HashSet<Sector> = [home].into();
-        let (fields, mut sky) = (HashMap::new(), Sky::default());
+        let (mut fields, mut sky) = (HashMap::new(), Sky::default());
         let middle = Vec2::new(home.0 as f32 + 0.5, home.1 as f32 + 0.5) * island_core::SECTOR;
         let view = View { left: middle.x - 400.0, top: middle.y - 300.0, k: 0.5 };
         let mut frame = Frame::new(400, 300);
-        ground.draw(&mut frame, view, &Paint { fields: &fields, open: &open, sky: &sky, revision: 1 }, 99);
-        let (painted, first) = (ground.tiles.len(), frame.px.clone());
-        assert!(painted >= 4 && frame.px.iter().any(|p| p[1] > p[2]), "some green");
-        ground.draw(&mut frame, view, &Paint { fields: &fields, open: &open, sky: &sky, revision: 1 }, 0);
-        assert_eq!(frame.px, first, "kept, not painted again");
-        sky.season = 3;
-        sky.through = 0.5;
-        ground.draw(&mut frame, view, &Paint { fields: &fields, open: &open, sky: &sky, revision: 2 }, 99);
+        let painted = ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99);
+        let first = frame.px.clone();
+        assert!(painted >= 4 && painted == ground.tiles.len() && frame.px.iter().any(|p| p[1] > p[2]), "some green");
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), 0, "kept, not painted again");
+        assert_eq!(frame.px, first);
+
+        // What a tile does not show paints nothing: spring a little further on, rain, the light of the hour, a
+        // hair's change in the lakes, and the grass of a sector far from the view.
+        (sky.through, sky.rain, sky.light, sky.level) = (0.4, 1.0, [0.4; 3], 0.004);
+        fields.insert((home.0 + 3, home.1), Field { grass: vec![0; 1024], revision: 7, ..Field::default() });
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), 0);
+        assert_eq!(frame.px, first);
+
+        // Grass eaten bare in the sector under the view: every tile that shows it, and the bare earth is seen.
+        fields.insert(home, Field { grass: vec![0; 1024], revision: 8, ..Field::default() });
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), painted);
+        assert_ne!(frame.px, first);
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), 0);
+
+        // The lakes a good deal higher, then winter: all of it again each time, and snow.
+        sky.level = 0.5;
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), painted);
+        (sky.season, sky.through) = (3, 0.5);
+        let before = frame.px.clone();
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), painted);
         let white = |px: &[[u8; 4]]| px.iter().filter(|p| p[0] > 200 && p[2] > 200).count();
-        assert!(white(&frame.px) > white(&first) + 1000, "snow");
+        assert!(white(&frame.px) > white(&before) + 1000, "snow");
+        // Deep in a season its cover stands still.
+        sky.through = 0.6;
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 99), 0);
+
         let closed = HashSet::new();
-        ground.draw(&mut frame, view, &Paint { fields: &fields, open: &closed, sky: &sky, revision: 3 }, 99);
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &closed, &sky), 99), painted);
         let grey = frame.px.iter().filter(|p| p[0] > 165 && p[2] > 190 && p[0].abs_diff(p[2]) < 40).count();
         assert!(grey > frame.px.len() * 9 / 10, "mist over what is not open: {grey} of {}, such as {:?} {:?}", frame.px.len(), frame.px[0], frame.px[60_200]);
+    }
+
+    #[test]
+    fn a_tile_not_painted_for_want_of_time_is_painted_at_its_turn() {
+        let mut ground = Ground::new(5);
+        let home = Land { seed: 5 }.home();
+        let open: HashSet<Sector> = [home].into();
+        let (fields, sky) = (HashMap::new(), Sky::default());
+        let middle = Vec2::new(home.0 as f32 + 0.5, home.1 as f32 + 0.5) * island_core::SECTOR;
+        let view = View { left: middle.x - 400.0, top: middle.y - 300.0, k: 0.5 };
+        let mut frame = Frame::new(400, 300);
+        assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 1), 1);
+        let all = ground.tiles.len();
+        let mut painted = 1;
+        for _ in 0..all {
+            painted += ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky), 1);
+        }
+        assert_eq!(painted, all, "one a frame until all are done, and then no more");
     }
 }

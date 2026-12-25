@@ -20,6 +20,8 @@ const LEAP: f32 = 300.0;
 pub const FAR: f32 = 0.11;
 /// Fewer still and the trees go too.
 const BARE: f32 = 0.03;
+/// Where an animal's standing phase turns over: a whole number of its four pictures.
+const PHASES: f32 = 4096.0;
 /// A kind's colour on a map, in the kinds' order.
 const DOTS: [[u8; 4]; 5] = [[186, 118, 66, 255], [244, 132, 40, 255], [220, 222, 232, 255], [240, 220, 176, 255], [92, 120, 232, 255]];
 /// A picture of the scenery sheet: its size, and how many stand in a row.
@@ -109,7 +111,9 @@ pub struct Scene {
     gaits: HashMap<u32, Gait>,
     props: HashMap<Sector, Vec<Prop>>,
     flash: f32,
-    clock: f32,
+    /// Seconds that never stop, for what flickers and falls: as `f64`, since an `f32` stops taking a frame's
+    /// worth after some days.
+    clock: f64,
 }
 
 impl Scene {
@@ -126,14 +130,14 @@ impl Scene {
     /// Draws the moment `head` of the timeline; `seconds` have passed since the last frame. At most `tiles` of
     /// the ground are painted anew.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, frame: &mut Frame, line: &Timeline, head: f32, seconds: f32, view: View, art: &Art, tiles: usize) -> Drawn {
+    pub fn draw(&mut self, frame: &mut Frame, line: &Timeline, head: f64, seconds: f32, view: View, art: &Art, tiles: usize) -> Drawn {
         if self.ground.seed() != line.seed {
             *self = Self::new(line.seed);
         }
-        self.clock += seconds;
+        self.clock += f64::from(seconds);
         self.flash = (self.flash - seconds * 1.6).max(0.0);
         let far = view.k < FAR;
-        let paint = Paint { fields: &line.fields, open: &line.open, sky: &line.sky, revision: line.revision };
+        let paint = Paint::new(&line.fields, &line.open, &line.sky);
         self.ground.draw(frame, view, &paint, tiles);
         let (right, bottom) = (view.left + frame.w as f32 / view.k, view.top + frame.h as f32 / view.k);
         let inside = |p: Vec2, by: f32| p.x > view.left - by && p.x < right + by && p.y > view.top - by && p.y < bottom + by;
@@ -238,7 +242,8 @@ impl Scene {
             let spread = (count.max(1) as f32).sqrt() * 34.0 + 30.0;
             for one in 0..(count.max(1) as u64).min(40) {
                 let seed = mix(((x as u64) << 32) ^ (y as u64 & 0xFFFF_FFFF) ^ ((kind as u64) << 58) ^ (one * 0x9E37));
-                let turn = unit(seed) * std::f32::consts::TAU + self.clock * (0.04 + 0.1 * unit(seed.rotate_left(13)));
+                let turned = (self.clock * f64::from(0.04 + 0.1 * unit(seed.rotate_left(13)))).rem_euclid(std::f64::consts::TAU) as f32;
+                let turn = unit(seed) * std::f32::consts::TAU + turned;
                 let out = unit(seed.rotate_left(29)).sqrt() * spread;
                 let p = view.place(middle + Vec2::new(turn.cos(), turn.sin() * 0.7) * out);
                 let (left, top, side) = ((p.x - dot / 2.0) as i32, (p.y - dot / 2.0) as i32, dot.round() as i32);
@@ -255,7 +260,7 @@ impl Scene {
 
     /// One tongue of flame: red at the foot, yellow at the tip, never still; and smoke going up from it.
     fn flame(&self, frame: &mut Frame, foot: Vec2, k: f32, seed: u64) {
-        let beat = (self.clock * 7.0 + unit(seed) * 9.0).rem_euclid(2.0);
+        let beat = (self.clock * 7.0 + f64::from(unit(seed)) * 9.0).rem_euclid(2.0) as f32;
         // From far off a fire is still a spark on the map.
         let tall = ((16.0 + 22.0 * (beat - 1.0).abs() + 14.0 * unit(seed.rotate_left(9))) * k * ART * 0.5).max(5.0);
         let wide = ((10.0 + 6.0 * unit(seed.rotate_left(31))) * k * ART * 0.5).max(2.0);
@@ -263,15 +268,15 @@ impl Scene {
         frame.rect(x - wide as i32, y - (tall * 0.45) as i32, (wide * 2.0) as i32, (tall * 0.45) as i32, [214, 62, 24, 235]);
         frame.rect(x - (wide * 0.65) as i32, y - (tall * 0.78) as i32, (wide * 1.3) as i32, (tall * 0.5) as i32, [246, 138, 28, 240]);
         frame.rect(x - (wide * 0.3) as i32, y - tall as i32, (wide * 0.6) as i32, (tall * 0.42) as i32, [255, 226, 96, 245]);
-        let up = (self.clock * 0.6 + unit(seed.rotate_left(45))).rem_euclid(1.0);
+        let up = (self.clock * 0.6 + f64::from(unit(seed.rotate_left(45)))).rem_euclid(1.0) as f32;
         let puff = (wide * (0.8 + up)) as i32;
         frame.rect(x - puff / 2 + (up * 30.0 * k) as i32, y - (tall + up * 150.0 * k) as i32, puff, puff, [70, 66, 64, (110.0 * (1.0 - up)) as u8]);
     }
 
     /// Where each animal is at `head`, and how it moves: eased between looks, its legs by the ground it covers.
-    fn animals(&mut self, line: &Timeline, head: f32, seconds: f32) -> Vec<(u32, Vec2, Moving)> {
+    fn animals(&mut self, line: &Timeline, head: f64, seconds: f32) -> Vec<(u32, Vec2, Moving)> {
         let Some(([p, a, b, n], t)) = line.about(head) else { return Vec::new() };
-        let gap = (b.at - a.at).max(0.01);
+        let gap = ((b.at - a.at) as f32).max(0.01);
         let mut out = Vec::with_capacity(b.animals.len());
         for (&id, &to) in &b.animals {
             let from = *a.animals.get(&id).unwrap_or(&to);
@@ -282,9 +287,13 @@ impl Scene {
             let along = |f: fn(&Spot) -> f32| if leap { f(&to) } else { curve(f(&before), f(&from), f(&to), f(&after), t) };
             let at = Vec2::new(along(|s| s.at.x), along(|s| s.at.y));
             let speed = if leap { 0.0 } else { step.length() / gap };
-            let gait = self.gaits.entry(id).or_insert(Gait { at, face: 0, gone: id as f32 * 9.7, phase: id as f32 * 0.37, fresh: true });
+            // Each begins somewhere of its own in its step, by its number; the number is cut short first, for
+            // an animal born late in a long world has one so large that a step added to it would be lost.
+            let own = (id % 1000) as f32;
+            let gait = self.gaits.entry(id).or_insert(Gait { at, face: 0, gone: own * 9.7, phase: own * 0.37, fresh: true });
             gait.gone += gait.at.distance(at).min(60.0);
-            gait.phase += seconds * if to.doing == RESTING { 1.5 } else { 4.0 };
+            // Only which of four pictures it is on is ever asked of the phase, so it may turn over.
+            gait.phase = (gait.phase + seconds * if to.doing == RESTING { 1.5 } else { 4.0 }).rem_euclid(PHASES);
             (gait.at, gait.fresh) = (at, true);
             if speed > 3.0 {
                 // The wider way wins by a margin, so an animal on a diagonal does not flicker.

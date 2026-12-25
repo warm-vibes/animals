@@ -1,5 +1,6 @@
 //! The feed laid end to end on the world's own clock: where the camera and every animal were at each look, and
-//! the ground, the sky and the news as last told.
+//! the ground, the sky and the news as last told. The clock is in seconds as `f64`: it runs for months, and an
+//! `f32` cannot tell one frame from the next after a day and a half.
 
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky};
 use island_core::{Sector, Vec2, CELL, SECTOR_CELLS};
@@ -14,7 +15,7 @@ pub struct Spot {
 #[derive(Debug, Clone)]
 pub struct Look {
     /// Seconds on the timeline's clock.
-    pub at: f32,
+    pub at: f64,
     pub shot: Shot,
     pub animals: HashMap<u32, Spot>,
     /// The stretch it came in, and which of its looks it is.
@@ -39,6 +40,21 @@ pub struct Field {
     pub scorched: HashSet<(u8, u8)>,
     /// `[x, y, kind, how eaten]` of each body.
     pub bodies: Vec<i32>,
+    /// The timeline's count when the grass or the scorched earth here last changed: what is painted of a sector.
+    pub revision: u64,
+}
+
+impl Field {
+    /// A patch's ground as now told; true when what is painted of it is not as it was.
+    fn tell(&mut self, patch: &Patch) -> bool {
+        let grass: Vec<u8> = patch.grass.bytes().map(|b| (b as char).to_digit(16).unwrap_or(0) as u8).collect();
+        let scorched: HashSet<(u8, u8)> = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
+        let changed = grass != self.grass || scorched != self.scorched;
+        (self.grass, self.scorched) = (grass, scorched);
+        self.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
+        self.bodies.clone_from(&patch.bodies);
+        changed
+    }
 }
 
 #[derive(Debug, Default)]
@@ -57,21 +73,27 @@ pub struct Timeline {
     /// The herds as last told: `[x, y, kind, how many]`.
     pub herds: Vec<[i32; 4]>,
     stretches: VecDeque<Laid>,
-    said: VecDeque<Said>,
-    flashes: VecDeque<(f32, Vec2)>,
-    /// Where the feed ends, and a count that moves whenever the ground may have changed.
-    pub laid: f32,
-    pub revision: u64,
+    /// What is to be said and the blows to come, each with its time on the clock.
+    said: VecDeque<(f64, Said)>,
+    flashes: VecDeque<(f64, Vec2)>,
+    /// Where the feed ends.
+    pub laid: f64,
+    /// A count that moves whenever some sector's painted ground has changed; it goes on through a new world,
+    /// so that no two states of the ground ever bear the same number.
+    revision: u64,
+    /// A stretch has been laid.
+    begun: bool,
 }
 
 impl Timeline {
     /// One more stretch: its beat and the patches had for it. Another world's beat begins the timeline anew;
     /// true then.
     pub fn lay(&mut self, beat: &Beat, patches: &[(Sector, &Patch)]) -> bool {
-        let anew = self.revision > 0 && (beat.seed != self.seed || beat.number != self.number);
+        let anew = self.begun && (beat.seed != self.seed || beat.number != self.number);
         if anew {
             *self = Self { revision: self.revision, ..Self::default() };
         }
+        self.begun = true;
         let from = self.laid;
         (self.seed, self.number, self.mood, self.stage, self.counts, self.follow) = (beat.seed, beat.number, beat.mood, beat.stage, beat.counts, beat.follow);
         self.sky = beat.sky.clone();
@@ -83,7 +105,7 @@ impl Timeline {
                     animals.insert(a[0] as u32, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3] });
                 }
             }
-            self.looks.push_back(Look { at: from + shot.at, shot: *shot, animals, n: beat.n, index });
+            self.looks.push_back(Look { at: from + f64::from(shot.at), shot: *shot, animals, n: beat.n, index });
         }
         if let Some(herds) = &beat.herds {
             self.herds.clone_from(herds);
@@ -91,10 +113,10 @@ impl Timeline {
         for (sector, patch) in patches {
             self.who.extend(patch.who.iter().map(|(id, card)| (*id, card.clone())));
             let field = self.fields.entry(*sector).or_default();
-            field.grass = patch.grass.bytes().map(|b| (b as char).to_digit(16).unwrap_or(0) as u8).collect();
-            field.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
-            field.scorched = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
-            field.bodies.clone_from(&patch.bodies);
+            if field.tell(patch) {
+                self.revision += 1;
+                field.revision = self.revision;
+            }
         }
         // A sector with no patch this stretch has nothing alive or burning in it.
         let told: HashSet<Sector> = patches.iter().map(|(s, _)| *s).collect();
@@ -106,19 +128,16 @@ impl Timeline {
             }
         }
         for said in &beat.said {
-            self.said.push_back(match said.clone() {
-                Said::Caption { at, text, seconds } => Said::Caption { at: from + at, text, seconds },
-                Said::News { at, text, tone } => Said::News { at: from + at, text, tone },
-            });
+            let (Said::Caption { at, .. } | Said::News { at, .. }) = said;
+            self.said.push_back((from + f64::from(*at), said.clone()));
         }
-        self.flashes.extend(beat.flashes.iter().map(|(at, x, y)| (from + at, Vec2::new(*x, *y))));
-        self.laid += beat.long;
-        self.revision += 1;
+        self.flashes.extend(beat.flashes.iter().map(|(at, x, y)| (from + f64::from(*at), Vec2::new(*x, *y))));
+        self.laid += f64::from(beat.long);
         anew
     }
 
     /// Forgets what is well before `head`; gives back what is due to be said and the blows due by then.
-    pub fn advance(&mut self, head: f32) -> (Vec<Said>, Vec<Vec2>) {
+    pub fn advance(&mut self, head: f64) -> (Vec<Said>, Vec<Vec2>) {
         while self.looks.len() > 4 && self.looks[2].at < head {
             self.looks.pop_front();
         }
@@ -127,8 +146,8 @@ impl Timeline {
             self.stretches.pop_front();
         }
         let mut due = Vec::new();
-        while self.said.front().is_some_and(|said| matches!(said, Said::Caption { at, .. } | Said::News { at, .. } if *at <= head)) {
-            due.extend(self.said.pop_front());
+        while self.said.front().is_some_and(|(at, _)| *at <= head) {
+            due.extend(self.said.pop_front().map(|(_, said)| said));
         }
         let mut blows = Vec::new();
         while self.flashes.front().is_some_and(|(at, _)| *at <= head) {
@@ -165,11 +184,10 @@ impl Timeline {
         // The ground of a sector never seen before; one already known is newer than this.
         if !self.fields.contains_key(&sector) {
             let field = self.fields.entry(sector).or_default();
-            field.grass = patch.grass.bytes().map(|b| (b as char).to_digit(16).unwrap_or(0) as u8).collect();
-            field.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
-            field.scorched = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
-            field.bodies.clone_from(&patch.bodies);
-            self.revision += 1;
+            if field.tell(patch) {
+                self.revision += 1;
+                field.revision = self.revision;
+            }
         }
     }
 
@@ -192,20 +210,20 @@ impl Timeline {
 
     /// The four looks about `head` and how far it is between the middle two; None with fewer than two.
     #[must_use]
-    pub fn about(&self, head: f32) -> Option<([&Look; 4], f32)> {
+    pub fn about(&self, head: f64) -> Option<([&Look; 4], f32)> {
         let m = &self.looks;
         if m.len() < 2 {
             return None;
         }
         let i = (0..m.len() - 1).rev().find(|&i| m[i].at <= head).unwrap_or(0).min(m.len() - 2);
         let (a, b) = (&m[i], &m[i + 1]);
-        let part = ((head - a.at) / (b.at - a.at).max(0.01)).clamp(0.0, 1.0);
+        let part = ((head - a.at) / (b.at - a.at).max(0.01)).clamp(0.0, 1.0) as f32;
         Some(([&m[i.saturating_sub(1)], a, b, &m[(i + 2).min(m.len() - 1)]], part))
     }
 
     /// Where the camera is at `head`, and how near; it does not glide across a cut.
     #[must_use]
-    pub fn camera(&self, head: f32) -> Option<(Vec2, f32)> {
+    pub fn camera(&self, head: f64) -> Option<(Vec2, f32)> {
         let ([p, a, b, n], t) = self.about(head)?;
         if b.shot.cut {
             let on = if t < 0.5 { a } else { b };
@@ -258,6 +276,49 @@ mod tests {
         assert!((at.x - 50.0).abs() < 12.0, "{at}");
         assert!(line.lay(&beat(6, false), &[]), "another world begins anew");
         assert_eq!((line.laid, line.looks.len()), (2.0, 2));
+    }
+
+    #[test]
+    fn the_ground_counts_a_change_only_where_what_is_painted_changed() {
+        let mut patch = Patch { grass: "f0a".into(), ..Patch::default() };
+        let mut line = Timeline::default();
+        line.lay(&beat(5, false), &[((0, 0), &patch), ((1, 0), &patch)]);
+        let (here, there) = (line.fields[&(0, 0)].revision, line.fields[&(1, 0)].revision);
+        assert!(here > 0 && there > 0 && here != there);
+        // The same grass again, and a fire, which is drawn over the ground and not painted into it.
+        patch.fire = vec![1, 2];
+        line.lay(&beat(5, false), &[((0, 0), &patch), ((1, 0), &patch)]);
+        assert_eq!((line.fields[&(0, 0)].revision, line.fields[&(1, 0)].revision), (here, there));
+        let burnt = Patch { scorched: vec![1, 2], ..patch.clone() };
+        line.lay(&beat(5, false), &[((0, 0), &burnt), ((1, 0), &patch)]);
+        assert!(line.fields[&(0, 0)].revision > there, "scorched earth is painted");
+        assert_eq!(line.fields[&(1, 0)].revision, there);
+        // Another world's first ground bears a number no ground bore before.
+        let before = line.revision;
+        line.lay(&beat(6, false), &[((0, 0), &patch)]);
+        assert!(line.fields[&(0, 0)].revision > before);
+    }
+
+    #[test]
+    fn the_clock_still_tells_one_frame_from_the_next_after_a_year() {
+        // Where a year of stretches would have brought the clock: an `f32` there moves in steps of two seconds.
+        let year = 32_000_000.0;
+        let mut line = Timeline { laid: year, ..Timeline::default() };
+        line.lay(&beat(5, false), &[]);
+        line.lay(&beat(5, false), &[]);
+        assert_eq!((line.looks[0].at, line.looks[1].at, line.laid), (year, year + 1.0, year + 4.0));
+        let (mut head, step) = (year, 1.0 / 30.0);
+        for _ in 0..30 {
+            let before = line.camera(head).expect("a camera").0.x;
+            head += step;
+            let gone = line.camera(head).expect("a camera").0.x - before;
+            assert!((0.0..6.0).contains(&gone), "the camera goes smoothly, a little every frame: {gone}");
+        }
+        assert!((head - year - 1.0).abs() < 1e-6);
+        assert!((line.camera(head).expect("a camera").0.x - 100.0).abs() < 0.01);
+        assert_eq!(line.advance(year + 0.4).1.len(), 0, "a blow is not due before its time");
+        let (said, blows) = line.advance(year + 1.0);
+        assert_eq!((said.len(), blows.len()), (1, 1), "news and a blow in their time");
     }
 
     #[test]

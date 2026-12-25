@@ -56,7 +56,9 @@ pub struct Viewer {
     art: Option<Art>,
     drawn: Drawn,
     view: View,
-    head: f32,
+    /// Where the picture is on the timeline's clock, in seconds: `f64` as the timeline's own, for a page left
+    /// open for days.
+    head: f64,
     rate: f32,
     /// A beat taken in and its patches so far, until all are in.
     coming: Option<(Beat, Vec<(Sector, Patch)>)>,
@@ -161,7 +163,7 @@ impl Viewer {
         let Some((beat, patches)) = self.coming.take() else { return };
         let patches: Vec<_> = patches.iter().map(|(sector, patch)| (*sector, patch)).collect();
         if self.line.lay(&beat, &patches) || self.head == 0.0 {
-            self.head = (self.line.laid - beat.long).max(0.0);
+            self.head = (self.line.laid - f64::from(beat.long)).max(0.0);
             self.free = None;
         }
     }
@@ -169,7 +171,7 @@ impl Viewer {
     /// Seconds of the feed not yet shown.
     #[must_use]
     pub fn ahead(&self) -> f32 {
-        self.line.laid - self.head
+        (self.line.laid - self.head) as f32
     }
 
     /// Draws the next frame, `seconds` after the last; `pace` is the world's own, under 1 when its server is
@@ -179,10 +181,10 @@ impl Viewer {
         if self.line.looks.len() < 2 {
             return String::new();
         }
-        let ahead = self.line.laid - self.head;
+        let ahead = self.ahead();
         let wanted = (pace.clamp(0.1, 1.0) * (1.0 + (ahead - BEHIND) * 0.14)).clamp(0.12, 1.25);
         self.rate += (wanted - self.rate) * (seconds * 1.5).min(1.0);
-        self.head = (self.head + seconds * self.rate).min((self.line.laid - 0.001).max(0.0));
+        self.head = (self.head + f64::from(seconds * self.rate)).min((self.line.laid - 0.001).max(0.0));
         let (said, blows) = self.line.advance(self.head);
         let mut told = Told { ahead, free: self.free.is_some(), ..Told::default() };
         for one in said {
