@@ -11,9 +11,10 @@ pub mod tell;
 
 use animal::{Animal, Body, Cause, Doing, Genes};
 use island_core::land::Cell;
-use island_core::{Ground, Kind, Land, Rng, Sector, Vec2, SECTOR, SECTOR_CELLS};
+use island_core::{Ground, Kind, Land, Rng, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 pub use power::Power;
 
@@ -26,6 +27,14 @@ pub const YEAR: f32 = SEASON * 4.0;
 pub const STUBBLE: f32 = 0.25;
 const BUCKET: f32 = 300.0;
 const FIRES_AT_MOST: usize = 420;
+/// The most sectors a world opens, by a good year or for a viewer. A full sector carries about 70 animals and
+/// every one is stepped every tick, so this is what keeps a tick, a save and a stretch of the feed their size
+/// however long the world lives: about 2,000 animals at a millisecond or two a tick.
+pub const SECTORS_AT_MOST: usize = 24;
+/// The season turns a kind must have been without a pair before strays of it come out of the mist, and how
+/// many come. Long enough that an Ark is still the way to have them back today.
+const STRAYS_AFTER: u8 = 12;
+const STRAYS: usize = 4;
 /// Who does what no viewer did.
 pub const NATURE: &str = "Природа";
 pub const VOTE: &str = "Голосование";
@@ -78,17 +87,60 @@ pub(crate) struct Seen {
     pub sick: bool,
 }
 
+/// A hash for the small whole-number keys of the world's own maps, which are asked for every animal every tick.
+/// The standard one is made to withstand keys chosen by an enemy and costs several times more; these keys are
+/// ids and places the world made itself. It is also the same in every run, so nothing depends on chance.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Plain(u64);
+
+impl Hasher for Plain {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u32(u32::from(*byte));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+
+    fn write_i32(&mut self, n: i32) {
+        self.write_u32(n as u32);
+    }
+}
+
+type Map<K, V> = HashMap<K, V, BuildHasherDefault<Plain>>;
+
+/// A place to drink at.
+#[derive(Debug, Clone, Copy)]
+struct Water {
+    at: Vec2,
+    /// The level of the lakes below which it is dry ground.
+    dries_at: f32,
+    /// The piece of land it lies in.
+    isle: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scratch {
     pub seen: Vec<Seen>,
-    buckets: HashMap<(i32, i32), Vec<u32>>,
-    pub by_id: HashMap<u32, u32>,
+    buckets: Map<(i32, i32), Vec<u32>>,
+    pub by_id: Map<u32, u32>,
     /// Each herd's or pack's kind, middle and size.
     pub groups: BTreeMap<u32, (Kind, Vec2, u32)>,
     /// What each pack is after.
     pub hunts: BTreeMap<u32, u32>,
-    ground: HashMap<Sector, Vec<Ground>>,
-    water: HashMap<Sector, Vec<Vec2>>,
+    ground: Map<Sector, Vec<Ground>>,
+    water: Map<Sector, Vec<Water>>,
+    /// For each cell of the open land, the piece of land it is part of: cells with one number can be walked
+    /// between without crossing sea or mist. 0 is sea.
+    isles: Map<Sector, Vec<u32>>,
+    /// Whether each piece of land, by its number, has water to drink in a usual year.
+    watered: Vec<bool>,
     pub counts: [u32; 5],
     pub strikes: Vec<(u32, u32)>,
     pub land: f32,
@@ -132,6 +184,11 @@ pub struct World {
     pub stage: Stage,
     stage_for: f32,
     lost: BTreeSet<Kind>,
+    /// For each kind, the season turns in a row at which it had no female or no male: it cannot go on by itself.
+    unpaired: [u8; 5],
+    /// Until when the lightning of a hell strikes. A hell lasts while the mood is low, but its storm tires a year
+    /// after it broke or after the last ill a viewer did, so that a world left alone in it can mend.
+    storm_until: f64,
     season: u8,
     pub crowd: crowd::Crowd,
     pub ended: bool,
@@ -171,6 +228,8 @@ impl World {
             stage: Stage::Calm,
             stage_for: 0.0,
             lost: BTreeSet::new(),
+            unpaired: [0; 5],
+            storm_until: 0.0,
             season: 0,
             crowd: crowd::Crowd::default(),
             ended: false,
@@ -182,9 +241,12 @@ impl World {
         };
         let home = land.home();
         world.open_sector(home);
+        // Nearest first, and only beside what is open already: a sector alone in the mist is land its founders
+        // could never leave.
         for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1), (2, 0), (0, 2), (-2, 0), (0, -2)] {
             let next = (home.0 + dx, home.1 + dy);
-            if land.land_share(next) > 0.45 {
+            let beside = [(1, 0), (0, 1), (-1, 0), (0, -1)].iter().any(|(x, y)| world.open.contains(&(next.0 + x, next.1 + y)));
+            if beside && land.land_share(next) > 0.45 {
                 world.open_sector(next);
             }
         }
@@ -217,6 +279,7 @@ impl World {
         for sector in open {
             world.know(sector);
         }
+        world.chart();
         world.look();
         Ok(world)
     }
@@ -229,16 +292,87 @@ impl World {
         postcard::to_extend(self, out).unwrap_or_default()
     }
 
+    /// Learns a sector's ground and where in it there is water to drink: in each cell the deepest of five places,
+    /// if any of them is ever under a lake. A pond smaller than a cell, or one that is there only after rains, is
+    /// found so; and what each place needs to be water is kept with it, so that asking costs no noise.
     fn know(&mut self, sector: Sector) {
         let ground = self.land.cells(sector);
         let mut water = Vec::new();
-        for (index, _) in ground.iter().enumerate().filter(|(_, g)| **g == Ground::Lake) {
-            let cell = (sector.0 * SECTOR_CELLS + index as i32 % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index as i32 / SECTOR_CELLS);
-            water.push(Land::middle_of(cell));
+        for index in 0..ground.len() as i32 {
+            let cell = (sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS);
+            let middle = Land::middle_of(cell);
+            let deepest = [(0.0, 0.0), (-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+                .into_iter()
+                .filter_map(|(x, y)| {
+                    let at = middle + Vec2::new(x, y) * CELL;
+                    self.land.dries_at(at).filter(|dry| *dry < 1.0).map(|dry| (at, dry))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((at, dries_at)) = deepest {
+                water.push(Water { at, dries_at, isle: 0 });
+            }
         }
         self.scratch.land += ground.iter().filter(|g| !g.water()).count() as f32 / ground.len() as f32;
         self.scratch.ground.insert(sector, ground);
         self.scratch.water.insert(sector, water);
+    }
+
+    /// Numbers the pieces of the open land: cells that touch side to side and are not sea are one piece, a lake
+    /// being part of the land about it. Mist ends a piece as the sea does. Done anew whenever land opens, since
+    /// a new sector may join two pieces.
+    fn chart(&mut self) {
+        let cells = (SECTOR_CELLS * SECTOR_CELLS) as usize;
+        let mut isles: Map<Sector, Vec<u32>> = self.open.iter().map(|sector| (*sector, vec![0; cells])).collect();
+        let mut pieces = 0;
+        let mut reached = Vec::new();
+        for &sector in &self.open {
+            for index in 0..cells as i32 {
+                reached.push((sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS));
+                let mut any = false;
+                while let Some(cell) = reached.pop() {
+                    let within = Land::sector_of_cell(cell);
+                    let (Some(numbers), Some(ground)) = (isles.get_mut(&within), self.scratch.ground.get(&within)) else { continue };
+                    let at = Self::cell_index(cell);
+                    if numbers[at] != 0 || ground[at] == Ground::Sea {
+                        continue;
+                    }
+                    if !any {
+                        (any, pieces) = (true, pieces + 1);
+                    }
+                    numbers[at] = pieces;
+                    reached.extend([(1, 0), (0, 1), (-1, 0), (0, -1)].map(|(x, y)| (cell.0 + x, cell.1 + y)));
+                }
+            }
+        }
+        self.scratch.isles = isles;
+        let mut watered = vec![false; pieces as usize + 1];
+        let mut water = std::mem::take(&mut self.scratch.water);
+        for spot in water.values_mut().flatten() {
+            spot.isle = self.isle_at(spot.at);
+            watered[spot.isle as usize] |= spot.dries_at < 0.0;
+        }
+        watered[0] = false;
+        self.scratch.water = water;
+        self.scratch.watered = watered;
+    }
+
+    /// The piece of land a place is on; for a place in a cell of sea, as a strip of shore is, the piece beside
+    /// it. 0 when there is none.
+    fn isle_at(&self, p: Vec2) -> u32 {
+        let cell = Land::cell_of(p);
+        let number = |cell: Cell| self.scratch.isles.get(&Land::sector_of_cell(cell)).map_or(0, |numbers| numbers[Self::cell_index(cell)]);
+        [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)].into_iter().map(|(x, y)| number((cell.0 + x, cell.1 + y))).find(|n| *n != 0).unwrap_or(0)
+    }
+
+    /// Whether the land a place is on has water to drink: a herd put down where there is none is put down to die.
+    fn watered(&self, p: Vec2) -> bool {
+        self.scratch.watered.get(self.isle_at(p) as usize).copied().unwrap_or(false)
+    }
+
+    /// Whether there is room for one more sector.
+    #[must_use]
+    pub fn can_grow(&self) -> bool {
+        self.open.len() < SECTORS_AT_MOST
     }
 
     /// Opens a sector: its mist lifts and its grass is counted from now.
@@ -247,6 +381,7 @@ impl World {
             return false;
         }
         self.know(sector);
+        self.chart();
         let grass = self.scratch.ground[&sector]
             .iter()
             .map(|g| if g.water() { 0.0 } else { g.fertility() * self.rng.between(0.45, 0.8) })
@@ -298,7 +433,14 @@ impl World {
     /// Whether an animal may stand there: open land, not water.
     #[must_use]
     pub fn walkable(&self, p: Vec2) -> bool {
-        self.open.contains(&Land::sector_of(p)) && !self.ground(p).water()
+        self.open.contains(&Land::sector_of(p)) && !self.land.is_water(p, self.sky.level)
+    }
+
+    /// Whether there is a lake to drink from within `reach` of a place, looked for ring by ring as land is.
+    #[must_use]
+    pub fn water_within(&self, near: Vec2, reach: f32) -> bool {
+        let wet = |p: Vec2| self.open.contains(&Land::sector_of(p)) && self.land.is_lake(p, self.sky.level);
+        wet(near) || (1..=(reach / 30.0) as i32).any(|ring| (0..16).any(|turn| wet(near + Vec2::from_angle(turn as f32 * std::f32::consts::FRAC_PI_8) * (ring as f32 * 30.0))))
     }
 
     fn cell_index(cell: Cell) -> usize {
@@ -350,16 +492,61 @@ impl World {
         self.nearest_land(near, reach.max(600.0)).unwrap_or_else(|| self.anywhere())
     }
 
+    /// A place about `near` as `land_near` finds, on the same piece of land: not across a strait from it.
+    fn beside(&mut self, near: Vec2, reach: f32) -> Vec2 {
+        let isle = self.isle_at(near);
+        for _ in 0..6 {
+            let p = self.land_near(near, reach);
+            if self.isle_at(p) == isle {
+                return p;
+            }
+        }
+        near
+    }
+
+    /// About the place asked for, but not on a rock in the sea beside it with nothing to drink.
+    fn land_with_water(&mut self, near: Vec2) -> Vec2 {
+        for _ in 0..8 {
+            let p = self.land_near(near, 500.0);
+            if self.watered(p) {
+                return p;
+            }
+        }
+        self.anywhere()
+    }
+
+    /// Anywhere on open land that has water to drink; on any open land when chance finds none such.
     pub(crate) fn anywhere(&mut self) -> Vec2 {
         let sectors: Vec<Sector> = self.open.iter().copied().collect();
-        for _ in 0..200 {
+        for attempt in 0..260 {
             let (x, y) = sectors[self.rng.below(sectors.len())];
             let p = Vec2::new((x as f32 + self.rng.unit()) * SECTOR, (y as f32 + self.rng.unit()) * SECTOR);
-            if self.walkable(p) {
+            if self.walkable(p) && (attempt >= 200 || self.watered(p)) {
                 return p;
             }
         }
         Vec2::new((sectors[0].0 as f32 + 0.5) * SECTOR, (sectors[0].1 as f32 + 0.5) * SECTOR)
+    }
+
+    /// A place at the rim of the open land, where the mist begins, on land with water: strays come from there.
+    fn rim(&mut self) -> Vec2 {
+        let mut sides = Vec::new();
+        for &(x, y) in &self.open {
+            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                if !self.open.contains(&(x + dx, y + dy)) {
+                    sides.push(((x, y), Vec2::new(dx as f32, dy as f32)));
+                }
+            }
+        }
+        for _ in 0..80 {
+            let ((x, y), out) = sides[self.rng.below(sides.len())];
+            let (along, inward) = (self.rng.between(-0.45, 0.45), self.rng.between(60.0, 420.0));
+            let p = (Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + out * 0.5 + out.perp() * along) * SECTOR - out * inward;
+            if self.walkable(p) && self.watered(p) {
+                return p;
+            }
+        }
+        self.anywhere()
     }
 
     /// `count` grown animals of a kind put down: in herds or packs as the kind keeps, about `near` or anywhere.
@@ -374,12 +561,12 @@ impl World {
         while left > 0 {
             let size = left.min(together);
             let middle = match near {
-                Some(p) => self.land_near(p, 500.0),
+                Some(p) => self.land_with_water(p),
                 None => self.anywhere(),
             };
             let group = if together > 1 { self.new_group() } else { 0 };
             for n in 0..size {
-                let at = self.land_near(middle, 60.0 + 12.0 * size as f32);
+                let at = self.beside(middle, 60.0 + 12.0 * size as f32);
                 let age = self.rng.between(life.grown_at, life.old_at * 0.7);
                 let genes = Genes::first(&mut self.rng);
                 self.spawn(kind, at, age, group, genes, (left + n).is_multiple_of(2));
@@ -457,21 +644,60 @@ impl World {
         }
     }
 
-    /// The nearest water that is water now, in this sector or the ones about it.
-    pub(crate) fn water_near(&self, p: Vec2) -> Option<Vec2> {
+    /// Whether the straight way between two places is free of sea and mist. A lake on it is no harm to one
+    /// going to drink.
+    fn way(&self, from: Vec2, to: Vec2) -> bool {
+        (1..=4).all(|n| {
+            let p = from.lerp(to, n as f32 / 5.0);
+            self.open.contains(&Land::sector_of(p)) && !self.land.is_sea(p)
+        })
+    }
+
+    /// Water for the animal `who` standing at `p`: a place that is water now, on its own piece of land, near
+    /// it and with the straight way to it free. Each animal likes the places a little differently, so that a
+    /// herd drinks along a shore and not at one point of it. Places in `shun` it has given up on. This sector
+    /// and the ones about it are looked through first, then all the open land.
+    pub(crate) fn water_near(&self, p: Vec2, who: u32, shun: &[(Vec2, f64)]) -> Option<Vec2> {
+        let (isle, level) = (self.isle_at(p), self.sky.level);
         let (sx, sy) = Land::sector_of(p);
-        let mut best: Option<(Vec2, f32)> = None;
-        for y in sy - 1..=sy + 1 {
-            for x in sx - 1..=sx + 1 {
-                for &spot in self.scratch.water.get(&(x, y)).map_or(&[][..], Vec::as_slice) {
-                    let far = spot.distance_squared(p);
-                    if best.is_none_or(|(_, b)| far < b) && self.land.fields(spot).lake_depth(self.sky.level) > 0.0 {
-                        best = Some((spot, far));
+        // The three nearest to its liking, nearest first; equal ones in the order of their places, so that the
+        // answer does not hang on the order the land was opened in.
+        let mut best: [Option<(f32, Vec2)>; 3] = [None; 3];
+        let offer = |best: &mut [Option<(f32, Vec2)>; 3], spot: &Water| {
+            if level <= spot.dries_at || (isle != 0 && spot.isle != isle) {
+                return;
+            }
+            let straight = spot.at.distance_squared(p);
+            if best[2].is_some_and(|(worst, _)| straight >= worst) || shun.iter().any(|(given_up, _)| given_up.distance_squared(spot.at) < 200.0 * 200.0) {
+                return;
+            }
+            let cell = Land::cell_of(spot.at);
+            let liking = 1.0 + 0.6 * island_core::rng::unit(island_core::rng::at(u64::from(who), cell.0, cell.1));
+            let mut entry = (straight * liking, spot.at);
+            for held in best {
+                let nearer = held.is_none_or(|h| (entry.0, entry.1.x, entry.1.y) < (h.0, h.1.x, h.1.y));
+                if nearer {
+                    match held.replace(entry) {
+                        Some(pushed) => entry = pushed,
+                        None => break,
                     }
                 }
             }
+        };
+        for y in sy - 1..=sy + 1 {
+            for x in sx - 1..=sx + 1 {
+                for spot in self.scratch.water.get(&(x, y)).into_iter().flatten() {
+                    offer(&mut best, spot);
+                }
+            }
         }
-        best.map(|(spot, _)| spot)
+        if best[0].is_none() {
+            for spot in self.scratch.water.values().flatten() {
+                offer(&mut best, spot);
+            }
+        }
+        let found = best.iter().flatten().map(|(_, at)| *at);
+        found.clone().find(|at| self.way(p, *at)).or_else(|| found.clone().next())
     }
 
     /// One tick of the world.
@@ -495,10 +721,15 @@ impl World {
         if self.tick.is_multiple_of(5) {
             self.burn();
         }
-        self.look();
+        // Everyone was looked at as the last tick ended, and again by whatever has put animals down since. Only
+        // a list changed behind the world's back is looked at once more: looking costs as much as a tick's steps.
+        if self.scratch.seen.len() != self.animals.len() {
+            self.look();
+        }
+        let rates = self.sky.rates(self.time);
         let mut animals = std::mem::take(&mut self.animals);
         for a in &mut animals {
-            self.act(a);
+            self.act(a, &rates);
         }
         self.animals = animals;
         self.settle_strikes();
@@ -518,6 +749,7 @@ impl World {
     /// What the land does to itself as a season turns: fire and drought in a summer, a hard frost in a winter,
     /// sickness in a kind grown crowded. Left alone the world wavers; it takes care to keep it well.
     fn nature(&mut self, season: u8) {
+        self.strays(season);
         let anywhere = if self.animals.is_empty() { Vec2::ZERO } else { self.animals[self.rng.below(self.animals.len())].at };
         match season {
             1 => {
@@ -542,6 +774,36 @@ impl World {
         }
     }
 
+    /// The quiet way back for a kind that cannot go on by itself, died out or left with one sex: when it has
+    /// been so for years, a few strays of it walk in out of the mist with a spring. Not into a storm.
+    fn strays(&mut self, season: u8) {
+        for kind in Kind::ALL {
+            let (mut females, mut males) = (false, false);
+            for a in self.animals.iter().filter(|a| a.kind == kind) {
+                females |= a.female;
+                males |= !a.female;
+            }
+            let waited = &mut self.unpaired[kind.index()];
+            *waited = if females && males { 0 } else { waited.saturating_add(1) };
+        }
+        if season != 0 || self.storm() {
+            return;
+        }
+        for kind in Kind::ALL {
+            if self.unpaired[kind.index()] >= STRAYS_AFTER {
+                self.unpaired[kind.index()] = 0;
+                let from = self.rim();
+                self.settle(kind, STRAYS, Some(from));
+                self.look();
+            }
+        }
+    }
+
+    /// Whether the lightning of a hell strikes now.
+    fn storm(&self) -> bool {
+        self.stage == Stage::Hell && self.time < self.storm_until
+    }
+
     /// The grass of every open cell a second on, and the scorched ground a second nearer green.
     fn grow(&mut self) {
         let rates = self.sky.rates(self.time);
@@ -553,6 +815,10 @@ impl World {
                 if fertility > 0.0 {
                     let top = 0.35 + 0.65 * fertility;
                     *sward += 0.012 * rates.growth * golden * fertility * sward.max(0.05) * (top - *sward).max(0.0) / top;
+                    // Grass lifted past what its ground bears, as a bloom lifts it on sand, sinks back to that.
+                    if *sward > top {
+                        *sward = (*sward - 0.004).max(top);
+                    }
                     *sward = (*sward - rates.wilt).clamp(0.02, 1.0);
                 }
             }
@@ -652,7 +918,7 @@ impl World {
                 }
             });
             for _ in 0..young {
-                let at = self.land_near(m.at, 50.0);
+                let at = self.beside(m.at, 50.0);
                 let genes = Genes::child(&m.genes, &father, &mut self.rng);
                 let female = self.rng.chance(0.5);
                 self.spawn(m.kind, at, 0.0, m.group, genes, female);
@@ -750,15 +1016,19 @@ impl World {
                 self.stage = wanted;
                 self.stage_for = 0.0;
                 self.events.push(Event::Stage(wanted));
+                if wanted == Stage::Hell {
+                    self.storm_until = self.time + f64::from(YEAR);
+                }
             }
         }
-        if self.stage == Stage::Hell && self.tick.is_multiple_of(TICKS * 14) && !self.animals.is_empty() {
+        if self.storm() && self.tick.is_multiple_of(TICKS * 14) && !self.animals.is_empty() {
             let struck = self.animals[self.rng.below(self.animals.len())].at;
             self.ignite(struck);
         }
-        // A good year opens new land of itself.
+        // A good year opens new land of itself, while there is room for more.
         if self.tick.is_multiple_of((YEAR as u64) * TICKS)
             && self.stage == Stage::Golden
+            && self.can_grow()
             && let Some(sector) = self.frontier()
         {
             self.open_sector(sector);
@@ -811,5 +1081,192 @@ mod tests {
             assert!(n >= 2.0 && n <= world.room(kind) * 1.6 + 6.0, "{kind:?}: {n} of {}", world.room(kind));
         }
         assert!(!world.ended && world.tally.born > 20 && world.tally.kills > 0);
+    }
+
+    /// A world with one deer in it and nothing to frighten it, the deer put where the test wants it.
+    fn one_deer(seed: u64, at: Vec2) -> World {
+        let mut world = World::new(seed, 1);
+        world.animals.clear();
+        let genes = Genes::first(&mut world.rng);
+        world.spawn(Kind::Deer, at, 300.0, 0, genes, true);
+        world.look();
+        world
+    }
+
+    fn seconds(world: &mut World, seconds: f32) {
+        for _ in 0..(seconds / DT) as u32 {
+            world.step();
+        }
+    }
+
+    /// A place in a lake as the lakes stand, the shore nearest it, and one step from the shore out over the land.
+    fn a_shore(world: &World) -> (Vec2, Vec2, Vec2) {
+        let level = world.sky.level;
+        for sector in &world.open {
+            for spot in &world.scratch.water[sector] {
+                let Some(land) = world.nearest_land(spot.at, 600.0).filter(|_| level > spot.dries_at + 0.3) else { continue };
+                let inland = (land - spot.at).normalize();
+                // The last water on the straight way from the lake to the land.
+                let Some(edge) = (0..600).map(|n| spot.at + inland * n as f32).take_while(|p| !world.walkable(*p)).last() else { continue };
+                let whole = (1..=20).all(|n| world.walkable(edge + inland * (1.0 + n as f32 * 10.0))) && world.land.is_lake(edge - inland * 10.0, level);
+                if whole && world.land.is_lake(edge, level) {
+                    return (spot.at, edge, inland);
+                }
+            }
+        }
+        panic!("no lake with a plain shore");
+    }
+
+    #[test]
+    fn an_animal_the_water_rose_about_wades_ashore_and_drinks_on_the_way() {
+        let lake = a_shore(&World::new(7, 1)).0;
+        let mut world = one_deer(7, lake);
+        assert_eq!(world.ground(lake), Ground::Lake);
+        world.animals[0].thirst = 90.0;
+        seconds(&mut world, 30.0);
+        let deer = &world.animals[0];
+        assert!(world.walkable(deer.at), "still in the water at {}, {:?}", deer.at, deer.doing);
+        assert!(deer.thirst < 62.0 && deer.health > 99.0, "thirst {} health {}", deer.thirst, deer.health);
+        // And a whole world after a downpour: the lakes rise over those at the shore, and none is left standing in one.
+        let mut world = World::new(7, 1);
+        seconds(&mut world, 60.0);
+        let at = world.animals[0].at;
+        world.cast(Power::Rain, None, "Маша", at).expect("rain");
+        assert!(world.sky.level > 0.5);
+        seconds(&mut world, 60.0);
+        let afloat = world.animals.iter().filter(|a| !world.walkable(a.at)).count();
+        assert_eq!(afloat, 0, "of {}", world.animals.len());
+    }
+
+    #[test]
+    fn a_thirsty_animal_drinks_at_a_shore_that_is_close_to_its_water() {
+        let (_, edge, inland) = a_shore(&World::new(7, 1));
+        // The water it goes to is 10 units inside the shore: nearer than where an animal used to stop and wait.
+        let mut world = one_deer(7, edge + inland * 181.0);
+        let deer = &mut world.animals[0];
+        (deer.thirst, deer.doing, deer.goal) = (80.0, Doing::Drink, edge - inland * 10.0);
+        let mut drank_at = None;
+        for _ in 0..120 {
+            let before = world.animals[0].thirst;
+            world.step();
+            let deer = &world.animals[0];
+            if deer.thirst < before && drank_at.is_none() {
+                drank_at = Some(deer.at);
+            }
+        }
+        let deer = &world.animals[0];
+        assert!(deer.thirst < 30.0, "thirst {} at {} from the shore, {:?}", deer.thirst, deer.at.distance(edge), deer.doing);
+        let from = drank_at.expect("it drank");
+        assert!(world.walkable(from) && from.distance(edge) < 30.0, "it drinks from the bank: {} from the shore", from.distance(edge));
+        // Left to find water itself it does as well.
+        let mut world = one_deer(7, edge + inland * 181.0);
+        world.animals[0].thirst = 80.0;
+        seconds(&mut world, 60.0);
+        assert!(world.animals[0].thirst < 62.0, "thirst {}", world.animals[0].thirst);
+    }
+
+    #[test]
+    fn grass_out_of_reach_is_given_up_for_the_grass_underfoot() {
+        let mut world = World::new(9, 1);
+        let mut coast = None;
+        'search: for sector in world.open.clone() {
+            for n in 0..(SECTOR_CELLS * SECTOR_CELLS) {
+                let p = Land::middle_of((sector.0 * SECTOR_CELLS + n % SECTOR_CELLS, sector.1 * SECTOR_CELLS + n / SECTOR_CELLS));
+                for turn in 0..8 {
+                    let out = Vec2::from_angle(turn as f32 * std::f32::consts::FRAC_PI_4);
+                    if world.walkable(p) && (2..=12).all(|n| world.land.is_sea(p + out * (n as f32 * 40.0))) {
+                        coast = Some((p, out));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let (at, out) = coast.expect("a coast");
+        for grass in world.grass.values_mut() {
+            grass.iter_mut().filter(|sward| **sward > 0.03).for_each(|sward| *sward = 0.9);
+        }
+        world.animals.clear();
+        let genes = Genes::first(&mut world.rng);
+        world.spawn(Kind::Deer, at, 300.0, 0, genes, true);
+        world.look();
+        let deer = &mut world.animals[0];
+        (deer.hunger, deer.thirst, deer.doing, deer.goal) = (50.0, 0.0, Doing::Graze, at + out * 480.0);
+        seconds(&mut world, 30.0);
+        let deer = &world.animals[0];
+        assert!(deer.hunger < 30.0 && world.walkable(deer.at), "hunger {} doing {:?}", deer.hunger, deer.doing);
+    }
+
+    #[test]
+    fn founders_stand_on_land_with_water_and_the_land_is_one() {
+        for seed in [1, 2, 3, 4, 5, 6] {
+            let world = World::new(seed, 1);
+            for a in &world.animals {
+                assert!(world.watered(a.at), "seed {seed}: {:?} at {} has no water on its land", a.kind, a.at);
+                let water = world.water_near(a.at, a.id, &[]).expect("water");
+                assert_eq!(world.isle_at(water), world.isle_at(a.at), "seed {seed}");
+            }
+            for &(x, y) in &world.open {
+                let beside = [(1, 0), (0, 1), (-1, 0), (0, -1)].iter().any(|(dx, dy)| world.open.contains(&(x + dx, y + dy)));
+                assert!(beside || world.open.len() == 1, "seed {seed}: sector {x}, {y} is open alone in the mist");
+            }
+        }
+    }
+
+    #[test]
+    fn the_land_stops_growing_at_its_most() {
+        let mut world = World::new(21, 1);
+        let at = world.animals[0].at;
+        while world.can_grow() {
+            world.cast(Power::NewLand, None, "Вася", at).expect("land beside");
+        }
+        assert_eq!(world.open.len(), SECTORS_AT_MOST);
+        assert_eq!(world.cast(Power::NewLand, None, "Вася", at), Err(power::Refused::NoLand));
+        // A golden year opens none either.
+        (world.stage, world.tick) = (Stage::Golden, YEAR as u64 * TICKS - 1);
+        world.step();
+        assert_eq!(world.open.len(), SECTORS_AT_MOST);
+    }
+
+    #[test]
+    fn a_kind_that_died_out_comes_back_by_itself_in_time_but_not_into_a_storm() {
+        let mut world = World::new(5, 1);
+        world.animals.retain(|a| a.kind != Kind::Wolf && (a.kind != Kind::Fox || a.female));
+        world.look();
+        let mut back = false;
+        for _ in 0..(f32::from(STRAYS_AFTER + 5) * SEASON / DT) as u32 {
+            world.step();
+            back |= world.events.drain(..).any(|event| event == Event::Back(Kind::Wolf));
+        }
+        assert!(back && world.count(Kind::Wolf) >= 2, "{:?}", world.counts());
+        for kind in [Kind::Wolf, Kind::Fox] {
+            let males = world.animals.iter().filter(|a| a.kind == kind && !a.female).count();
+            assert!(males > 0, "{kind:?}: no male came");
+        }
+        // The lightning of a hell tires a year after it broke; ill done by a viewer keeps it up.
+        (world.stage, world.storm_until) = (Stage::Hell, world.time + 5.0);
+        assert!(world.storm());
+        world.time += 6.0;
+        assert!(!world.storm());
+        let at = world.animals[0].at;
+        world.cast(Power::Frost, None, "Петя", at).expect("frost");
+        assert!(world.storm());
+        world.unpaired = [STRAYS_AFTER; 5];
+        let before = world.animals.len();
+        world.strays(0);
+        assert_eq!(world.animals.len(), before, "strays walked into a storm");
+    }
+
+    #[test]
+    fn a_herd_is_seen_as_its_animals() {
+        let mut world = World::new(3, 1);
+        let (mut looked, mut heaped) = (0, 0);
+        for _ in 0..24 {
+            seconds(&mut world, 20.0);
+            for a in world.animals.iter().filter(|a| a.kind == Kind::Deer && !matches!(a.doing, Doing::Flee)) {
+                looked += 1;
+                heaped += u32::from(world.animals.iter().any(|b| b.id != a.id && b.kind == a.kind && b.at.distance(a.at) < 12.0));
+            }
+        }
+        assert!(looked > 1000 && heaped * 50 < looked, "{heaped} of {looked} deer stood on top of another");
     }
 }

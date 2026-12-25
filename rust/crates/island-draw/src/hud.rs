@@ -81,9 +81,14 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
             "hell" => ([120, 10, 6, 245], [255, 236, 190, 255]),
             _ => ([233, 216, 166, 240], [51, 33, 15, 255]),
         };
-        let wide = pen.width(text, size(34.0)) as i32 + px(48.0);
+        // A line with a long name in it is written smaller until all of it is inside the frame.
+        let mut tall = size(34.0);
+        while tall > size(20.0) && pen.width(text, tall) as i32 + px(48.0) > w - px(24.0) {
+            tall -= 2;
+        }
+        let wide = pen.width(text, tall) as i32 + px(48.0);
         frame.rect((w - wide) / 2, px(150.0), wide, px(58.0), back);
-        pen.middle(frame, text, w as f32 / 2.0, 190.0 * s, size(34.0), ink, 0);
+        pen.middle(frame, text, w as f32 / 2.0, 190.0 * s, tall, ink, 0);
     }
     if let Some((text, _)) = &words.caption {
         pen.middle(frame, text, w as f32 / 2.0, h as f32 - 84.0 * s, size(26.0), [255; 4], 2);

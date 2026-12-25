@@ -1,8 +1,9 @@
 //! One animal: what it needs, what it decides a few times a second, how it moves.
 
+use crate::sky::Rates;
 use crate::{Event, World, DT, STUBBLE};
 use island_core::kinds::Company;
-use island_core::{names, Ground, Kind, Land, Rng, Vec2};
+use island_core::{names, Kind, Land, Rng, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Ticks between an animal's decisions; each decides on its own tick.
@@ -10,6 +11,13 @@ const THINK: u64 = 5;
 const CHASE_AT_MOST: f64 = 30.0;
 /// A hunter walks up on its prey to this near before it runs.
 const STALK: f32 = 175.0;
+/// The room an animal of scale 1 keeps between itself and the next, in world units: about its own length as
+/// it is drawn, so that a herd is seen as so many animals and not as one heap.
+const SPACE: f32 = 56.0;
+/// Seconds of coming no nearer to where it is going after which that is given up as out of reach, and for how
+/// long it then keeps from choosing the place again.
+const GIVE_UP: f32 = 5.0;
+const SHUN: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Doing {
@@ -93,6 +101,17 @@ pub struct Animal {
     /// The viewer who cares for it: their key and the name they show.
     pub ward: Option<(String, String)>,
     pub cause: Cause,
+    /// Away from those standing too close, as it found at its last thought: nothing, or up to 1 long.
+    push: Vec2,
+    /// Where it was going when it last got nearer, how near it has come, and for how many seconds it has come
+    /// no nearer since: water or mist in the way turns it aside and may keep it from the place for good.
+    sought: Vec2,
+    nearest: f32,
+    held_up: f32,
+    /// Places it could not reach, and until when it keeps from choosing them again.
+    shun: Vec<(Vec2, f64)>,
+    /// Having found no water, when it looks for some again.
+    seek_water_at: f64,
 }
 
 /// What a dead animal leaves.
@@ -132,6 +151,12 @@ impl Animal {
             immune_until: 0.0,
             ward: None,
             cause: Cause::Age,
+            push: Vec2::ZERO,
+            sought: at,
+            nearest: 0.0,
+            held_up: 0.0,
+            shun: Vec::new(),
+            seek_water_at: 0.0,
         }
     }
 
@@ -174,12 +199,11 @@ impl Animal {
 }
 
 impl World {
-    pub(crate) fn act(&mut self, a: &mut Animal) {
+    pub(crate) fn act(&mut self, a: &mut Animal, rates: &Rates) {
         if a.health <= 0.0 {
             return;   // struck down between ticks: the dead do not mend
         }
         let life = a.kind.life();
-        let rates = self.sky.rates(self.time);
         let sick = a.sick_until > self.time;
         a.age += DT;
         a.breed_in -= DT;
@@ -216,10 +240,12 @@ impl World {
     /// What frightens it, if anything near does: a hunter of its kind, or fire.
     fn fright(&self, a: &Animal) -> Option<Vec2> {
         let cell = Land::cell_of(a.at);
-        for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
-            let near = (cell.0 + dx, cell.1 + dy);
-            if self.fires.contains_key(&near) {
-                return Some(Land::middle_of(near));
+        if !self.fires.is_empty() {
+            for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+                let near = (cell.0 + dx, cell.1 + dy);
+                if self.fires.contains_key(&near) {
+                    return Some(Land::middle_of(near));
+                }
             }
         }
         if a.hunts() {
@@ -239,9 +265,53 @@ impl World {
         nearest.map(|(at, _)| at)
     }
 
+    /// The push away from those of its own sort standing nearer than an animal's length: each neighbour pushes
+    /// the harder the nearer it is. Its prey and its hunters do not count; those it deals with otherwise.
+    fn elbow_room(&self, a: &Animal) -> Vec2 {
+        let life = a.kind.life();
+        let space = SPACE * life.scale;
+        let mut push = Vec2::ZERO;
+        self.near(a.at, space, |seen| {
+            if seen.id == a.id || life.prey.contains(&seen.kind) || seen.kind.life().prey.contains(&a.kind) {
+                return;
+            }
+            let from = a.at - seen.at;
+            let far = from.length();
+            // Two on one point part each its own way.
+            let away = if far > 0.01 { from / far } else { Vec2::from_angle(a.id as f32 * 2.4) };
+            push += away * (1.0 - far / space);
+        });
+        if push.length_squared() < 0.01 { Vec2::ZERO } else { push.clamp_length_max(1.0) }
+    }
+
     fn think(&mut self, a: &mut Animal) {
         let life = a.kind.life();
         let time = self.time;
+        a.push = self.elbow_room(a);
+        a.shun.retain(|(_, until)| *until > time);
+        // Has it come nearer to where it is going? A new place, or being there, begins the count anew.
+        let far = a.goal.distance(a.at);
+        if far <= 26.0 || far < a.nearest - 4.0 || a.sought.distance_squared(a.goal) > 40.0 * 40.0 {
+            (a.sought, a.nearest, a.held_up) = (a.goal, far, 0.0);
+        } else {
+            a.held_up += DT * THINK as f32;
+            if a.held_up > GIVE_UP {
+                self.give_up(a);
+            }
+        }
+        // Water has risen about it, as it does about a herd at the shore when the lakes fill: before anything
+        // else it wades out to the nearest land, and drinks as it goes if the water is fresh.
+        if !self.walkable(a.at) {
+            if self.land.is_lake(a.at, self.sky.level) {
+                a.thirst = (a.thirst - 30.0 * DT * THINK as f32).max(0.0);
+            }
+            if let Some(shore) = self.nearest_land(a.at, 600.0) {
+                // A little way up the bank, so that it comes to a stop on dry ground and not at the water's edge.
+                let up = (shore - a.at).normalize_or_zero() * 30.0;
+                (a.doing, a.goal, a.prey) = (Doing::Roam, shore + up, None);
+                return;
+            }
+        }
         if let Some(from) = self.fright(a) {
             let away = (a.at - from).normalize_or(Vec2::X);
             (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, a.at + away * 520.0, None, time + 2.5);
@@ -250,11 +320,19 @@ impl World {
         if a.doing == Doing::Flee && time < a.busy_until {
             return;
         }
-        if (a.thirst > 62.0 || (a.doing == Doing::Drink && a.thirst > 8.0))
-            && let Some(spot) = self.water_near(a.at)
-        {
-            (a.doing, a.goal, a.prey) = (Doing::Drink, spot, None);
-            return;
+        if a.thirst > 62.0 || (a.doing == Doing::Drink && a.thirst > 8.0) {
+            // On its way to water that is still water: it keeps to the place it chose.
+            if a.doing == Doing::Drink && self.land.is_lake(a.goal, self.sky.level) {
+                return;
+            }
+            if time >= a.seek_water_at {
+                if let Some(spot) = self.water_near(a.at, a.id, &a.shun) {
+                    (a.doing, a.goal, a.prey) = (Doing::Drink, spot, None);
+                    return;
+                }
+                // None within its reach, as in a drought: it asks again in a while, not at every thought.
+                a.seek_water_at = time + 4.0;
+            }
         }
         if a.hunts() {
             if self.think_of_meat(a) {
@@ -263,7 +341,7 @@ impl World {
         } else if a.hunger > 30.0 || (a.doing == Doing::Graze && a.hunger > 6.0) {
             if a.kind == Kind::Grouse
                 && a.hunger > 40.0
-                && let Some(body) = self.body_near(a.at, 600.0)
+                && let Some(body) = self.body_near(a, 600.0)
             {
                 (a.doing, a.goal) = (Doing::Eat, body);
                 return;
@@ -287,7 +365,8 @@ impl World {
             && let Some(&(_, middle, _)) = self.scratch.groups.get(&a.group)
             && middle.distance(a.at) > 240.0
         {
-            a.goal = middle;
+            // Each to its own place about the middle, or the whole herd would stand on one point.
+            a.goal = middle + Vec2::from_angle(a.id as f32 * 2.4) * (50.0 + (a.id % 5) as f32 * 25.0);
             return;
         }
         if a.goal.distance(a.at) < 30.0 || self.rng.chance(0.15) {
@@ -304,7 +383,7 @@ impl World {
             return false;
         }
         if a.hunger > 12.0
-            && let Some(body) = self.body_near(a.at, if a.hunger > 55.0 { 1700.0 } else { 700.0 })
+            && let Some(body) = self.body_near(a, if a.hunger > 55.0 { 1700.0 } else { 700.0 })
         {
             (a.doing, a.goal, a.prey) = (Doing::Eat, body, None);
             return true;
@@ -328,20 +407,22 @@ impl World {
         if time < a.busy_until || a.stamina < 45.0 {
             return false;
         }
+        // Prey standing in water, or where it has just failed to come, is no prey: it cannot be reached.
+        let within_reach = |at: Vec2| self.walkable(at) && !a.shun.iter().any(|(given_up, _)| given_up.distance_squared(at) < 250.0 * 250.0);
         let mut choice: Option<(u32, Vec2, f32)> = self
             .scratch
             .hunts
             .get(&a.group)
             .and_then(|id| self.scratch.by_id.get(id))
             .map(|&i| self.scratch.seen[i as usize])
-            .filter(|p| p.at.distance(a.at) < life.sight * 1.4)
+            .filter(|p| p.at.distance(a.at) < life.sight * 1.4 && within_reach(p.at))
             .map(|p| (p.id, p.at, 0.0));
         if choice.is_none() {
             self.near(a.at, life.sight * a.genes.sense, |seen| {
                 let fawn = a.kind == Kind::Fox && seen.kind == Kind::Deer && seen.weak;
                 if life.prey.contains(&seen.kind) || fawn {
                     let far = seen.at.distance(a.at) * if seen.weak { 0.6 } else { 1.0 };
-                    if choice.is_none_or(|(_, _, c)| far < c) {
+                    if choice.is_none_or(|(_, _, c)| far < c) && within_reach(seen.at) {
                         choice = Some((seen.id, seen.at, far));
                     }
                 }
@@ -372,24 +453,26 @@ impl World {
         true
     }
 
-    fn body_near(&self, p: Vec2, reach: f32) -> Option<Vec2> {
+    /// The nearest body with meat on it within `reach` of an animal, but for those it could not come to.
+    fn body_near(&self, a: &Animal, reach: f32) -> Option<Vec2> {
+        let p = a.at;
         self.bodies
             .iter()
             .filter(|b| b.meat > 4.0 && b.at.distance_squared(p) < reach * reach)
+            .filter(|b| !a.shun.iter().any(|(given_up, _)| given_up.distance_squared(b.at) < 60.0 * 60.0))
             .min_by(|x, y| x.at.distance_squared(p).total_cmp(&y.at.distance_squared(p)))
             .map(|b| b.at)
     }
 
-    /// The best grass of a few places about: the fullest sward for the walk it takes.
+    /// The best grass of a few places about: the fullest sward for the walk it takes, with no water on the
+    /// straight way there. A place across a bay is worth nothing to one that cannot swim.
     fn pasture(&mut self, a: &Animal) -> Vec2 {
         let mut best = (a.at, self.grass_at(Land::cell_of(a.at)) - STUBBLE);
         for _ in 0..7 {
             let p = a.at + Vec2::new(self.rng.between(-1.0, 1.0), self.rng.between(-1.0, 1.0)) * 520.0;
-            if self.walkable(p) {
-                let worth = (self.grass_at(Land::cell_of(p)) - STUBBLE) / (1.0 + p.distance(a.at) / 400.0);
-                if worth > best.1 {
-                    best = (p, worth);
-                }
+            let worth = (self.grass_at(Land::cell_of(p)) - STUBBLE) / (1.0 + p.distance(a.at) / 400.0);
+            if worth > best.1 && self.walkable(p) && self.walkable(a.at.lerp(p, 1.0 / 3.0)) && self.walkable(a.at.lerp(p, 2.0 / 3.0)) {
+                best = (p, worth);
             }
         }
         best.0
@@ -436,7 +519,10 @@ impl World {
             pace = life.walk;
         }
         pace *= a.genes.speed * if sick { 0.7 } else { 1.0 } * if a.grown() { 1.0 } else { 0.88 };
-        let reach = if a.doing == Doing::Hunt { 0.0 } else { 14.0 };
+        // A hunter runs its prey down, and one going to drink walks on until water stops it: the place it goes
+        // to is in the lake, and it drinks at the shore before it, wherever that is today. The rest stop a
+        // little short of their place.
+        let reach = if matches!(a.doing, Doing::Hunt | Doing::Drink) { 0.0 } else { 14.0 };
         let mut wish = if far > reach { to / far * pace } else { Vec2::ZERO };
         // At its goal: eat what is there.
         if far <= 26.0 {
@@ -449,10 +535,12 @@ impl World {
                     }
                 }
                 Doing::Eat => self.eat(a),
-                // Come all the way and no water: it dried on the way. Another is looked for at the next thought.
-                Doing::Drink => a.doing = Doing::Idle,
                 _ => {}
             }
+        }
+        // Standing too close to its own, it makes room; not in a chase or a flight, nor at its meat.
+        if !matches!(a.doing, Doing::Hunt | Doing::Flee | Doing::Eat) {
+            wish += a.push * (life.walk * 0.5);
         }
         if a.doing == Doing::Hunt && far < 62.0 && self.time >= a.strike_at {
             a.strike_at = self.time + 1.0;
@@ -460,14 +548,15 @@ impl World {
         }
         a.velocity += (wish - a.velocity) * 0.3;
         let next = a.at + a.velocity * DT;
-        // In water that rose about it, or on land: it may go wherever is open.
+        // On land it goes where land is; in water that rose about it, wherever is open, towards the shore.
         if self.walkable(next) || (!self.walkable(a.at) && self.open.contains(&Land::sector_of(next))) {
             a.at = next;
             return;
         }
-        if a.doing == Doing::Drink && self.ground(next) == Ground::Lake {
+        if a.doing == Doing::Drink && self.land.is_lake(next, self.sky.level) {
             a.thirst = (a.thirst - 30.0 * DT).max(0.0);
-            a.velocity = Vec2::ZERO;
+            // Standing at its water it comes no nearer to the place in the lake, and is not held up.
+            (a.velocity, a.held_up) = (Vec2::ZERO, 0.0);
             return;
         }
         // Water or mist in the way: the nearest turn that is open.
@@ -481,9 +570,25 @@ impl World {
             }
         }
         a.velocity = Vec2::ZERO;
-        if matches!(a.doing, Doing::Idle | Doing::Roam | Doing::Flee) {
-            a.goal = a.at;
+        self.give_up(a);
+    }
+
+    /// It has come no nearer for long enough, or has no way on at all: what it was going to cannot be reached
+    /// from here. It lets it go, and water, meat or prey it keeps from choosing again for a while; one that
+    /// grazes eats where it stands.
+    fn give_up(&self, a: &mut Animal) {
+        if matches!(a.doing, Doing::Drink | Doing::Eat | Doing::Hunt) {
+            a.shun.push((a.goal, self.time + SHUN));
+            if a.shun.len() > 4 {
+                a.shun.remove(0);
+            }
+            if a.doing == Doing::Hunt {
+                (a.doing, a.prey, a.busy_until) = (Doing::Rest, None, self.time + 10.0);
+            } else {
+                a.doing = Doing::Idle;
+            }
         }
+        (a.goal, a.held_up) = (a.at, 0.0);
     }
 
     fn eat(&mut self, a: &mut Animal) {
