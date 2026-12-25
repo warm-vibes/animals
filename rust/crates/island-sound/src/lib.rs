@@ -1,15 +1,25 @@
-//! The world's music, written as it plays and never the same twice: slow chords, a harp and a flute while the
-//! world is well; brighter and fuller in a golden age; faster, darker and with drums as it comes apart. Under it
-//! the place itself: wind, rain, fire, crickets at night, birds by day. A blow of any kind has its own sound.
+//! The island's music: one written theme under six lights, played by a small orchestra with a felt piano, and
+//! never the same twice. While the world is well it goes through long calm chapters; a golden age raises it to
+//! a hymn and a dance; hell hunts it with drums, and the way back is a major chord nobody dared hope for.
+//! Under it the place itself: wind, rain, fire, crickets at night, birds by day, all in the key of the moment.
 //!
-//! One engine for a server's video and a viewer's browser: `render` fills stereo samples at `RATE`.
+//! One engine for a server's video and a viewer's browser: `render` fills stereo samples at `RATE`, and what
+//! it fills does not depend on how the caller cuts its blocks.
 
+mod compose;
+mod fx;
+mod nature;
+mod score;
+mod theory;
 mod voices;
 
-use voices::{sine, Drum, Noise, Pad, Pluck, Reverb, Tone};
+use compose::{Clock, Composer, Controls, Event, Events, Kind, Ring, Sink};
+use fx::{Buses, Master, Reverb};
+use nature::Place;
+use score::Section;
+use voices::{Band, BLOCK, SR};
 
 pub const RATE: u32 = 44_100;
-const STEPS: usize = 16;
 
 /// What the music is told of the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +44,23 @@ impl Default for Mood {
     }
 }
 
+impl Mood {
+    /// The same with every number where it belongs, whatever the caller sent.
+    fn sane(self) -> Self {
+        let d = Self::default();
+        let keep = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };
+        Self {
+            harmony: keep(self.harmony, d.harmony),
+            stage: if self.stage > 2 { 0 } else { self.stage },
+            night: keep(self.night, 0.0),
+            rain: keep(self.rain, 0.0),
+            snow: keep(self.snow, 0.0),
+            fire: keep(self.fire, 0.0),
+            season: self.season % 4,
+        }
+    }
+}
+
 /// A sound for something that has just happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sting {
@@ -43,338 +70,316 @@ pub enum Sting {
     Gold,
     Hell,
     Born,
+    /// A kind of creature has changed into something new.
+    Evolve,
+    /// Something nobody has seen before.
+    Wonder,
+    /// Somebody loved is gone.
+    Loss,
 }
 
-const MAJOR: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
-const DORIAN: [i32; 7] = [0, 2, 3, 5, 7, 9, 10];
-const PHRYGIAN: [i32; 7] = [0, 1, 3, 5, 7, 8, 10];
-/// Four bars of chords by the degree each stands on, for each of the three tempers.
-const WAYS: [[[usize; 4]; 3]; 3] =
-    [[[0, 4, 5, 3], [0, 3, 1, 4], [5, 3, 0, 4]], [[0, 3, 0, 6], [0, 2, 6, 3], [0, 5, 3, 6]], [[0, 1, 0, 4], [0, 5, 1, 0], [0, 3, 1, 4]]];
+/// A note as it was written, for whoever wants to read the score.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Note {
+    /// The sample it starts on.
+    pub at: u64,
+    pub bar: u32,
+    /// Its place in the bar, in 48ths, and its length in the same.
+    pub tick: u8,
+    pub ticks: u16,
+    /// 0 lead, 1 answer, 2 second voice, 3 to 6 strings from the top, 7 bass, 8 harp, 9 piano, 10 celesta,
+    /// 11 bells, 12 horn, 13 timpani, 14 drum, 15 heartbeat, 16 bird, 17 a creature's own motif.
+    pub voice: u8,
+    pub midi: u8,
+    pub velocity: u8,
+    /// 1 the theme, 2 a sting, 4 slurred, 8 a transition, 16 chromatic by design, 32 a grace note, 64 far off.
+    pub flags: u8,
+}
 
-fn hertz(note: i32) -> f32 {
-    440.0 * 2.0_f32.powf((note - 69) as f32 / 12.0)
+/// A chord as it was written.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Chord {
+    pub at: u64,
+    pub bar: u32,
+    pub tick: u8,
+    pub tonic: u8,
+    /// 0 Lydian, the brightest, to 5 Phrygian.
+    pub rung: u8,
+    pub stage: u8,
+    pub section: u8,
+    pub energy: u8,
+    pub unit: u8,
+    /// Pitch classes: of the chord, of what a melody may rest on, of the whole scale over it.
+    pub tones: u16,
+    pub allowed: u16,
+    pub scale: u16,
+    pub bass: u8,
+    pub tempo: f32,
+    /// 1 starts a period, 2 starts a unit of four bars, 4 a way from one stage to another.
+    pub flags: u8,
 }
 
 pub struct Music {
     seed: u64,
+    now: u64,
     mood: Mood,
-    /// How far from peace the music is now, 0 to 1: it follows the world slowly.
-    tension: f32,
-    step: usize,
-    bar: usize,
-    into_step: f32,
-    way: [usize; 4],
-    temper: usize,
-    /// The flute's phrase for this bar: the step each note starts on and its place in the scale.
-    phrase: Vec<(usize, i32, usize)>,
-    last_degree: i32,
-    pad: Pad,
-    plucks: Vec<Pluck>,
-    tones: Vec<Tone>,
-    drums: Vec<Drum>,
-    noise: Noise,
-    reverb: Reverb,
-    wind: f32,
-    rain: f32,
-    crackle: f32,
-    chirp: f32,
-    clock: f32,
+    c: Controls,
+    clock: Clock,
+    composer: Composer,
+    sink: Sink,
+    band: Band,
+    place: Place,
+    room: Reverb,
+    master: Master,
+    buses: Buses,
+    started: bool,
+    /// How often the sound had to be begun afresh because a number in it was no number.
+    wrecks: u32,
+}
+
+/// A value that follows another, all but there in three times `seconds`.
+fn follow(value: &mut f32, to: f32, seconds: f32) {
+    *value += (to - *value) * (BLOCK as f32 / (seconds * SR));
 }
 
 impl Music {
     #[must_use]
     pub fn new(seed: u64) -> Self {
+        let mood = Mood::default();
         Self {
             seed,
-            mood: Mood::default(),
-            tension: 0.3,
-            step: STEPS - 1,
-            bar: 0,
-            into_step: f32::MAX,
-            way: WAYS[0][0],
-            temper: 0,
-            phrase: Vec::new(),
-            last_degree: 4,
-            pad: Pad::default(),
-            plucks: (0..14).map(|_| Pluck::default()).collect(),
-            tones: (0..12).map(|_| Tone::default()).collect(),
-            drums: (0..4).map(|_| Drum::default()).collect(),
-            noise: Noise::new(seed),
-            reverb: Reverb::new(),
-            wind: 0.0,
-            rain: 0.0,
-            crackle: 0.0,
-            chirp: 0.0,
-            clock: 0.0,
+            now: 0,
+            mood,
+            c: Controls { h2: 0.7, h8: 0.7, h30: 0.7, trend: 0.0, night: 0.0, rain: 0.0, snow: 0.0, fire: 0.0, season: 0, stage: 0 },
+            clock: Clock::new(),
+            composer: Composer::new(seed),
+            sink: Sink { events: Events::new(), notes: Ring::new(Note::default()), chords: Ring::new(Chord::default()) },
+            band: Band::new(seed),
+            place: Place::new(seed),
+            room: Reverb::new(),
+            master: Master::new(),
+            buses: Buses::new(),
+            started: false,
+            wrecks: 0,
         }
     }
 
-    pub const fn set(&mut self, mood: Mood) {
-        self.mood = mood;
-    }
-
-    fn throw(&mut self) -> f32 {
-        self.noise.unit()
-    }
-
-    fn scale(&self) -> &'static [i32; 7] {
-        [&MAJOR, &DORIAN, &PHRYGIAN][self.temper]
-    }
-
-    /// The note `degree` steps up the scale from the key, octaves and all.
-    fn note(&self, degree: i32) -> i32 {
-        let key = 50 + (self.seed % 5) as i32;
-        key + self.scale()[degree.rem_euclid(7) as usize] + 12 * degree.div_euclid(7)
-    }
-
-    fn tone(&mut self, tone: Tone) {
-        if let Some(free) = self.tones.iter_mut().min_by(|a, b| a.level().total_cmp(&b.level())) {
-            *free = tone;
-        }
-    }
-
-    fn pluck(&mut self, note: i32, loud: f32, pan: f32) {
-        let seed = self.noise.next();
-        if let Some(free) = self.plucks.iter_mut().min_by(|a, b| a.level().total_cmp(&b.level())) {
-            free.strike(hertz(note), loud, pan, seed);
-        }
-    }
-
-    fn drum(&mut self, low: f32, loud: f32) {
-        if let Some(free) = self.drums.iter_mut().min_by(|a, b| a.level().total_cmp(&b.level())) {
-            free.hit(low, loud);
-        }
+    pub fn set(&mut self, mood: Mood) {
+        self.mood = mood.sane();
     }
 
     pub fn sting(&mut self, sting: Sting) {
-        let bell = |note: i32, after: f32, loud: f32| Tone::bell(hertz(note), loud, after);
-        match sting {
-            Sting::Good => {
-                for (n, degree) in [0, 2, 4, 7].into_iter().enumerate() {
-                    let tone = bell(self.note(degree) + 24, n as f32 * 0.09, 0.2);
-                    self.tone(tone);
-                }
-            }
-            Sting::Born => {
-                for (n, degree) in [4, 7].into_iter().enumerate() {
-                    let tone = bell(self.note(degree) + 24, n as f32 * 0.12, 0.13);
-                    self.tone(tone);
-                }
-            }
-            Sting::Gold => {
-                for (n, degree) in [0, 2, 4, 6, 7, 9].into_iter().enumerate() {
-                    let tone = bell(self.note(degree) + 24, n as f32 * 0.07, 0.17);
-                    self.tone(tone);
-                }
-            }
-            Sting::Ill | Sting::Hell => {
-                let root = self.note(0) - 24;
-                self.tone(Tone::growl(hertz(root), 0.3));
-                self.tone(Tone::growl(hertz(root + if sting == Sting::Hell { 6 } else { 1 }), 0.24));
-                self.drum(52.0, 0.9);
-            }
-            Sting::Boom => {
-                self.drum(34.0, 1.5);
-                self.drum(60.0, 1.0);
-                self.crackle = 1.0;
-                self.tone(Tone::growl(hertz(self.note(0) - 24), 0.35));
-            }
-        }
+        self.start();
+        self.composer.sting(sting, &self.c, &self.clock, self.now, &mut self.sink);
     }
 
-    /// What starts on a step of the bar: the chord, the bass, the harp, the flute, the drums.
-    fn on_step(&mut self) {
-        self.step = (self.step + 1) % STEPS;
-        let t = self.tension;
-        if self.step == 0 {
-            self.bar += 1;
-            if self.bar.is_multiple_of(4) {
-                // A new way through the chords, in the temper the world is in now.
-                self.temper = if t < 0.36 { 0 } else if t < 0.68 { 1 } else { 2 };
-                self.way = WAYS[self.temper][(self.throw() * 3.0) as usize % 3];
-            }
-            let degree = self.way[self.bar % 4] as i32;
-            let high = if self.mood.stage == 1 { 12 } else { 0 };
-            let chord = [self.note(degree) - 12, self.note(degree + 2) - 12, self.note(degree + 4) - 12, self.note(degree + 7) - 12 + high];
-            self.pad.chord(chord.map(hertz), 0.5 - 0.2 * t);
-            self.tone(Tone::bass(hertz(self.note(degree) - 24), 0.3));
-            self.compose(degree);
-        }
-        let degree = self.way[self.bar % 4] as i32;
-        if self.step == 8 && t > 0.3 {
-            self.tone(Tone::bass(hertz(self.note(degree + 4) - 24), 0.22));
-        }
-        // The harp: a few notes while all is well, a steady run in a golden age, a low hurry in trouble.
-        let golden = self.mood.stage == 1;
-        let plays = if t > 0.62 { true } else if golden { self.step.is_multiple_of(2) } else { self.step.is_multiple_of(2) && self.throw() < 0.42 - 0.2 * self.mood.night };
-        if plays {
-            let climb = [0, 2, 4, 7, 9, 7, 4, 2][(self.step / if t > 0.62 { 1 } else { 2 }) % 8];
-            let octave = if t > 0.62 { -12 } else { 12 };
-            let loud = if self.step.is_multiple_of(4) { 0.2 } else { 0.13 } * (0.7 + 0.5 * t);
-            let pan = self.throw() * 1.2 - 0.6;
-            let note = self.note(degree + climb) + octave;
-            self.pluck(note, loud, pan);
-        }
-        if let Some(&(_, at, long)) = self.phrase.iter().find(|(on, ..)| *on == self.step) {
-            let seconds = long as f32 * self.step_seconds();
-            let note = self.note(at) + 12;
-            self.tone(Tone::flute(hertz(note), 0.11 + 0.05 * (1.0 - t), seconds));
-        }
-        if t > 0.5 {
-            let hard = t > 0.8;
-            let beats: &[usize] = if hard { &[0, 3, 6, 8, 11, 14] } else { &[0, 8] };
-            if beats.contains(&self.step) {
-                self.drum(if self.step == 0 { 48.0 } else { 62.0 }, (t - 0.4) * if self.step == 0 { 1.2 } else { 0.8 });
-            }
-        }
+    /// The four notes of one kind of creature: the same number is always the same tune.
+    pub fn motif(&mut self, id: u32) {
+        self.start();
+        self.composer.motif(id, &self.c, &self.clock, self.now, &mut self.sink);
     }
 
-    /// The flute's phrase for a bar: sometimes none, else a few notes that walk the scale from a note of the chord.
-    fn compose(&mut self, chord: i32) {
-        self.phrase.clear();
-        let t = self.tension;
-        if self.throw() > 0.66 - 0.3 * t {
+    /// The bar that is playing and the tick of it, 48 to a bar.
+    #[must_use]
+    pub fn beat(&self) -> (u32, u8) {
+        (self.composer.bars, self.clock.tick_of(self.now) as u8)
+    }
+
+    /// Beats a minute.
+    #[must_use]
+    pub const fn tempo(&self) -> f32 {
+        self.clock.tempo
+    }
+
+    /// The notes written since the last look, the oldest first; the last 512 are kept.
+    pub fn trace(&mut self, out: &mut [Note]) -> usize {
+        self.sink.notes.drain(out)
+    }
+
+    /// The chords written since the last look; the last 64 are kept.
+    pub fn chords(&mut self, out: &mut [Chord]) -> usize {
+        self.sink.chords.drain(out)
+    }
+
+    /// For whoever tunes the band: the loudness of each group of instruments since the last look in dB, what
+    /// the leveller hears and does, samples clamped at the end, notes lost, and times the sound was begun afresh.
+    #[doc(hidden)]
+    pub fn probe(&mut self) -> [f32; 13] {
+        let mut out = [0.0; 13];
+        let frames = self.band.frames.max(1) as f64 * 2.0;
+        for (o, sum) in out.iter_mut().zip(self.band.sums) {
+            *o = (10.0 * (sum / frames + 1.0e-12).log10()) as f32;
+        }
+        out[8..].copy_from_slice(&[self.master.heard, self.master.lifted(), self.master.clamps as f32, self.sink.events.lost as f32, self.wrecks as f32]);
+        self.band.sums = [0.0; voices::GROUPS];
+        self.band.frames = 0;
+        self.band.probe = true;
+        out
+    }
+
+    /// The world as it is at the first sound is where the music begins, not somewhere it has to travel to.
+    fn start(&mut self) {
+        if self.started {
             return;
         }
-        let mut at = chord + [0, 2, 4][(self.throw() * 3.0) as usize % 3];
-        if (at - self.last_degree).abs() > 5 {
-            at = self.last_degree + (at - self.last_degree).signum() * 2;
-        }
-        let mut step = if self.throw() < 0.5 { 0 } else { 2 };
-        while step < STEPS {
-            let long = [2, 2, 4, 4, 6][(self.throw() * 5.0) as usize % 5].min(STEPS - step);
-            self.phrase.push((step, at, long));
-            step += long;
-            at += [-2, -1, -1, 1, 1, 2][(self.throw() * 6.0) as usize % 6];
-            at = at.clamp(chord - 3, chord + 9);
-            if self.throw() < 0.25 {
-                step += 2;
-            }
-        }
-        self.last_degree = at;
+        self.started = true;
+        let m = self.mood;
+        self.c = Controls { h2: m.harmony, h8: m.harmony, h30: m.harmony, trend: 0.0, night: m.night, rain: m.rain, snow: m.snow, fire: m.fire, season: m.season, stage: m.stage };
+        self.composer.bar(&self.c, &mut self.clock, self.now, &mut self.sink);
     }
 
-    fn step_seconds(&self) -> f32 {
-        let beats = 64.0 + 44.0 * self.tension + if self.mood.stage == 1 { 8.0 } else { 0.0 };
-        60.0 / beats / 4.0
+    /// Once every 32 samples: the world is followed, and whatever depends on it moves a little.
+    fn control(&mut self, sounding: bool) {
+        let m = self.mood;
+        let c = &mut self.c;
+        follow(&mut c.h2, m.harmony, 2.0);
+        follow(&mut c.h8, m.harmony, 8.0);
+        follow(&mut c.h30, m.harmony, 30.0);
+        c.trend = c.h8 - c.h30;
+        follow(&mut c.night, m.night, 4.0);
+        follow(&mut c.rain, m.rain, 2.0);
+        follow(&mut c.snow, m.snow, 2.0);
+        follow(&mut c.fire, m.fire, 2.0);
+        c.season = m.season;
+        if m.stage != c.stage {
+            c.stage = m.stage;
+            if m.stage == 2 {
+                self.composer.plunge(&self.c, &mut self.clock, self.now, &mut self.sink);
+            }
+        }
+        let c = &self.c;
+        let section = self.composer.section();
+        let family = section.family();
+        let still = matches!(section, Section::Clearing | Section::Stillness);
+        let (tonic, scale) = self.composer.air();
+        self.place.control(c, tonic, scale, family, if still { 1.4 } else { 1.0 });
+        for i in 0..self.place.nsung {
+            self.sink.notes.push(Note { at: self.now, bar: self.composer.bars, tick: self.clock.tick_of(self.now) as u8, ticks: 6, voice: 16, midi: self.place.sung[i], velocity: 30, flags: 0 });
+        }
+        self.place.nsung = 0;
+        if sounding {
+            self.light(section);
+            self.band.control(self.now);
+            self.room.control();
+            self.master.control();
+        }
+    }
+
+    /// What the world does to the colour of the sound: the strings, the room, the shelf, the loudness.
+    fn light(&mut self, section: Section) {
+        let c = &self.c;
+        let family = section.family();
+        let s = &mut self.band.strings;
+        let muted = if c.snow > 0.3 { 0.65 } else { 1.0 } * if c.rain > 0.3 && family == 0 { 0.8 } else { 1.0 } * if section == Section::Plea { 0.7 } else { 1.0 };
+        s.cut = match family {
+            2 => 2300.0,
+            1 => 6500.0,
+            _ => 3900.0,
+        };
+        s.bright = (0.7 + 0.4 * c.h2.max(if family == 2 { 0.5 } else { 0.0 })) * (1.0 - 0.3 * c.night) * muted * if c.season == 1 { 1.05 } else { 1.0 };
+        s.gain = voices::mix::STRINGS * if family == 2 { 2.0 } else { 1.0 };
+        s.attack = if family == 2 { 0.25 } else { 0.6 } * if c.snow > 0.3 || c.season == 3 { 1.5 } else { 1.0 };
+        let cold = c.night.max(c.snow);
+        (self.room.t60_to, self.room.corner_to) = match (family, section) {
+            (2, Section::Dread | Section::Plea) => (3.6, 3500.0),
+            (2, _) => (2.4, 3500.0),
+            (1, _) => (3.0, 6500.0),
+            _ => (2.6 + 0.7 * cold, 5500.0 - 1000.0 * cold),
+        };
+        let wet = 0.30 * (1.0 + 0.25 * c.night + 0.19 * c.rain + 0.4 * c.snow) * if family == 2 { 0.8 } else { 1.0 };
+        self.room.level += (wet - self.room.level) * 0.0005;
+        let dark = (0.3 * c.night + 0.2 * c.rain).min(0.45);
+        self.master.hi_g = if family == 2 { 0.33 } else { (if family == 1 { 0.85 } else { 0.6 }) * (1.0 - dark) };
+        self.master.lo_g += (if family == 2 { 0.0 } else { -0.2 } - self.master.lo_g) * 0.0005;
+        self.master.target = match section {
+            Section::Clearing | Section::Stillness => -21.0,
+            Section::Dawn | Section::Afterglow | Section::Lullaby | Section::Relief => -18.5,
+            Section::Bloom => -16.0,
+            Section::Hymn | Section::Sunrise => -15.5,
+            Section::Glow => -17.5,
+            Section::Dance => -16.0,
+            Section::Onset | Section::Pursuit | Section::Surge => if self.composer.ashes() { -15.5 } else { -13.8 },
+            Section::Dread => -17.0,
+            Section::Plea => -18.0,
+            _ => -17.0,
+        } - if family == 0 { 1.5 * c.night + c.snow } else { 0.0 };
+    }
+
+    /// Begin the bar if it is due, give what is due to its player, and say how long nothing else happens.
+    fn turn_the_page(&mut self, most: usize, sounding: bool) -> usize {
+        if self.now >= self.clock.next_bar() {
+            self.composer.bar(&self.c, &mut self.clock, self.now, &mut self.sink);
+        }
+        while let Some(e) = self.sink.events.pop_due(self.now) {
+            match e.kind {
+                Kind::Bird => self.place.cue_bird(),
+                Kind::BirdsQuiet => self.place.quiet_birds(e.len as f32 / SR),
+                _ if !sounding => {}
+                Kind::Duck => self.master.duck(e.vel),
+                _ => self.play(&e),
+            }
+        }
+        let to = self.clock.next_bar().min(self.sink.events.next_at()).saturating_sub(self.now).max(1);
+        most.min(BLOCK - (self.now % BLOCK as u64) as usize).min(usize::try_from(to).unwrap_or(BLOCK))
+    }
+
+    fn play(&mut self, e: &Event) {
+        self.band.dispatch(e, self.now, self.composer.air().0);
     }
 
     /// The next samples, left and right by turns, each within -1 to 1.
     pub fn render(&mut self, out: &mut [f32]) {
-        let dt = 1.0 / RATE as f32;
-        for pair in out.as_chunks_mut::<2>().0 {
-            let wanted = match self.mood.stage {
-                2 => 1.0,
-                1 => 0.08,
-                _ => (1.0 - self.mood.harmony).clamp(0.0, 1.0) * 0.85 + 0.25 * self.mood.fire,
-            };
-            self.tension += (wanted.min(1.0) - self.tension) * dt * 0.12;
-            self.into_step += dt;
-            if self.into_step >= self.step_seconds() {
-                self.into_step = if self.into_step > 10.0 { 0.0 } else { self.into_step - self.step_seconds() };
-                self.on_step();
+        self.start();
+        let frames = out.len() / 2;
+        let mut done = 0;
+        while done < frames {
+            if self.now.is_multiple_of(BLOCK as u64) {
+                self.control(true);
             }
-            self.clock += dt;
-            let (mut left, mut right, mut wet) = (0.0, 0.0, 0.0);
-            let pad = self.pad.next(dt);
-            left += pad.0;
-            right += pad.1;
-            wet += (pad.0 + pad.1) * 0.35;
-            for pluck in &mut self.plucks {
-                let (l, r) = pluck.next();
-                left += l;
-                right += r;
-                wet += (l + r) * 0.4;
+            let n = self.turn_the_page(frames - done, true);
+            let b = &mut self.buses;
+            b.clear(n);
+            self.band.render(n, b, self.now);
+            self.place.render(n, b);
+            self.room.process(n, &b.send, &mut b.l, &mut b.r);
+            self.master.process(n, b, &mut out[2 * done..2 * (done + n)]);
+            if self.master.bad {
+                self.begin_afresh();
             }
-            for tone in &mut self.tones {
-                let v = tone.next(dt);
-                left += v;
-                right += v;
-                wet += v * 0.5;
-            }
-            for drum in &mut self.drums {
-                let v = drum.next(dt, &mut self.noise);
-                left += v;
-                right += v;
-                wet += v * 0.25;
-            }
-            // The place itself.
-            let white = self.noise.signed();
-            let gust = 0.5 + 0.5 * sine(self.clock * 0.07) * sine(self.clock * 0.031 + 0.3);
-            self.wind += (white - self.wind) * (0.012 + 0.02 * gust);
-            let air = self.wind * (0.05 + 0.07 * gust + 0.1 * self.mood.snow);
-            self.rain += (white - self.rain) * 0.45;
-            let wet_air = (white - self.rain) * 0.09 * self.mood.rain;
-            if self.noise.unit() < self.mood.fire * 0.004 {
-                self.crackle = 1.0;
-            }
-            self.crackle *= 0.9985;
-            let burning = white * self.crackle * self.crackle * 0.22 + self.wind * self.mood.fire * 0.25;
-            // Crickets by night, a bird now and then by day, neither in winter.
-            let mut small = 0.0;
-            if self.mood.season != 3 {
-                let trill = (sine(self.clock * 23.0) * 0.5 + 0.5).powi(6) * (sine(self.clock * 0.9) * 0.5 + 0.5);
-                small += sine(self.clock * 4400.0) * trill * 0.012 * self.mood.night;
-                if self.chirp <= 0.0 && self.noise.unit() < 0.000_012 * (1.0 - self.mood.night) * (1.0 - self.tension) {
-                    self.chirp = 0.22;
-                }
-                if self.chirp > 0.0 {
-                    self.chirp -= dt;
-                    small += sine(self.clock * (2600.0 + 1400.0 * sine(self.chirp * 21.0))) * self.chirp * 0.16;
-                }
-            }
-            let place = air + wet_air + burning + small;
-            let (rl, rr) = self.reverb.next(wet * 0.5);
-            let both = |dry: f32, room: f32| ((dry + place + room * 0.55) * 0.9).tanh();
-            *pair = [both(left, rl), both(right, rr)];
+            self.now += n as u64;
+            done += n;
         }
+    }
+
+    /// Turn the pages without playing them: the score of an hour in a moment, for tests and tuning. What is
+    /// rendered afterwards begins from silence.
+    #[doc(hidden)]
+    pub fn skim(&mut self, frames: usize) {
+        self.start();
+        let mut done = 0;
+        while done < frames {
+            if self.now.is_multiple_of(BLOCK as u64) {
+                self.control(false);
+            }
+            let n = self.turn_the_page(frames - done, false);
+            self.now += n as u64;
+            done += n;
+        }
+    }
+
+    /// A number that is no number has got into the sound: every instrument starts from rest and fades in.
+    fn begin_afresh(&mut self) {
+        self.wrecks += 1;
+        self.band = Band::new(self.seed);
+        self.place = Place::new(self.seed);
+        self.room = Reverb::new();
+        let target = self.master.target;
+        self.master = Master::new();
+        self.master.target = target;
+        self.master.fade = 0.0;
+        self.composer.forget();
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn play(music: &mut Music, seconds: f32) -> Vec<f32> {
-        let mut out = vec![0.0; (seconds * RATE as f32) as usize * 2];
-        for block in out.chunks_mut(2940) {
-            music.render(block);
-        }
-        out
-    }
-
-    fn loudness(samples: &[f32]) -> f32 {
-        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-    }
-
-    #[test]
-    fn it_plays_within_bounds_and_in_blocks_as_in_one() {
-        let (mut a, mut b) = (Music::new(3), Music::new(3));
-        let blocks = play(&mut a, 6.0);
-        let mut whole = vec![0.0; blocks.len()];
-        b.render(&mut whole);
-        assert_eq!(blocks, whole);
-        assert!(blocks.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
-        let level = loudness(&blocks);
-        assert!((0.02..0.5).contains(&level), "{level}");
-        assert!(blocks.chunks(2).any(|p| (p[0] - p[1]).abs() > 0.01), "the two ears differ");
-    }
-
-    #[test]
-    fn trouble_is_faster_and_louder_than_peace_and_a_blow_is_heard() {
-        let mut calm = Music::new(5);
-        calm.set(Mood { harmony: 0.95, ..Mood::default() });
-        let mut hell = Music::new(5);
-        hell.set(Mood { harmony: 0.05, stage: 2, fire: 0.8, ..Mood::default() });
-        play(&mut calm, 30.0);
-        play(&mut hell, 30.0);
-        assert!(hell.step_seconds() < calm.step_seconds() * 0.8);
-        assert!(hell.tension > 0.85 && calm.tension < 0.2);
-        let (quiet, loud) = (loudness(&play(&mut calm, 8.0)), loudness(&play(&mut hell, 8.0)));
-        assert!(loud > quiet * 1.15, "{quiet} {loud}");
-        let before = loudness(&play(&mut calm, 0.6));
-        calm.sting(Sting::Boom);
-        assert!(loudness(&play(&mut calm, 0.6)) > before * 1.5);
-    }
-}
+mod tests;
