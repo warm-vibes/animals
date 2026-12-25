@@ -1,6 +1,7 @@
 //! The world kept running, on a thread of its own: ten ticks a second of the clock on the wall, a look every
-//! other tick, a stretch of the feed every two seconds, a save every minute; what viewers ask carried out between
-//! ticks; and when a world ends, a pause, and the next one.
+//! other tick, a stretch of the feed every two seconds, a save every minute, after every paid power and adoption,
+//! and when the server is told to stop; what viewers ask carried out between ticks; and when a world ends, a pause,
+//! and the next one.
 
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
@@ -11,6 +12,7 @@ use island_world::sky::{Sky as Weather, Spell};
 use island_world::{tell, Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -185,21 +187,50 @@ fn now_of(world: &World, seq: u64, first: u64) -> Now {
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
         menu: menu().into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
         sectors: world.open.len(),
+        ended: world.ended,
     }
 }
 
-fn answer(world: &mut World, director: &Director, ask: Ask) {
+/// Carries out what was asked. A paid power is answered only when the world that holds it is on the disk: the
+/// order is closed on that answer, and a restart must not find a world from before it.
+fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
     match ask {
-        Ask::Cast { power, kind, by, reply } => {
-            let done = if world.ended { Err("ended".to_owned()) } else { world.cast(power, kind, &by, director.focus()).map_err(|refused| format!("{refused:?}")) };
+        Ask::Cast { order, power, kind, by, reply } => {
+            // The same order again means its answer was lost or its save failed: it is saved again, never cast again.
+            let done = if !order.is_empty() && world.last_order == order {
+                Ok(())
+            } else if world.ended {
+                Err("ended".to_owned())
+            } else {
+                world.cast(power, kind, &by, director.focus()).map_err(|refused| format!("{refused:?}"))
+            };
+            if done.is_ok() {
+                world.last_order = order;
+                if !save(world, data) {
+                    // Left without an answer: whoever asked asks again, and only the save is tried again.
+                    return;
+                }
+            }
             let _ = reply.send(done);
+        }
+        Ask::Carried { order, reply } => {
+            if order.is_empty() || world.last_order != order {
+                let _ = reply.send(false);
+            } else if save(world, data) {
+                let _ = reply.send(true);
+            }
         }
         Ask::Vote { viewer, choice, reply } => {
             let _ = reply.send(world.vote(&viewer, choice));
         }
         Ask::Cheer { viewer, kind } => world.cheer(&viewer, kind),
         Ask::Adopt { viewer, shown, id, reply } => {
-            let _ = reply.send(world.adopt(&viewer, &shown, id));
+            let taken = world.adopt(&viewer, &shown, id);
+            if taken {
+                // A viewer told the animal is theirs finds it theirs after a restart too.
+                save(world, data);
+            }
+            let _ = reply.send(taken);
         }
     }
 }
@@ -208,7 +239,15 @@ fn seed_now() -> u64 {
     crate::hub::unix() ^ 0x1514_AD00
 }
 
-/// Runs the world for good. Never returns.
+/// The world that follows one that ended. It remembers the order the ended one carried out last: asked for again
+/// (its answer lost on the way to the book), that order is not carried out a second time in the new world.
+fn after(ended: &mut World, seed: u64) -> World {
+    let mut world = World::new(seed, ended.number + 1);
+    world.last_order = std::mem::take(&mut ended.last_order);
+    world
+}
+
+/// Runs the world until the server is told to stop; then the world is saved and this returns.
 pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
     let mut world = match std::fs::read(save_path(data)) {
         Err(_) => World::new(seed_now(), 1),
@@ -237,8 +276,15 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         } else if now - next > Duration::from_millis(500) {
             next = now;   // too far behind to catch up: the world is a little late, not in a hurry
         }
+        if hub.stop.load(Ordering::Relaxed) {
+            // Whatever is still asked is left unanswered, which is safe: a paid order not answered is asked again.
+            if save(&world, data) {
+                println!("world №{} saved; stopping", world.number);
+            }
+            return;
+        }
         while let Ok(ask) = asks.try_recv() {
-            answer(&mut world, &director, ask);
+            answer(&mut world, &director, data, ask);
         }
         world.step();
         let events = std::mem::take(&mut world.events);
@@ -266,10 +312,92 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if ended_for >= MOURNING {
             println!("world №{} ended in year {} · good {} ill {}", world.number, Weather::year(world.time), world.tally.good, world.tally.bad);
-            world = World::new(seed_now(), world.number + 1);
+            world = after(&mut world, seed_now());
             director = Director::new(&world);
             ended_for = 0.0;
             save(&world, data);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("island-run-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Asks the world for rain under an order's name: what it answered, or None when it gave no answer.
+    fn rain(world: &mut World, director: &Director, data: &Path, order: &str) -> Option<Result<(), String>> {
+        let (reply, mut heard) = oneshot::channel();
+        answer(world, director, data, Ask::Cast { order: order.to_owned(), power: Power::Rain, kind: None, by: "Вася".to_owned(), reply });
+        heard.try_recv().ok()
+    }
+
+    fn on_disk(data: &Path) -> World {
+        World::load(&std::fs::read(save_path(data)).expect("a save")).expect("a world")
+    }
+
+    #[test]
+    fn an_order_asked_twice_is_cast_once_and_is_on_the_disk_before_it_is_answered() {
+        let data = folder("twice");
+        std::fs::create_dir_all(&data).expect("a folder");
+        let mut world = World::new(7, 1);
+        let director = Director::new(&world);
+        assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
+        assert_eq!((world.tally.good, on_disk(&data).tally.good, on_disk(&data).last_order.as_str()), (1, 1, "a"), "answered, so on the disk");
+        assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())), "asked again it is still done");
+        assert_eq!(world.tally.good, 1, "and was not cast again");
+        assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())));
+        assert_eq!((world.tally.good, on_disk(&data).last_order.as_str()), (2, "b"));
+        // A world loaded after a restart knows the order too.
+        let mut loaded = on_disk(&data);
+        assert_eq!(rain(&mut loaded, &director, &data, "b"), Some(Ok(())));
+        assert_eq!(loaded.tally.good, 2);
+        let carried = |world: &mut World, order: &str| {
+            let (reply, mut heard) = oneshot::channel();
+            answer(world, &director, &data, Ask::Carried { order: order.to_owned(), reply });
+            heard.try_recv().ok()
+        };
+        assert_eq!((carried(&mut world, "b"), carried(&mut world, "a"), carried(&mut world, "")), (Some(true), Some(false), Some(false)));
+        // A refusal changes nothing and is answered at once.
+        world.ended = true;
+        assert_eq!(rain(&mut world, &director, &data, "c"), Some(Err("ended".to_owned())));
+        assert_eq!((world.last_order.as_str(), world.tally.good), ("b", 2));
+        assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())), "what was done before the end is still done");
+        let mut next = after(&mut world, 8);
+        assert_eq!((next.number, next.tally.good), (2, 0));
+        assert_eq!(rain(&mut next, &director, &data, "b"), Some(Ok(())));
+        assert_eq!(next.tally.good, 0, "nor is it cast in the world that follows");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_cast_that_cannot_be_saved_is_not_answered_and_asked_again_is_only_saved() {
+        let data = folder("unsaved");
+        let mut world = World::new(7, 1);
+        let director = Director::new(&world);
+        assert_eq!(rain(&mut world, &director, &data, "a"), None, "no folder to save into: no answer");
+        assert_eq!(world.tally.good, 1);
+        std::fs::create_dir_all(&data).expect("a folder");
+        assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
+        assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn told_to_stop_the_world_is_saved_and_its_thread_ends() {
+        let data = folder("stop");
+        std::fs::create_dir_all(&data).expect("a folder");
+        let (asks, asked) = std::sync::mpsc::channel();
+        let hub = Arc::new(Hub::new(asks));
+        hub.stop.store(true, Ordering::Relaxed);
+        run(&hub, &asked, &data);
+        assert_eq!(on_disk(&data).number, 1);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
