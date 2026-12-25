@@ -24,6 +24,7 @@ pub(crate) const fn cause(cause: Cause) -> &'static str {
         Cause::Sickness => "мор",
         Cause::Cold => "стужа",
         Cause::Meteor => "метеорит",
+        Cause::Heat => "зной",
     }
 }
 
@@ -50,6 +51,7 @@ const fn end(cause: Cause, female: bool) -> &'static str {
         Cause::Sickness => by(female, "её забрал мор", "его забрал мор"),
         Cause::Cold => by(female, "её забрала стужа", "его забрала стужа"),
         Cause::Meteor => by(female, "её накрыл метеорит", "его накрыл метеорит"),
+        Cause::Heat => by(female, "её сморил зной", "его сморил зной"),
     }
 }
 
@@ -159,7 +161,7 @@ mod tests {
         let mut events = Vec::new();
         for kind in Kind::ALL {
             for female in [true, false] {
-                for cause in [Cause::Age, Cause::Hunger, Cause::Thirst, Cause::Killed, Cause::Fire, Cause::Sickness, Cause::Cold, Cause::Meteor] {
+                for cause in [Cause::Age, Cause::Hunger, Cause::Thirst, Cause::Killed, Cause::Fire, Cause::Sickness, Cause::Cold, Cause::Meteor, Cause::Heat] {
                     for keepers in ["", "Аня", &shown] {
                         for by in [None, Some("Вася".to_owned())] {
                             events.push(Event::Obituary(Grave {

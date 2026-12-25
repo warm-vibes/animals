@@ -34,7 +34,7 @@ enum Word {
 
 impl Mark {
     /// Every mark but the plain one.
-    pub const RARE: [Self; MARKS - 1] = 
+    pub const RARE: [Self; MARKS - 1] =
         [Self::White, Self::Black, Self::Golden, Self::Giant, Self::Dwarf, Self::Swift, Self::Leggy, Self::Shaggy, Self::Glowing];
 
     #[must_use]

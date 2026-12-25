@@ -61,11 +61,26 @@ pub struct Card {
     pub dress: Dress,
 }
 
-/// A marking over a coat: its colour, and where it is: 1 the back, 2 the legs, 3 the head; 0 for none.
+/// A marking over a coat: its colour, and where it is: 1 the back, 2 the legs, 3 the head; 0 for none. Sent as those
+/// four numbers, since most of a kind may wear one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "[u8; 4]", into = "[u8; 4]")]
 pub struct Dress {
     pub colour: [u8; 3],
     pub pattern: u8,
+}
+
+impl From<[u8; 4]> for Dress {
+    fn from([red, green, blue, pattern]: [u8; 4]) -> Self {
+        Self { colour: [red, green, blue], pattern }
+    }
+}
+
+impl From<Dress> for [u8; 4] {
+    fn from(dress: Dress) -> Self {
+        let [red, green, blue] = dress.colour;
+        [red, green, blue, dress.pattern]
+    }
 }
 
 const fn dark(colour: &[u8; 3]) -> bool {

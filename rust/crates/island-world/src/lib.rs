@@ -1595,22 +1595,26 @@ mod tests {
     }
 
     #[test]
-    fn a_save_from_before_the_marks_and_the_saga_is_read_and_goes_on() {
+    fn a_save_from_before_the_marks_and_the_breeds_and_the_places_is_read_and_goes_on() {
         let mut world = a_full_world();
         for a in &mut world.animals {
             a.genes.mark = Mark::Plain;
         }
         let saved = world.save();
         let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
-        // Of every animal its mark and its tale, and of the world its saga.
-        assert_eq!(take_out(&mut all, &["mark", "tale", "saga"]), 2 * world.animals.len() + 1);
+        // Of every animal its mark, its tale and what it is beyond its build, and of the world its saga, places and breeds.
+        let since = ["mark", "tale", "nature", "nurture", "strain", "charmed_until", "saga", "places", "strains"];
+        assert_eq!(take_out(&mut all, &since), 6 * world.animals.len() + 3);
         let mut old = saved[..6].to_vec();
         rmp_serde::encode::write_named(&mut old, &all).expect("written as before");
         let mut back = World::load(&old).expect("an older save");
         assert_eq!((back.counts(), back.time, back.animals[0].ward.clone()), (world.counts(), world.time, world.animals[0].ward.clone()));
         assert!(back.animals.iter().all(|a| a.genes.mark == Mark::Plain && a.tale == saga::Tale::default()));
+        assert!(back.animals.iter().all(|a| a.genes.nature == traits::Nature::default() && a.nurture == 1.0 && a.strain == 0));
+        assert!(back.places == places::Places::default() && back.strains == strains::Strains::default());
         years(&mut back, 0.2);
         assert!(back.animals.len() > 50);
+        assert!(back.animals.iter().any(|a| a.genes.nature != traits::Nature::default()), "the young born since differ");
     }
 
     #[test]

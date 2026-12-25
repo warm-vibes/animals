@@ -51,6 +51,7 @@ pub enum Cause {
     Sickness,
     Cold,
     Meteor,
+    Heat,
 }
 
 /// What an animal has from its parents, each about 1: how fast, how far it senses, how little it needs, how
@@ -311,7 +312,7 @@ impl World {
             a.harm(cold * DT, Cause::Cold);
         }
         if heat > 0.0 {
-            a.harm(heat * DT, Cause::Thirst);
+            a.harm(heat * DT, Cause::Heat);
         }
         if sick {
             a.harm(1.6 * DT, Cause::Sickness);

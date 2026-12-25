@@ -221,7 +221,7 @@ impl Chronicle {
             Cause::Meteor => latest(&|c| c.power == Power::Meteor && since(c, FIRE_BLAME) && near(c)),
             Cause::Sickness => latest(&|c| c.power == Power::Plague && c.kind == Some(kind) && since(c, PLAGUE_BLAME)),
             Cause::Cold => latest(&|c| c.power == Power::Frost && since(c, FROST_BLAME)),
-            Cause::Thirst => latest(&|c| c.power == Power::Drought && since(c, DROUGHT_BLAME)),
+            Cause::Thirst | Cause::Heat => latest(&|c| c.power == Power::Drought && since(c, DROUGHT_BLAME)),
             Cause::Hunger => latest(&|c| (c.power == Power::Frost && since(c, FROST_BLAME)) || (c.power == Power::Drought && since(c, DROUGHT_BLAME))),
             Cause::Killed => self.packs.iter().rev().find(|(group, _, since)| pack != 0 && *group == pack && time - since <= PACK_BLAME).map(|(_, by, _)| by.clone()),
         }
