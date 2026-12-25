@@ -3,7 +3,9 @@
 use crate::animal::Cause;
 use crate::lines::Kin;
 use crate::lives::called;
+use crate::saga::Told;
 use crate::{Event, Stage, World};
+use island_core::Kind;
 
 /// The first letter a capital.
 #[must_use]
@@ -30,6 +32,43 @@ pub(crate) const fn cause(cause: Cause) -> &'static str {
 #[must_use]
 pub const fn of_a_line(event: &Event) -> bool {
     matches!(event, Event::LineBorn { .. } | Event::Obituary(_) | Event::Heir { .. } | Event::Woke { .. } | Event::LineWaits { .. })
+}
+
+/// An ending for a female or a male.
+const fn by<'a>(female: bool, hers: &'a str, his: &'a str) -> &'a str {
+    if female { hers } else { his }
+}
+
+/// What the saga's news say.
+fn saga(told: &Told) -> (String, &'static str) {
+    match told {
+        Told::Mutant { kind, mark, name, mother, .. } => {
+            let bore = if *kind == Kind::Grouse { "вывела" } else { "родила" };
+            (format!("{mother} {bore} {}: это {name}", mark.young(*kind)[1]), "good")
+        }
+        Told::Breed { kind, mark, count, .. } => (format!("Новая порода: {}, их уже {count}", mark.breed(*kind)), "gold"),
+        Told::Rules { kind, mark, .. } => (format!("{} берут верх: их уже треть", capital(&mark.breed(*kind))), "gold"),
+        Told::BreedGone { kind, mark, last, female } if !last.is_empty() => {
+            (format!("{} больше нет. Последн{} {last}", capital(&mark.of_breed(*kind)), by(*female, "ей была", "им был")), "bad")
+        }
+        Told::BreedGone { kind, mark, .. } => (format!("{} больше нет", capital(&mark.of_breed(*kind))), "bad"),
+        Told::Legend { was, title, deed, .. } => (format!("Легенда! {was} теперь {title}: {deed}"), "gold"),
+        Told::LegendDied { title, female, cause: why, .. } => (format!("Не стало легенды: {title}, {}. Остров {} помнит", cause(*why), by(*female, "её", "его")), "gold"),
+        Told::Duel { feud: false, names: [a, b], .. } => (format!("Гон! {a} и {b} бьются за стадо"), "plain"),
+        Told::Duel { feud: true, names: [a, b], .. } => (format!("Вражда стай: сошлись {a} и {b}"), "bad"),
+        Told::DuelWon { feud, winner: (_, winner, she), loser: (loser, _) } => {
+            let after = if *feud { "чужая стая отступает" } else { "стадо за ним" };
+            (format!("{winner} {} верх, {loser} бежит: {after}", by(*she, "взяла", "взял")), "good")
+        }
+        Told::Split { names: [a, b], .. } => (format!("Стая раскололась: {a} и {b} теперь враги"), "bad"),
+        Told::Trek { name, count, .. } => (format!("Пастбища голы. Великий переход: оленей {count}, ведёт {name}"), "plain"),
+        Told::Arrived { name, female, .. } => (format!("Дошли! {name} {} стадо к свежей траве", by(*female, "привела", "привёл")), "good"),
+        Told::Orphan { name, female, mother, .. } => (format!("{} {name}: {mother} не вернулась", by(*female, "Осиротела", "Осиротел")), "bad"),
+        Told::Grown { name, female, .. } => (format!("{name} {} без матери и {}", by(*female, "выросла", "вырос"), by(*female, "крепка", "крепок")), "good"),
+        Told::Rescue { fawn: (_, fawn, female), fox } => (format!("Олени встали стеной: {fox} бежит, {fawn} {}", by(*female, "цела", "цел")), "good"),
+        Told::Last { kind, name, .. } => (format!("{} {}: {name}", if *kind == Kind::Fox { "Осталась последняя" } else { "Остался последний" }, kind.life().one), "bad"),
+        Told::Returned { kind, mark, names: [a, b], .. } => (format!("Из тумана вернулись {}: {a} и {b}", mark.breed(*kind)), "good"),
+    }
 }
 
 /// What to say of an event and in what tone ("good", "bad", "gold", "hell", "plain"); None for the everyday.
@@ -75,6 +114,7 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
             };
             (format!("Радость в роду ({shown}): {name} и {count}: {first}{and}"), "good")
         }
+        Event::Saga(told) => saga(told),
         Event::End => ("Остров погиб. Рождается новый мир".to_owned(), "hell"),
         Event::Died { .. } | Event::Slept { .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
     })

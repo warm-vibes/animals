@@ -251,7 +251,7 @@ impl World {
                 Some(_) if 1 + a.co_keepers.len() < KEEPERS_AT_MOST => 10,
                 Some(_) => continue,
             };
-            let unfit = if a.grown() && a.age < a.kind.life().old_at { 0.0 } else { 1e6 };
+            let unfit = if a.grown() && !a.old() { 0.0 } else { 1e6 };
             let liking = match kin {
                 Kin::Child => a.age,
                 Kin::Kind => unfit + a.at.distance(place),

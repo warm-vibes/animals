@@ -10,11 +10,13 @@ mod legacy;
 pub mod lines;
 pub mod lives;
 pub mod power;
+pub mod saga;
 pub mod sky;
 pub mod tell;
 
 use animal::{Animal, Body, Cause, Doing, Genes};
 use island_core::land::{Cell, HEX_WAYS};
+use island_core::mark::{Mark, MARKS};
 use island_core::{Ground, Hex, Kind, Land, Rng, Sector, Vec2, CELL, HEX, HEX_INNER, SECTOR_CELLS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -45,6 +47,10 @@ const CELLS: usize = (SECTOR_CELLS * SECTOR_CELLS) as usize;
 /// many come. Long enough that an Ark is still the way to have them back today.
 const STRAYS_AFTER: u8 = 12;
 const STRAYS: usize = 4;
+/// The same for a kind that has died out: a year, and a pair of it comes back.
+const RETURN_AFTER: u8 = 4;
+/// A wolf pack larger than this parts, and the two are at feud.
+const PACK_AT_MOST: usize = 9;
 /// Who does what no viewer did.
 pub const NATURE: &str = "Природа";
 pub const VOTE: &str = "Голосование";
@@ -82,6 +88,7 @@ pub enum Event {
     Slept { key: String, shown: String },
     Woke { to: u32, key: String, shown: String, name: String, generation: u16 },
     LineWaits { key: String, shown: String, kind: Kind },
+    Saga(saga::Told),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +114,8 @@ pub(crate) struct Seen {
     pub resting: bool,
     pub grown_male: bool,
     pub sick: bool,
+    /// How easily it is seen and caught against a plain one of its kind: its mark, the snow and the hour.
+    pub shows: f32,
 }
 
 /// A hash for the small whole-number keys of the world's own maps, which are asked for every animal every tick.
@@ -165,7 +174,13 @@ pub(crate) struct Scratch {
     /// Whether each piece of land, by its number, has water to drink in a usual year.
     watered: Vec<bool>,
     pub counts: [u32; 5],
+    /// How many of each kind bear each mark.
+    pub marks: [[u32; MARKS]; 5],
+    /// Whether snow lies, and whether it is night: what a coat is seen against.
+    pub shade: (bool, bool),
     pub strikes: Vec<(u32, u32)>,
+    /// Prey whose hunter gave up this tick.
+    pub escaped: Vec<u32>,
     /// How much dry land is open, in sectors of it.
     pub land: f32,
 }
@@ -231,6 +246,9 @@ pub struct World {
     pub last_order: String,
     /// Mothers about to bear, and how many young each: kept with the world, so that what was promised is born.
     pub(crate) births: Vec<(u32, usize)>,
+    /// Breeds, legends and dramas under way.
+    #[serde(default)]
+    pub saga: saga::Saga,
     /// The open hexes: a place is open when its hex is, a cell when the hex its middle lies in is. None in a save
     /// from before them, whose open sectors are turned into them as it is loaded.
     #[serde(default)]
@@ -278,6 +296,7 @@ impl World {
             tally: Tally::default(),
             last_order: String::new(),
             births: Vec::new(),
+            saga: saga::Saga::default(),
             hexes: BTreeSet::new(),
             chronicle: chronicle::Chronicle::default(),
             lines: BTreeMap::new(),
@@ -715,7 +734,8 @@ impl World {
     /// A herd or pack grown too large parts in two, down its middle. The young stay in their mother's herd, so
     /// without this a kind would in time be one herd of hundreds, all drawn to one middle: a heap, not a herd.
     fn part_herds(&mut self) {
-        let Some((&group, &(_, middle, _))) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > 2 * Self::together(*kind)) else { return };
+        let most = |kind: Kind| if kind == Kind::Wolf { PACK_AT_MOST } else { 2 * Self::together(kind) };
+        let Some((&group, &(kind, middle, _))) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > most(*kind)) else { return };
         let across = Vec2::from_angle(group as f32);
         let mut side: Vec<(f32, u32)> = self.animals.iter().filter(|a| a.group == group).map(|a| ((a.at - middle).dot(across), a.id)).collect();
         side.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -723,6 +743,9 @@ impl World {
         let new = self.new_group();
         for a in self.animals.iter_mut().filter(|a| leaving.contains(&a.id)) {
             a.group = new;
+        }
+        if kind == Kind::Wolf {
+            self.pack_parted(group, new, middle);
         }
     }
 
@@ -771,6 +794,9 @@ impl World {
         s.groups.clear();
         s.hunts.clear();
         s.counts = [0; 5];
+        s.marks = [[0; MARKS]; 5];
+        let (snow, night) = (sky::Sky::season(self.time).0 == 3 || self.sky.weather() == sky::Spell::Snow, self.sky.night(self.time));
+        s.shade = (snow, night);
         for list in s.buckets.values_mut() {
             list.clear();
         }
@@ -783,10 +809,12 @@ impl World {
                 group: a.group,
                 running: matches!(a.doing, Doing::Hunt) && a.velocity.length_squared() > life.walk * life.walk * 1.4,
                 resting: a.doing == Doing::Rest,
-                weak: a.age < life.grown_at || a.age > life.old_at || a.health < 50.0 || a.sick_until > self.time,
+                weak: a.age < life.grown_at || a.old() || a.health < 50.0 || a.sick_until > self.time,
                 grown_male: !a.female && a.age >= life.grown_at,
                 sick: a.sick_until > self.time,
+                shows: a.genes.mark.seen(snow, night),
             });
+            s.marks[a.kind.index()][a.genes.mark.index()] += 1;
             s.by_id.insert(a.id, index as u32);
             s.counts[a.kind.index()] += 1;
             let bucket = ((a.at.x / BUCKET).floor() as i32, (a.at.y / BUCKET).floor() as i32);
@@ -908,6 +936,9 @@ impl World {
         if self.scratch.seen.len() != self.animals.len() {
             self.look();
         }
+        if second {
+            self.saga_step();
+        }
         let rates = self.sky.rates(self.time);
         let mut animals = std::mem::take(&mut self.animals);
         for a in &mut animals {
@@ -957,8 +988,9 @@ impl World {
         }
     }
 
-    /// The quiet way back for a kind that cannot go on by itself, died out or left with one sex: when it has
-    /// been so for years, a few strays of it walk in out of the mist with a spring. Not into a storm.
+    /// The quiet way back for a kind that cannot go on by itself. One that died out comes back as a pair a year
+    /// later; one left with a single sex waits years for a few strays. They walk in out of the mist with a
+    /// spring, and not into a storm.
     fn strays(&mut self, season: u8) {
         for kind in Kind::ALL {
             let (mut females, mut males) = (false, false);
@@ -973,10 +1005,16 @@ impl World {
             return;
         }
         for kind in Kind::ALL {
-            if self.unpaired[kind.index()] >= STRAYS_AFTER {
+            let waited = self.unpaired[kind.index()];
+            let gone = !self.animals.iter().any(|a| a.kind == kind);
+            if waited >= STRAYS_AFTER || (gone && waited >= RETURN_AFTER) {
                 self.unpaired[kind.index()] = 0;
                 let from = self.rim();
-                self.settle(kind, STRAYS, Some(from));
+                let first = self.animals.len();
+                self.settle(kind, if gone { 2 } else { STRAYS }, Some(from));
+                if gone {
+                    self.returned(kind, first);
+                }
                 self.look();
             }
         }
@@ -1078,12 +1116,14 @@ impl World {
                 let at = victim.at;
                 if let Some(&h) = self.scratch.by_id.get(&hunter) {
                     let hunter = &mut self.animals[h as usize];
+                    hunter.tale.kills = hunter.tale.kills.saturating_add(1);
                     hunter.doing = Doing::Eat;
                     hunter.goal = at;
                     hunter.prey = None;
                 }
             }
         }
+        self.settle_escapes();
     }
 
     fn settle_births(&mut self) {
@@ -1091,22 +1131,45 @@ impl World {
         for (mother, young) in births {
             let Some(&index) = self.scratch.by_id.get(&mother) else { continue };
             let m = self.animals[index as usize].clone();
-            let mut father = m.genes.clone();
-            let (mut sire, first) = (0, self.next_id);
+            let first = self.next_id;
+            // The winner of a rut comes before all others about. Then one of a coat seldom seen, gold always and
+            // the rest as often as not, until a third of the kind has it: so a new mark has its chance to spread,
+            // and none is carried by favour alone to the whole of a kind.
+            let taken = self.rng.chance(0.5);
+            let seldom = |mark: Mark| mark != Mark::Plain && (taken || mark == Mark::Golden) && self.bearers(m.kind, mark) * 3 < self.count(m.kind);
+            let (mut about, mut best) = (Vec::new(), 0);
             self.near(m.at, 2600.0, |seen| {
                 if seen.kind == m.kind
                     && seen.grown_male
                     && let Some(&f) = self.scratch.by_id.get(&seen.id)
                 {
-                    father = self.animals[f as usize].genes.clone();
-                    sire = seen.id;
+                    let male = &self.animals[f as usize];
+                    let worth = if male.tale.champion_until > self.time { 3 } else { 1 + u8::from(seldom(male.genes.mark)) };
+                    if worth > best {
+                        (best, about) = (worth, Vec::new());
+                    }
+                    if worth == best {
+                        about.push(f);
+                    }
                 }
             });
+            // Any of those: were it always the same one, a kind would soon be all of one blood.
+            let (sire, father) = if about.is_empty() {
+                (0, m.genes.clone())
+            } else {
+                let sire = &self.animals[about[self.rng.below(about.len())] as usize];
+                (sire.id, sire.genes.clone())
+            };
             for _ in 0..young {
                 let at = self.beside(m.at, 50.0);
-                let genes = Genes::child(&m.genes, &father, &mut self.rng);
+                let mut genes = Genes::child(&m.genes, &father, &mut self.rng);
+                if best == 3 {
+                    (genes.speed, genes.size) = ((genes.speed + 0.04).min(1.4), (genes.size + 0.04).min(1.4));
+                }
+                let new = self.mutates(&mut genes, m.kind);
                 let female = self.rng.chance(0.5);
-                self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                let id = self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                self.born(id, &m, new);
             }
             self.welcome(mother, sire, first);
             self.tally.born += young as u64;
@@ -1140,6 +1203,9 @@ impl World {
                 ward: a.ward.as_ref().map(|w| w.1.clone()),
             });
             mourned.push(a);
+        }
+        for a in &mourned {
+            self.mourn(a);
         }
         self.farewell(&mourned);
         self.bodies.retain(|b| b.meat > 1.0 && b.until > time);
@@ -1400,6 +1466,82 @@ mod tests {
         beast.moods.push(after::Mood::InLove("Уголёк".to_owned()));
         let new = rmp_serde::to_vec_named(&beast).expect("written");
         assert_eq!(rmp_serde::from_slice::<after::Beast>(&new).expect("the newer save"), beast);
+    }
+
+    /// Anything a save may hold, whatever it means: for taking out of one what an older server never wrote.
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        Yes(bool),
+        Whole(u64),
+        Signed(i64),
+        Number(f64),
+        Text(String),
+        Fields(Fields),
+        List(Vec<Any>),
+        // Last: an empty map would pass for nothing.
+        Nothing(()),
+    }
+
+    struct Fields(Vec<(Any, Any)>);
+
+    impl Serialize for Fields {
+        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            to.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Fields {
+        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            struct Pairs;
+            impl<'de> serde::de::Visitor<'de> for Pairs {
+                type Value = Fields;
+
+                fn expecting(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    to.write_str("fields by their names")
+                }
+
+                fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Fields, M::Error> {
+                    let mut pairs = Vec::new();
+                    while let Some(pair) = map.next_entry()? {
+                        pairs.push(pair);
+                    }
+                    Ok(Fields(pairs))
+                }
+            }
+            from.deserialize_map(Pairs)
+        }
+    }
+
+    fn take_out(from: &mut Any, names: &[&str]) -> usize {
+        match from {
+            Any::Fields(Fields(pairs)) => {
+                let before = pairs.len();
+                pairs.retain(|(name, _)| !matches!(name, Any::Text(name) if names.contains(&name.as_str())));
+                before - pairs.len() + pairs.iter_mut().map(|(_, value)| take_out(value, names)).sum::<usize>()
+            }
+            Any::List(list) => list.iter_mut().map(|one| take_out(one, names)).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_save_from_before_the_marks_and_the_saga_is_read_and_goes_on() {
+        let mut world = a_full_world();
+        for a in &mut world.animals {
+            a.genes.mark = Mark::Plain;
+        }
+        let saved = world.save();
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        // Of every animal its mark and its tale, and of the world its saga.
+        assert_eq!(take_out(&mut all, &["mark", "tale", "saga"]), 2 * world.animals.len() + 1);
+        let mut old = saved[..6].to_vec();
+        rmp_serde::encode::write_named(&mut old, &all).expect("written as before");
+        let mut back = World::load(&old).expect("an older save");
+        assert_eq!((back.counts(), back.time, back.animals[0].ward.clone()), (world.counts(), world.time, world.animals[0].ward.clone()));
+        assert!(back.animals.iter().all(|a| a.genes.mark == Mark::Plain && a.tale == saga::Tale::default()));
+        years(&mut back, 0.2);
+        assert!(back.animals.len() > 50);
     }
 
     #[test]
@@ -1682,16 +1824,14 @@ mod tests {
         let mut world = World::new(5, 1);
         world.animals.retain(|a| a.kind != Kind::Wolf && (a.kind != Kind::Fox || a.female));
         world.look();
-        let mut back = false;
+        let (mut back, mut both) = (false, false);
         for _ in 0..(f32::from(STRAYS_AFTER + 5) * SEASON / DT) as u32 {
             world.step();
-            back |= world.events.drain(..).any(|event| event == Event::Back(Kind::Wolf));
+            back |= world.events.drain(..).any(|event| matches!(event, Event::Saga(saga::Told::Returned { kind: Kind::Wolf, .. })));
+            both |= world.animals.iter().any(|a| a.kind == Kind::Wolf && a.female) && world.animals.iter().any(|a| a.kind == Kind::Wolf && !a.female);
         }
-        assert!(back && world.count(Kind::Wolf) >= 2, "{:?}", world.counts());
-        for kind in [Kind::Wolf, Kind::Fox] {
-            let males = world.animals.iter().filter(|a| a.kind == kind && !a.female).count();
-            assert!(males > 0, "{kind:?}: no male came");
-        }
+        assert!(back && both, "{:?}", world.counts());
+        assert!(world.animals.iter().any(|a| a.kind == Kind::Fox && !a.female), "no dog fox came");
         // The lightning of a hell tires a year after it broke; ill done by a viewer keeps it up.
         (world.stage, world.storm_until) = (Stage::Hell, world.time + 5.0);
         assert!(world.storm());

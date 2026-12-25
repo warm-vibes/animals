@@ -4,6 +4,7 @@
 pub mod feed;
 pub mod kinds;
 pub mod land;
+pub mod mark;
 pub mod names;
 pub mod noise;
 pub mod rng;
@@ -11,4 +12,5 @@ pub mod rng;
 pub use glam::Vec2;
 pub use kinds::Kind;
 pub use land::{Ground, Hex, Land, Sector, CELL, HEX, HEX_INNER, SECTOR, SECTOR_CELLS};
+pub use mark::Mark;
 pub use rng::Rng;

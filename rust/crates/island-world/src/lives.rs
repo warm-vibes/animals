@@ -353,7 +353,7 @@ impl World {
             ORPHAN
         } else if self.chronicle.nursing.contains(&a.id) {
             MOTHER
-        } else if a.age > a.kind.life().old_at {
+        } else if a.old() {
             ELDER
         } else {
             0

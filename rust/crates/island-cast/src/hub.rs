@@ -69,6 +69,8 @@ pub struct Now {
     pub next_vote: f32,
     pub menu: Vec<Item>,
     pub sectors: usize,
+    /// The breeds alive with their numbers, the largest first.
+    pub breeds: Vec<String>,
     /// The world has died and is shown a while before the next begins: nothing can be done to it.
     pub ended: bool,
 }

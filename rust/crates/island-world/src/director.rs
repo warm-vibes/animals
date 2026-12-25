@@ -2,12 +2,28 @@
 //! world, and goes to a hunt or a birth when nothing weightier is on.
 
 use crate::animal::Doing;
+use crate::saga::Told;
 use crate::tell::capital;
 use crate::{Event, Power, World};
 use island_core::{Kind, Land, Rng, Vec2};
+use std::collections::VecDeque;
 
 /// Farther than this the camera does not glide: it cuts.
 const CUT: f32 = 2400.0;
+/// How long a drama is held before another may take the camera, and how long one waits its turn before it is stale.
+const HELD: f64 = 7.0;
+const STALE: f64 = 14.0;
+
+/// A scene of the saga waiting for the camera.
+#[derive(Debug, Clone)]
+struct Scene {
+    id: u32,
+    wide: f32,
+    seconds: f32,
+    caption: String,
+    /// When it began.
+    from: f64,
+}
 
 #[derive(Debug, Clone)]
 pub struct Director {
@@ -18,8 +34,11 @@ pub struct Director {
     hold: Option<(Vec2, f32, f64)>,
     until: f64,
     since: f64,
-    /// How weighty the scene on is: 0 a stroll, 1 a birth, 2 a hunt.
+    /// How weighty the scene on is: 0 a stroll, 1 a birth, 2 a hunt, 3 a drama.
     weight: u8,
+    /// How near the animal followed is seen.
+    wide: f32,
+    waiting: VecDeque<Scene>,
     /// The camera leapt this tick.
     pub cut: bool,
     /// A caption to show, for so many seconds; taken by whoever shows it.
@@ -31,7 +50,7 @@ impl Director {
     #[must_use]
     pub fn new(world: &World) -> Self {
         let at = world.animals.first().map_or(Vec2::ZERO, |a| a.at);
-        Self { at, zoom: 1.0, follow: None, hold: None, until: 0.0, since: 0.0, weight: 0, cut: true, caption: None, rng: Rng::new(world.land.seed ^ 0xCA) }
+        Self { at, zoom: 1.0, follow: None, hold: None, until: 0.0, since: 0.0, weight: 0, wide: 1.0, waiting: VecDeque::new(), cut: true, caption: None, rng: Rng::new(world.land.seed ^ 0xCA) }
     }
 
     /// Where a power for a place would land now: what the camera looks at.
@@ -42,7 +61,44 @@ impl Director {
 
     fn scene(&mut self, world: &World, id: u32, weight: u8, seconds: f32, caption: String) {
         (self.follow, self.weight, self.since, self.until) = (Some(id), weight, world.time, world.time + f64::from(seconds));
+        self.wide = 1.0;
         self.caption = Some((caption, 7.0));
+    }
+
+    /// What of the saga is worth the camera: whom to stay with, how near, for how long, and what to write under it.
+    fn drama(world: &World, told: &Told) -> Option<Scene> {
+        let (id, wide, seconds, caption) = match told {
+            Told::Mutant { id, kind, mark, name, .. } => (*id, 1.35, 11.0, format!("Родился {}: {name}", mark.young(*kind)[0])),
+            Told::Breed { id, kind, mark, .. } => (*id, 0.9, 12.0, format!("Новая порода: {}", mark.breed(*kind))),
+            Told::Rules { id, kind, mark, .. } => (*id, 0.75, 12.0, format!("{} берут верх", capital(&mark.breed(*kind)))),
+            Told::Legend { id, title, deed, .. } => (*id, 1.3, 15.0, format!("Легенда: {title}, {deed}")),
+            Told::Duel { feud, ids, names: [a, b] } => (ids[0], 1.25, 14.0, format!("{}: {a} и {b}", if *feud { "Вражда стай" } else { "Гон" })),
+            Told::DuelWon { winner: (id, name, _), .. } => (*id, 1.15, 8.0, format!("Победа: {name}")),
+            Told::Split { id, names: [_, b] } => (*id, 0.75, 13.0, format!("Стая раскололась, {b} уводит своих")),
+            Told::Trek { id, name, count } => (*id, 0.66, 26.0, format!("Великий переход: оленей {count}, ведёт {name}")),
+            Told::Arrived { id, name, .. } => (*id, 0.8, 9.0, format!("{name} и стадо на свежей траве")),
+            Told::Orphan { id, name, .. } => (*id, 1.3, 15.0, format!("{name} без матери")),
+            Told::Grown { id, name, .. } => (*id, 1.1, 9.0, format!("{name}: сирота, а выстоял")),
+            Told::Rescue { fawn: (id, name, _), fox } => (*id, 1.2, 11.0, format!("Стадо закрывает собой: {name}. {fox} бежит")),
+            Told::Last { id, kind, name } => (*id, 1.2, 15.0, format!("{name}: больше {} нет", kind.life().of_many)),
+            Told::Returned { id, kind, mark, .. } => (*id, 1.1, 14.0, format!("Вернулись из тумана: {}", mark.breed(*kind))),
+            Told::BreedGone { .. } | Told::LegendDied { .. } => return None,
+        };
+        Some(Scene { id, wide, seconds, caption, from: world.time })
+    }
+
+    /// The saga's next scene, if the one on is lighter or has been held long enough. A fight's end follows the
+    /// fight at once.
+    fn turn(&mut self, world: &World) {
+        let time = world.time;
+        self.waiting.retain(|scene| time - scene.from < STALE && world.animals.iter().any(|a| a.id == scene.id));
+        if self.hold.is_none()
+            && (self.weight < 3 || time - self.since > HELD)
+            && let Some(scene) = self.waiting.pop_front()
+        {
+            self.scene(world, scene.id, 3, scene.seconds, scene.caption);
+            self.wide = scene.wide;
+        }
     }
 
     pub fn update(&mut self, world: &World, events: &[Event], dt: f32) {
@@ -63,7 +119,13 @@ impl Director {
                     self.hold = Some((Land::hex_middle(*hex), 0.4, time + 12.0));
                     self.follow = None;
                 }
-                Event::Chase { hunter, .. } if self.hold.is_none() && (self.weight < 2 || time - self.since > 12.0) => {
+                Event::Saga(Told::LegendDied { at, title, .. }) if self.hold.is_none() => {
+                    self.hold = Some((*at, 1.2, time + 9.0));
+                    self.follow = None;
+                    self.caption = Some((format!("Прощай, {title}"), 8.0));
+                }
+                Event::Saga(told) => self.waiting.extend(Self::drama(world, told)),
+                Event::Chase { hunter, .. } if self.hold.is_none() && self.weight < 3 && (self.weight < 2 || time - self.since > 12.0) => {
                     if let Some(a) = world.animals.iter().find(|a| a.id == *hunter) {
                         self.scene(world, *hunter, 2, 22.0, format!("Охота: {} {}", a.kind.life().one, a.name()));
                     }
@@ -82,9 +144,10 @@ impl Director {
         if self.hold.is_none() && (followed.is_none() || time > self.until) {
             self.next(world);
         }
+        self.turn(world);
         let (target, wide) = match (self.hold, self.follow.and_then(|id| world.animals.iter().find(|a| a.id == id))) {
             (Some((at, wide, _)), _) => (at, wide),
-            (None, Some(a)) => (a.at, 1.0),
+            (None, Some(a)) => (a.at, self.wide),
             (None, None) => (self.at, 1.0),
         };
         if target.distance(self.at) > CUT {
@@ -100,9 +163,12 @@ impl Director {
         if world.animals.is_empty() {
             return;
         }
+        let known: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| world.noted(a)).collect();
         let wards: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| a.ward.is_some()).collect();
         let pick = if !wards.is_empty() && self.rng.chance(0.3) {
             wards[self.rng.below(wards.len())]
+        } else if !known.is_empty() && self.rng.chance(0.4) {
+            known[self.rng.below(known.len())]
         } else {
             let wanted = [Kind::Deer, Kind::Fox, Kind::Wolf, Kind::Deer, Kind::Hare, Kind::Grouse, Kind::Wolf, Kind::Fox][self.rng.below(8)];
             let of_kind: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| a.kind == wanted).collect();

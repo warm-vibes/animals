@@ -383,6 +383,8 @@ impl World {
         for (a, grave) in dead.iter().zip(&graves) {
             let known = self.chronicle.oldest.get(&a.kind) == Some(&a.id) || self.chronicle.last.get(&a.kind) == Some(&a.id);
             let kept = a.ward.is_some();
+            // The end of a legend is told in its own words.
+            let known = known && a.tale.title.is_empty();
             if kept || known {
                 self.note(Deed::Died(a.cause), a.at, a.kind, a.id, &grave.name, grave.by.clone());
             }

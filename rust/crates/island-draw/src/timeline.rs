@@ -58,6 +58,8 @@ pub struct Timeline {
     pub follow: Option<u32>,
     /// The herds as last told: `[x, y, kind, how many]`.
     pub herds: Vec<[i32; 4]>,
+    /// The breeds alive, in words, the largest first.
+    pub breeds: Vec<String>,
     stretches: VecDeque<Laid>,
     said: VecDeque<Said>,
     flashes: VecDeque<(f32, Vec2)>,
@@ -77,6 +79,7 @@ impl Timeline {
         let from = self.laid;
         (self.seed, self.number, self.mood, self.stage, self.counts, self.follow) = (beat.seed, beat.number, beat.mood, beat.stage, beat.counts, beat.follow);
         self.sky = beat.sky.clone();
+        self.breeds.clone_from(&beat.breeds);
         self.open = beat.open.iter().copied().collect();
         // A hex opens somewhere within the stretch. Its mist lifts from the stretch's end, when a camera sent to it
         // is there and the ground under it has been painted.
