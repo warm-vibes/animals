@@ -1,5 +1,7 @@
 // The admins' desk under the «Эфир» sheet: what each power costs, the Twitch channel whose chat votes, the
-// Telegram channel the island posts to, the evening letters, and how far the week's newcomers have come. `post` asks the server, `toast` says a line to the admin.
+// Telegram channel the island posts to, the evening letters, the rate of TON, and how far the week's newcomers have come. `post` asks the server, `toast` says a line to the admin.
+
+import { tonDesk } from './ton.js'
 
 const make = (tag, text = '', name = '') => { const e = document.createElement(tag); e.textContent = text; e.className = name; return e }
 const PLACES = { ch_pin: 'Закреп', '': 'Сами', tv: 'Видео', web: 'Сайт', r: 'Друзья' }
@@ -57,5 +59,7 @@ export async function openDesk(box, post, toast) {
   for (const f of now.places) row([place(f.src), ...steps(f)], 'td')
   row(['Все', ...steps(now.all)], 'th')
 
-  box.append(make('h2', 'Цены'), list, more, save, make('h2', 'Чат Twitch'), told, channel, join, make('h2', 'Канал'), paper, posts, name, tie, make('h2', 'Письма'), letters, evenings, make('h2', 'Новые за неделю'), table)
+  box.append(make('h2', 'Цены'), list, more, save, make('h2', 'Чат Twitch'), told, channel, join, make('h2', 'Канал'), paper, posts, name, tie, make('h2', 'Письма'), letters, evenings)
+  tonDesk(box, now.ton, post, toast)
+  box.append(make('h2', 'Новые за неделю'), table)
 }

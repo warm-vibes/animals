@@ -166,7 +166,7 @@ pub enum Moment {
 
 /// Whether Telegram could make a link of something in these words: a channel's post is read by all, and a place
 /// in it for an address is not for sale.
-fn linked(text: &str) -> bool {
+pub(crate) fn linked(text: &str) -> bool {
     let dotted = text.match_indices('.').any(|(at, _)| text[at + 1..].starts_with(char::is_alphanumeric));
     dotted || text.contains(['@', '/', '#', '$'])
 }

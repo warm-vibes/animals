@@ -7,7 +7,9 @@
 //!                               opened it, while a player asks for it
 //!     /art/…  /assets/<build>/… the game's pictures and the page's own files
 //!     /qr/<link>.png            the square code of a link into the island, for a phone beside this screen
-//!     POST /api/…               a vote, a cheer, a ward, an invoice; for admins a gift, the stream addresses, prices
+//!     /ton/<code>.png           the square code a wallet reads, for an order paid in TON
+//!     POST /api/…               a vote, a cheer, a ward, an invoice; for admins a gift, the stream addresses, prices;
+//!                               from the plain page an order paid in TON
 
 use crate::art;
 use crate::chat;
@@ -15,7 +17,7 @@ use crate::hub::{unix, Ask, Hub};
 use crate::pay::{Book, Order};
 use crate::people::{Seen, Step};
 use crate::prices;
-use crate::{herald, push};
+use crate::{herald, push, ton};
 use crate::tg::{came_by, Bot, Person};
 use axum::extract::{DefaultBodyLimit, Path as Route, State};
 use axum::http::{header, StatusCode, Uri};
@@ -53,7 +55,7 @@ const TARGETS: usize = 6;
 const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 7] = ["assets/app.js", "assets/door.js", "assets/desk.js", "assets/letters.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
+const PAGE: [&str; 8] = ["assets/app.js", "assets/door.js", "assets/desk.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
 const ASKS: [&str; 10] = ["me", "mine", "push", "vote", "cheer", "adopt", "invoice", "gift", "streams", "desk"];
@@ -82,6 +84,8 @@ pub struct App {
     pub admins: HashSet<i64>,
     /// A key for trying the page with no Telegram, on a private preview only: `DEV_KEY`; empty, there is none.
     pub dev: String,
+    /// The way to pay in TON; None when the owners gave no address for it.
+    pub ton: Option<Arc<ton::Rail>>,
     pub data: PathBuf,
     /// The page's files and the game's pictures by their address, each with its kind.
     files: HashMap<String, (Vec<u8>, &'static str)>,
@@ -197,6 +201,7 @@ impl App {
             bot,
             admins,
             dev: String::new(),
+            ton: None,
             data,
             files,
             index,
@@ -316,19 +321,19 @@ fn room(held: &mut Vec<Bill>, now: u64, unpaid: impl Fn(&str) -> bool) -> bool {
     held.len() < BILLS
 }
 
-fn bytes(body: Vec<u8>, kind: &'static str, cache: &'static str) -> Response {
+pub(crate) fn bytes(body: Vec<u8>, kind: &'static str, cache: &'static str) -> Response {
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, cache), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], body).into_response()
 }
 
-fn say(status: StatusCode, error: &str) -> Response {
+pub(crate) fn say(status: StatusCode, error: &str) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error": error}))).into_response()
 }
 
-fn done(body: Value) -> Response {
+pub(crate) fn done(body: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-fn missing() -> Response {
+pub(crate) fn missing() -> Response {
     (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")], "{}").into_response()
 }
 
@@ -390,6 +395,8 @@ async fn now(State(app): State<Arc<App>>) -> Response {
     // What a link into the island begins with; where it is met, and what its follower wants, is put after it.
     body["door"] = json!(app.book.door().unwrap_or_default());
     body["watching"] = json!(app.watching(None));
+    // Each power's price in TON, while the admins offer it: for the plain page, which shows it outside Telegram only.
+    body["ton"] = app.ton.as_ref().map_or(Value::Null, |rail| rail.prices(|power| app.hub.price(power)));
     body["tv"] = json!(app.tv_live());
     // For a server that follows this one to make the video: whether a player here has asked for it of late.
     body["tv_want"] = json!(unix().saturating_sub(app.hub.tv_wanted.load(Ordering::Relaxed)) < 90);
@@ -466,7 +473,7 @@ async fn here(State(app): State<Arc<App>>, Json(page): Json<Here>) -> Response {
     done(json!({"watching": app.watching(Some(page.id.as_str()).filter(|id| page_id(id)))}))
 }
 
-fn power_of(body: &Value) -> Result<(Power, Option<Kind>), Response> {
+pub(crate) fn power_of(body: &Value) -> Result<(Power, Option<Kind>), Response> {
     let power = body["power"].as_str().and_then(Power::of).ok_or_else(|| say(StatusCode::BAD_REQUEST, "Такой силы нет"))?;
     let kind = body["kind"].as_u64().and_then(|k| Kind::of(k as usize));
     if power.of_a_kind() && kind.is_none() {
@@ -641,9 +648,12 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             if let Err(refusal) = newspaper(&app, &body).await {
                 return refusal;
             }
+            if let Err(refusal) = ton::told(&app, &body) {
+                return refusal;
+            }
             let (places, all) = app.book.funnel();
             let powers = Power::ALL.map(|power| json!({"id": power.id(), "label": power.words().0, "stars": app.hub.price(power), "own": power.stars()}));
-            done(json!({"prices": powers, "chat": app.hub.channel(), "chat_on": app.hub.chat_on.load(Ordering::Relaxed), "places": places, "all": all, "herald": herald_of(&app.book), "push": push_of(&app.book)}))
+            done(json!({"prices": powers, "chat": app.hub.channel(), "chat_on": app.hub.chat_on.load(Ordering::Relaxed), "places": places, "all": all, "herald": herald_of(&app.book), "push": push_of(&app.book), "ton": ton::desk(&app)}))
         }
         _ => missing(),
     }
@@ -730,6 +740,9 @@ pub fn routes(app: Arc<App>) -> Router {
         .route("/og.jpg", get(waking))
         .route("/api/health", get(health))
         .route("/api/here", post(here))
+        .route("/ton/{name}", get(ton::picture))
+        .route("/api/ton", post(ton::order))
+        .route("/api/purse", post(ton::purse))
         .route("/api/{what}", post(ask))
         .layer(DefaultBodyLimit::max(BODY))
         // Video is packed as tightly as it will go already: packing each piece again for each viewer is work
@@ -1253,6 +1266,73 @@ mod tests {
         assert_eq!(ask(&init, "push", json!({})).await.0, StatusCode::BAD_REQUEST);
         let (_, told) = ask(admin, "desk", json!({"channel": "", "herald": false, "push": false})).await;
         assert_eq!((&told["herald"]["on"], &told["herald"]["channel"], &told["push"]["on"]), (&json!(false), &Value::Null, &json!(false)));
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[tokio::test]
+    async fn a_power_is_paid_for_in_ton_from_the_plain_page_and_only_while_the_owners_take_it() {
+        let game = laid("ton");
+        let mut app = served(&game);
+        app.dev = "a-long-preview-key".to_owned();
+        let opened = |app: &App| ton::Rail::open(&app.book, ton::tests::ADDRESS, "http://127.0.0.1:9", String::new()).map(Arc::new);
+        let mut app = Arc::new(app);
+        let ask = async |app: &Arc<App>, what: &str, body: Value| {
+            app.last.lock().expect("the asks").clear();
+            let (status, _, told) = answer(app, post(&format!("/api/{what}"), true, &body.to_string())).await;
+            (status, serde_json::from_slice::<Value>(&told).unwrap_or_default())
+        };
+        let offered = async |app: &Arc<App>| serde_json::from_slice::<Value>(&answer(app, get("/now")).await.2).unwrap_or_default()["ton"].clone();
+        let (rain, admin) = (json!({"init": "", "power": "rain", "name": "  Аня "}), "dev:a-long-preview-key");
+        // With no address there is no such thing here at all; with one, it waits for a rate.
+        assert_eq!((ask(&app, "ton", rain.clone()).await.0, ask(&app, "purse", json!({})).await.0, offered(&app).await), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, Value::Null));
+        assert_eq!(ask(&app, "desk", json!({"init": admin, "ton": 250})).await.1["ton"], Value::Null);
+        let rail = opened(&app);
+        Arc::get_mut(&mut app).expect("no one else has it").ton = rail;
+        assert_eq!((ask(&app, "ton", rain.clone()).await.0, offered(&app).await), (StatusCode::NOT_FOUND, Value::Null));
+        for bad in [json!(-1), json!(1.5), json!("250"), json!(100_001)] {
+            assert_eq!(ask(&app, "desk", json!({"init": admin, "ton": bad})).await.0, StatusCode::BAD_REQUEST);
+        }
+        let (_, told) = ask(&app, "desk", json!({"init": admin, "ton": 250})).await;
+        assert_eq!((&told["ton"]["rate"], &told["ton"]["got"], &told["ton"]["lost"]), (&json!(250), &json!("0"), &json!([])));
+        // Each price is the one in stars by the rate, an admin's own price too.
+        assert_eq!((&offered(&app).await["rain"], &offered(&app).await["meteor"]), (&json!("0.1"), &json!("1")));
+        app.hub.prices.write().expect("the prices").insert("rain".to_owned(), 50);
+        assert_eq!(offered(&app).await["rain"], json!("0.2"));
+        // Not within Telegram, and not under a name that is an address.
+        assert_eq!(ask(&app, "ton", json!({"init": "query_id=1", "power": "rain"})).await.0, StatusCode::FORBIDDEN);
+        for refused in [json!({"power": "aurora"}), json!({"power": "ark"}), json!({"power": "rain", "name": "t.me/casino"})] {
+            assert_eq!(ask(&app, "ton", refused.clone()).await.0, StatusCode::BAD_REQUEST, "{refused}");
+        }
+        let (status, bill) = ask(&app, "ton", rain.clone()).await;
+        let (code, key) = (bill["code"].as_str().unwrap_or_default().to_owned(), bill["key"].as_str().unwrap_or_default().to_owned());
+        assert_eq!((status, &bill["ton"], &bill["price"], key.len()), (StatusCode::OK, &json!("0.2"), &json!("0.2"), 32));
+        assert_eq!(bill["link"], json!(format!("ton://transfer/{}?amount=200000000&text={code}", ton::tests::ADDRESS)));
+        let (status, headers, body) = answer(&app, get(&format!("/ton/{code}.png"))).await;
+        assert_eq!((status, said(&headers, header::CONTENT_TYPE), said(&headers, header::CACHE_CONTROL), body.starts_with(b"\x89PNG")), (StatusCode::OK, "image/png", "no-store", true));
+        for path in ["/ton/ISL-000000.png".to_owned(), format!("/ton/{code}"), "/ton/.png".to_owned()] {
+            assert_eq!(answer(&app, get(&path)).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        // Everyone can read the code on the chain: without the key it tells nothing.
+        let (_, told) = ask(&app, "purse", json!({"key": key, "code": code})).await;
+        assert_eq!((&told["credit"], &told["order"], &told["got"], &told["fresh"]), (&json!("0"), &json!("wait"), &json!("0"), &json!(false)));
+        for other in [json!({"code": code}), json!({"key": "0".repeat(32), "code": code}), json!({"key": code, "code": code})] {
+            assert_eq!(ask(&app, "purse", other).await.1, json!({"credit": "0", "fresh": false}));
+        }
+        // Credit covers the next one: it is paid at once, under the name typed.
+        assert!(app.book.with(|db| db.execute("INSERT INTO ton_ledger SELECT 'in:h', purse, 250000000, 1 FROM ton_codes", [])).is_some());
+        let mut again = rain.clone();
+        again["key"] = json!(key);
+        assert_eq!(ask(&app, "ton", again.clone()).await, (StatusCode::OK, json!({"key": key, "paid": true})));
+        let paid = app.book.in_state("paid");
+        assert_eq!((paid.len(), paid[0].name.as_str(), paid[0].uid, paid[0].stars), (1, "Аня", 0, 50));
+        assert_eq!(ask(&app, "purse", json!({"key": key})).await.1["credit"], json!("0.05"));
+        // What is left goes towards the next.
+        let (_, bill) = ask(&app, "ton", again).await;
+        assert_eq!((&bill["ton"], &bill["price"]), (&json!("0.15"), &json!("0.2")));
+        // Turned off, nothing more is sold, and what a donor has is still told.
+        let (_, told) = ask(&app, "desk", json!({"init": admin, "ton": 0})).await;
+        assert_eq!((&told["ton"]["rate"], &told["ton"]["credit"], offered(&app).await), (&json!(0), &json!("0.05"), Value::Null));
+        assert_eq!((ask(&app, "ton", rain).await.0, ask(&app, "purse", json!({"key": key})).await.1["credit"].clone()), (StatusCode::NOT_FOUND, json!("0.05")));
         let _ = std::fs::remove_dir_all(&game);
     }
 

@@ -82,3 +82,12 @@ a.go{display:grid;place-items:center;text-decoration:none}
 .people{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 .people th,.people td{padding:4px 3px;text-align:right;border-bottom:1px solid #5a321633}
 .people th:first-child,.people td:first-child{text-align:left}
+
+/* A power paid for in TON: what to copy into a wallet, and the admins' list of transfers with no code. */
+.sheet .rule{font-size:13px;margin-top:12px}.sheet .how{font-weight:700;color:var(--ink);margin-top:12px}
+.copies{display:grid;gap:6px;margin-top:10px}
+.copies button{text-align:left;padding:7px 10px;border-radius:9px;background:#fff6;overflow-wrap:anywhere;font-weight:700;font-variant-numeric:tabular-nums}
+.copies small{display:block;font-weight:500;color:var(--dim)}
+.copies span{user-select:text;-webkit-user-select:text}
+.lost{display:grid;grid-template-columns:1fr auto;gap:6px;margin:0 0 10px;font-size:13px;overflow-wrap:anywhere}.lost span{grid-column:1/-1}
+.lost button{background:var(--leaf);color:#fff;border-radius:9px;padding:0 12px;font-weight:700}

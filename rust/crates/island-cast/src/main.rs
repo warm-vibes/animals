@@ -6,7 +6,9 @@
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
 //! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`;
 //! `TWITCH_CHANNEL`, the channel whose chat votes, and `CHANNEL_ID`, the Telegram channel the bot posts to, each
-//! until the admins name one in the «Эфир» sheet.
+//! until the admins name one in the «Эфир» sheet; `TON_ADDRESS`, the owners' TON address, with which the plain page
+//! also takes TON once the admins set a rate, and `TON_API` and `TON_API_KEY`, the indexer that is asked what came
+//! there (toncenter's, with no key, unless named).
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
@@ -26,6 +28,7 @@ mod prices;
 mod push;
 mod run;
 mod tg;
+mod ton;
 mod video;
 mod wards;
 mod web;
@@ -149,10 +152,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             *wards = wards::Wards::from(book.tales());
         }
     }
+    // A follower has no part in money, this kind included.
+    let rail = if follow.is_empty() { ton::Rail::open(&book, &var("TON_ADDRESS", ""), &var("TON_API", ""), var("TON_API_KEY", "")).map(Arc::new) } else { None };
     let told: Vec<i64> = admins.iter().copied().collect();
     let (cards, asked_for) = mpsc::sync_channel(4);
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
     app.dev = dev;
+    app.ton = rail.clone();
     if !app.dev.is_empty() {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");
     }
@@ -171,7 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (hub, data, game, book, origin, fallen) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone(), fallen.clone());
         // Asked while video runs, not once here: the way in is in the book only after the bot's first word with
         // Telegram, which is later than this.
-        let invite = move || book.door().map_or_else(|| origin.clone(), |door| format!("{door}tv"));
+        let invite = move || ton::way(&book, &origin, hub::unix()).unwrap_or_else(|| book.door().map_or_else(|| origin.clone(), |door| format!("{door}tv")));
         std::thread::Builder::new().name("video".into()).spawn(move || {
             let _side = Side("video", fallen);
             video::run(&hub, &data, &game, &invite);
@@ -192,6 +198,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             tokio::spawn(chat::run(hub.clone()));
             // Nor are the letters and the channel's posts.
             tokio::spawn(push::run(hub.clone(), book.clone()));
+            if let Some(rail) = rail {
+                tokio::spawn(ton::run(book.clone(), rail));
+            }
             if !bot.off() {
                 tokio::spawn(herald::run(herald::Herald::new(hub.clone(), book.clone(), cards, &data)));
                 tokio::spawn(outbox::run(hub.clone(), outbox::Carrier::new(book.clone(), bot.clone(), &origin, &data)));

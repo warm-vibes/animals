@@ -13,7 +13,7 @@
 
 use crate::hub::{unix, Ask, Hub, Now};
 use crate::people::{self, Seen};
-use crate::{herald, outbox, push};
+use crate::{herald, outbox, push, ton};
 use crate::tg::{came_by, name_of, Bot};
 use island_core::Kind;
 use island_world::Power;
@@ -89,6 +89,15 @@ pub struct Book {
     read_only: bool,
 }
 
+/// Writes a new order into the book in this state; one already "paid" is paid now.
+pub(crate) fn insert(db: &Connection, order: &Order, state: &str, now: f64) -> rusqlite::Result<usize> {
+    let kind = order.kind.map(|k| k.to_string()).unwrap_or_default();
+    db.execute(
+        "INSERT INTO orders (id, uid, name, power, species, stars, state, gift, made, paid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![order.id, order.uid, order.name, order.power, kind, order.stars, state, order.gift, now, (state == "paid").then_some(now)],
+    )
+}
+
 impl Book {
     /// The book at `path`; made when it is not there, with the earlier server's rows kept.
     ///
@@ -105,11 +114,12 @@ impl Book {
              CREATE TABLE IF NOT EXISTS payments (charge TEXT PRIMARY KEY, order_id TEXT, uid INTEGER, stars INTEGER, at REAL);
              -- Payments an earlier server wrote with their orders only: Telegram may yet tell of one again.
              INSERT OR IGNORE INTO payments (charge, order_id, uid, stars, at)
-                 SELECT charge, id, uid, stars, COALESCE(paid, made, 0) FROM orders WHERE charge IS NOT NULL AND charge <> '';",
+                 SELECT charge, id, uid, stars, COALESCE(paid, made, 0) FROM orders WHERE charge IS NOT NULL AND charge <> '' AND charge NOT LIKE 'ton:%';",
         )?;
         db.execute_batch(people::TABLE)?;
         db.execute_batch(outbox::TABLE)?;
         db.execute_batch(push::TABLE)?;
+        db.execute_batch(ton::TABLE)?;
         // Making tables that are there already writes nothing, and a file that is read-only still opens: this
         // is the one real write that shows the book can be written.
         db.execute("INSERT INTO kv VALUES ('boot', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [unix().to_string()])?;
@@ -134,16 +144,7 @@ impl Book {
 
     /// A new order; a gift is as good as paid.
     pub fn make(&self, order: &Order) -> bool {
-        let state = if order.gift { "paid" } else { "new" };
-        let kind = order.kind.map(|k| k.to_string()).unwrap_or_default();
-        let now = unix() as f64;
-        self.with(|db| {
-            db.execute(
-                "INSERT INTO orders (id, uid, name, power, species, stars, state, gift, made, paid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![order.id, order.uid, order.name, order.power, kind, order.stars, state, order.gift, now, order.gift.then_some(now)],
-            )
-        })
-        .is_some()
+        self.with(|db| insert(db, order, if order.gift { "paid" } else { "new" }, unix() as f64)).is_some()
     }
 
     /// An invoice not paid yet and still young enough to be paid, if there is one.
@@ -289,9 +290,10 @@ impl Book {
         self.with(|db| db.execute("DELETE FROM orders WHERE state='new' AND made < ?1", [before])).unwrap_or(0)
     }
 
-    /// Stars paid for powers carried out, and how many such orders: what the world has earned.
+    /// Stars paid for powers carried out, and how many such orders: what the world has earned. What was paid for
+    /// in TON has its price in stars too, but no star came for it: it is counted apart, by `ton`.
     pub fn earned(&self) -> (u64, u64) {
-        self.with(|db| db.query_row("SELECT COALESCE(SUM(stars),0), COUNT(*) FROM orders WHERE state='done' AND gift=0", [], |row| Ok((row.get(0)?, row.get(1)?)))).unwrap_or((0, 0))
+        self.with(|db| db.query_row("SELECT COALESCE(SUM(stars),0), COUNT(*) FROM orders WHERE state='done' AND gift=0 AND COALESCE(charge, '') NOT LIKE 'ton:%'", [], |row| Ok((row.get(0)?, row.get(1)?)))).unwrap_or((0, 0))
     }
 
     pub fn get(&self, key: &str) -> Option<String> {
@@ -304,7 +306,8 @@ impl Book {
     }
 }
 
-const fn why(refused: &str) -> &'static str {
+/// Why the world refused a power, by the word kept with its order.
+pub(crate) const fn why(refused: &str) -> &'static str {
     match refused.as_bytes() {
         b"NoneLeft" => "этого вида на острове уже нет",
         b"NoLand" => "для неё здесь нет земли",
@@ -549,6 +552,12 @@ async fn give_back(book: &Book, bot: &Bot, admins: &[i64], owed: &mut HashMap<St
     for order in book.in_state("back") {
         if order.gift {
             close(book, &order.id, "refunded", "gift").await;
+            continue;
+        }
+        if order.charge.as_ref().is_some_and(|charge| charge.starts_with(ton::CHARGE)) {
+            // No stars were paid and no coins can be sent: the price is its donor's to spend again.
+            written(&order.id, "refunded", || book.ton_back(&order.id)).await;
+            println!("order {} is back in its donor's credit: {}", order.id, book.reason(&order.id));
             continue;
         }
         if owed.get(&order.id).is_some_and(|debt| Instant::now() < debt.next) {
@@ -1429,6 +1438,29 @@ pub(crate) mod tests {
             let to = |who: i64| telegram.sent("sendMessage").iter().filter(|body| body["chat_id"] == who).count();
             assert_eq!((to(1), to(7), to(8)), (1, 1, 1));
         });
+    }
+
+    #[test]
+    fn a_power_paid_in_ton_and_refused_is_its_donors_credit_and_telegram_is_not_asked() {
+        let (book, path) = shared("ton");
+        for id in ["yes", "no"] {
+            assert!(book.make(&Order { uid: 0, ..order(id, false) }));
+            sql(&book, &format!("UPDATE orders SET state='paid', paid=1, charge='ton:{id}' WHERE id='{id}'; INSERT INTO ton_ledger VALUES ('in:{id}', 'anya', 50, 1), ('pay:{id}', 'anya', -50, 1)"));
+        }
+        let credit = || book.with(|db| db.query_row("SELECT SUM(nano) FROM ton_ledger WHERE purse='anya'", [], |row| row.get::<_, i64>(0))).expect("a sum");
+        let (hub, cast) = world(|order| Some(if order == "yes" { Ok(()) } else { Err("NoLand".to_owned()) }));
+        wait(async {
+            let telegram = Telegram::new(|_, _| Ok(json!(true))).await;
+            let mut waiting = None;
+            carry_out(&hub, &book, &mut waiting).await;
+            assert_eq!((credit(), state(&book, "yes").as_str(), state(&book, "no").as_str()), (0, "done", "back"));
+            for _ in 0..2 {
+                give_back(&book, &telegram.bot, &[1], &mut HashMap::new()).await;
+            }
+            assert!(telegram.calls.lock().expect("the calls").is_empty(), "no stars to give back, and no one there to tell");
+        });
+        assert_eq!((credit(), state(&book, "no").as_str(), book.reason("no").as_str(), cast.try_iter().count()), (50, "refunded", "NoLand", 2));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

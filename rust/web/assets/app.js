@@ -4,6 +4,7 @@ import init, { Viewer } from './island_web.js'
 import { openDoor, wanted } from './door.js'
 import { openDesk } from './desk.js'
 import { startLetters } from './letters.js'
+import { openTon, takesTon } from './ton.js'
 
 // A private preview may be tried with no Telegram: its address ends with #dev=<its key>, kept for the next visit.
 let devKey = (location.hash.match(/dev=([\w-]+)/) || [])[1] || ''
@@ -196,11 +197,13 @@ function openItem(it, chosen) {
   box.innerHTML = '<h2></h2><p></p>'; box.children[0].textContent = it.label; box.children[1].textContent = it.note
   const go = document.createElement('button'); go.className = 'go' + (it.good ? '' : ' ill'); go.textContent = `${it.good ? 'Сделать' : 'Устроить'} за ${it.stars} ⭐`
   const free = document.createElement('button'); free.className = 'go'; free.textContent = 'Бесплатно (админ)'
+  // On the plain page alone, and nowhere within Telegram: there the island is paid for in Stars.
+  const coin = document.createElement('button'); coin.className = 'go'; coin.textContent = 'Криптой'; coin.onclick = () => openTon(sheet, state, it, kind, toast)
   if (it.of_a_kind) { const kinds = document.createElement('div'); kinds.className = 'kinds'
     state.kinds.forEach((k, n) => { const b = document.createElement('button'), i = document.createElement('i')
       i.style.backgroundImage = `url(/art/${k.art}_atlas.png)`; b.append(i, k.many); b.disabled = it.id !== 'ark' && !state.counts[n]
-      b.onclick = () => { kind = n; for (const o of kinds.children) o.classList.toggle('on', o === b); go.disabled = free.disabled = false }; kinds.append(b) })
-    box.append(kinds); go.disabled = !!tg; free.disabled = true; if (kinds.children[chosen]) kinds.children[chosen].click() }
+      b.onclick = () => { kind = n; for (const o of kinds.children) o.classList.toggle('on', o === b); go.disabled = free.disabled = coin.disabled = false }; kinds.append(b) })
+    box.append(kinds); go.disabled = !!tg; free.disabled = coin.disabled = true; if (kinds.children[chosen]) kinds.children[chosen].click() }
   const body = () => ({ power: it.id, ...(kind >= 0 ? { kind } : {}) })
   go.onclick = async () => {
     if (needTelegram(`p_${it.id}${kind >= 0 ? `_${kind}` : ''}`)) return
@@ -209,7 +212,7 @@ function openItem(it, chosen) {
     tg.openInvoice(r.link, st => { if (st === 'paid') { sheet.hidden = true; toast('Принято. Смотри на остров') } else if (st === 'failed') toast('Оплата не прошла, звёзды на месте') })
   }
   free.onclick = async () => { const r = await post('gift', body()); if (r.error) return toast(r.error); sheet.hidden = true }
-  box.append(go); if (me.admin) box.append(free)
+  box.append(go); if (!tg && takesTon(state)) box.append(coin); if (me.admin) box.append(free)
   sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
 }
 // Admins: where the video goes, and what the world has earned.
@@ -293,4 +296,6 @@ if (tg) {
 const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
 const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId }) }).catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
+// The video's code for those who pay in TON leads here.
+if (location.hash === '#ton') readNow().then(() => { if (!tg && takesTon(state)) toast('Выбери силу внизу и нажми «Криптой»') })
 readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)
