@@ -71,3 +71,97 @@ fn what_is_no_number_is_never_heard() {
     assert!(play(&mut music, 1.0).iter().all(|s| s.is_finite()));
     assert_eq!(music.probe()[12], 0.0);
 }
+
+fn beside(kind: SourceKind, id: u32, near: f32, feel: Feel) -> Source {
+    Source { kind, id, near, feel, pan: id as f32 * 0.3 - 0.6, ..Source::default() }
+}
+
+/// The place without the band, told of the scene ten times a second, and when its creatures spoke, in seconds.
+fn place(mood: Mood, seconds: u32, scene: impl Fn(f32) -> Scene) -> (Vec<f32>, Vec<f32>) {
+    let mut music = Music::new(12);
+    music.leave_alone(true);
+    music.set(mood);
+    let (mut out, mut spoken) = (Vec::new(), Vec::new());
+    let mut notes = [Note::default(); 512];
+    let mut block = vec![0.0; RATE as usize / 10 * 2];
+    for tenth in 0..seconds * 10 {
+        music.hear(&scene(tenth as f32 / 10.0));
+        music.render(&mut block);
+        out.extend_from_slice(&block);
+        let n = music.trace(&mut notes);
+        spoken.extend(notes[..n].iter().filter(|n| n.voice == 18).map(|n| n.at as f32 / RATE as f32));
+    }
+    (out, spoken)
+}
+
+#[test]
+fn what_is_far_is_silent_and_what_is_near_is_heard() {
+    let with = |sources: Vec<Source>, close: f32| place(Mood::default(), 8, |_| Scene { close, sources: sources.clone() });
+    let (empty, _) = with(vec![], 1.0);
+    for kind in [SourceKind::Deer, SourceKind::Hare, SourceKind::Fire, SourceKind::Water, SourceKind::Trees] {
+        let at = |near: f32| vec![beside(kind, 1, near, Feel::Calm), beside(kind, 2, near, Feel::Calm)];
+        assert!(with(at(0.05), 1.0).0 == empty, "{kind:?} is heard from far away");
+        let (from_above, _) = with(at(1.0), 0.0);
+        assert!(from_above == with(vec![], 0.0).0, "{kind:?} is heard from high above");
+        let own: Vec<f32> = with(at(0.95), 1.0).0.iter().zip(&empty).map(|(a, b)| a - b).collect();
+        assert!(loudness(&own) > 0.004, "{kind:?} is not heard: {}", loudness(&own));
+        assert!(loudness(&own) < 0.12, "{kind:?} shouts: {}", loudness(&own));
+    }
+}
+
+#[test]
+fn a_full_land_stays_within_bounds_and_sounds_the_same_twice() {
+    let kinds = [SourceKind::Deer, SourceKind::Fox, SourceKind::Wolf, SourceKind::Hare, SourceKind::Grouse, SourceKind::Fire, SourceKind::Water, SourceKind::Trees];
+    let run = |size: usize| {
+        let mut music = Music::new(8);
+        music.set(HELL);
+        let mut out = Vec::new();
+        for n in 0..60_usize {
+            let feel = if n > 20 { Feel::Afraid } else { Feel::Courting };
+            let sources = (0..24).map(|i| beside(kinds[i % 8], i as u32, 1.0, feel)).collect();
+            music.hear(&Scene { close: 1.0, sources });
+            if n % 12 == 5 {
+                music.sting(Sting::Boom);
+            }
+            let mut part = vec![0.0; 8820];
+            for block in part.chunks_mut(size) {
+                music.render(block);
+            }
+            out.extend(part);
+        }
+        assert_eq!(music.probe()[12], 0.0);
+        out
+    };
+    let once = run(8820);
+    assert!(once.iter().all(|s| s.is_finite() && s.abs() <= 0.9));
+    assert!(once == run(1764), "it depends on the blocks");
+}
+
+#[test]
+fn a_herd_gasps_together_a_newborn_is_greeted_and_a_howl_is_answered() {
+    let herd = |feel: Feel| (0..5).map(|i| beside(SourceKind::Deer, i, 0.8, feel)).collect::<Vec<_>>();
+    let (_, spoken) = place(Mood::default(), 5, |t| Scene { close: 1.0, sources: herd(if t < 3.0 { Feel::Calm } else { Feel::Afraid }) });
+    assert!(spoken.iter().filter(|t| (3.0..3.6).contains(*t)).count() >= 4, "{spoken:?}");
+
+    let (_, spoken) = place(Mood::default(), 7, |t| {
+        let mut sources = herd(Feel::Grazing);
+        if t >= 2.0 {
+            sources.push(beside(SourceKind::Deer, 9, 0.9, Feel::Newborn));
+        }
+        Scene { close: 1.0, sources }
+    });
+    assert!(spoken.iter().filter(|t| (2.2..2.5).contains(*t)).count() >= 1 && spoken.iter().filter(|t| (3.8..5.8).contains(*t)).count() >= 2, "{spoken:?}");
+
+    let night = Mood { night: 1.0, ..Mood::default() };
+    let pack = (0..4).map(|i| beside(SourceKind::Wolf, i, 0.7, Feel::Hunting)).collect::<Vec<_>>();
+    let (_, spoken) = place(night, 16, |_| Scene { close: 1.0, sources: pack.clone() });
+    assert!(spoken.iter().filter(|t| (5.0..15.0).contains(*t)).count() >= 4, "{spoken:?}");
+}
+
+#[test]
+fn the_small_talk_is_sparse_and_has_its_silences() {
+    let (_, spoken) = place(Mood::default(), 150, |_| Scene { close: 1.0, sources: (0..4).map(|i| beside(SourceKind::Deer, i, 0.8, Feel::Calm)).collect() });
+    assert!((12..60).contains(&spoken.len()), "{} remarks", spoken.len());
+    let longest = spoken.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+    assert!(longest > 6.0, "never quiet for more than {longest} s");
+}

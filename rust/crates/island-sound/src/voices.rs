@@ -184,7 +184,7 @@ fn blep(t: f32, dt: f32) -> f32 {
 }
 
 #[inline]
-fn saw(phase: u32, d: u32) -> f32 {
+pub fn saw(phase: u32, d: u32) -> f32 {
     let t = phase as f32 * INV32;
     2.0 * t - 1.0 - blep(t, d as f32 * INV32)
 }

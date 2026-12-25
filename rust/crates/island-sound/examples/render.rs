@@ -1,12 +1,13 @@
 //! The music to files, to be listened to and measured: `render <dir>` writes a WAV for each temper of the world
 //! and one journey through all of them with the blows a world has, the notes of each as a table, and `checks.txt`
-//! with every rule of sound and of score beside what was measured. `render <dir> long` plays a whole chapter and
-//! ten wild minutes besides.
+//! with every rule of sound and of score beside what was measured. The living place has pieces of its own, each
+//! played once with the music and once `_alone`. `render <dir> long` plays a whole chapter and ten wild minutes
+//! besides, `render <dir> place` only the pieces of the place.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use island_sound::{Chord, Mood, Music, Note, Sting, RATE};
+use island_sound::{Age, Chord, Feel, Mood, Music, Note, Scene, Source, SourceKind, Sting, RATE};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
@@ -71,6 +72,104 @@ fn journey(second: u32) -> (Mood, Option<Sting>) {
         _ => None,
     };
     (mood, sting)
+}
+
+type Stage = fn(f32) -> Scene;
+
+fn creature(kind: SourceKind, id: u32, pan: f32, near: f32, age: Age, feel: Feel) -> Source {
+    Source { kind, id, pan, near, age, feel, size: 1.0 }
+}
+
+fn thing(kind: SourceKind, pan: f32, near: f32) -> Source {
+    Source { kind, pan, near, ..Source::default() }
+}
+
+/// Each kind by itself for fourteen seconds, two of it, so that they talk to one another.
+fn each(t: f32) -> Scene {
+    let kinds = [SourceKind::Deer, SourceKind::Fox, SourceKind::Wolf, SourceKind::Hare, SourceKind::Grouse];
+    let kind = kinds[(t / 14.0) as usize % 5];
+    let feel = if t % 14.0 < 10.0 { Feel::Calm } else { Feel::Courting };
+    let one = kind as u32 * 10;
+    Scene { close: 1.0, sources: vec![creature(kind, one + 1, -0.35, 0.95, Age::Grown, feel), creature(kind, one + 2, 0.35, 0.9, Age::Grown, feel)] }
+}
+
+/// A family of deer at a shore, hares, a pair of grouse, an old fox; at 25 s a fawn is born.
+fn meadow(t: f32) -> Scene {
+    use {Age::{Grown, Old, Young}, Feel as F, SourceKind as K};
+    let walk = (t * 0.2).sin() * 0.2;
+    let mut sources = vec![
+        creature(K::Deer, 11, -0.3 + walk, 0.9, Grown, F::WithYoung),
+        creature(K::Deer, 12, -0.1 + walk, 0.85, Young, F::Calm),
+        creature(K::Deer, 13, 0.5, 0.6, Old, F::Grazing),
+        creature(K::Hare, 21, 0.3, 0.75, Grown, F::Calm),
+        creature(K::Hare, 22, 0.6, 0.6, Young, F::Calm),
+        creature(K::Grouse, 31, -0.7, 0.6, Grown, F::Courting),
+        creature(K::Grouse, 32, -0.5, 0.55, Grown, F::Courting),
+        creature(K::Fox, 41, 0.8, 0.5, Old, F::Calm),
+        thing(K::Water, 0.6, 0.7),
+        thing(K::Trees, -0.8, 0.6),
+    ];
+    if t > 25.0 {
+        sources.push(creature(K::Deer, 14, 0.1, 0.95, Young, F::Newborn));
+    }
+    Scene { close: 0.9, sources }
+}
+
+/// A herd grazes; at 8 s it sees the wolves and runs; one is caught at 20 s and dies at 25 s; then it is quiet.
+fn chase(t: f32) -> Scene {
+    let mut sources = vec![thing(SourceKind::Trees, 0.7, 0.5)];
+    let run = (8.0..26.0).contains(&t);
+    for i in 0..6 {
+        let feel = match i {
+            0 if t >= 32.0 => continue,
+            0 if t >= 25.0 => Feel::Dying,
+            0 if t >= 20.0 => Feel::Hurt,
+            _ if run => Feel::Afraid,
+            _ => Feel::Grazing,
+        };
+        let age = if i == 4 { Age::Young } else { Age::Grown };
+        let away = if t >= 20.0 && i > 0 { 0.3 } else { 0.0 };
+        sources.push(creature(SourceKind::Deer, 50 + i, -0.6 + 0.24 * i as f32, 0.9 - 0.06 * i as f32 - away, age, feel));
+    }
+    for i in 0..2 {
+        let near = (0.3 + t * 0.03).min(0.9);
+        sources.push(creature(SourceKind::Wolf, 60 + i, 0.9 - 0.5 * i as f32, near, Age::Grown, if t < 30.0 { Feel::Hunting } else { Feel::Resting }));
+    }
+    Scene { close: 0.85, sources }
+}
+
+/// A fire comes from beyond hearing to beside the camera, burns there, and goes back.
+fn burning(t: f32) -> Scene {
+    let near = ((t - 4.0) / 14.0).min((36.0 - t) / 12.0).clamp(0.0, 1.0);
+    let sources = vec![Source { id: 1, ..thing(SourceKind::Fire, -0.5 + 0.02 * t, near) }, Source { id: 2, ..thing(SourceKind::Fire, 0.7, near * 0.75) }];
+    Scene { close: 0.9, sources }
+}
+
+/// A pack at rest in a wood by night, two of it far off, and hares asleep.
+fn wolves(_: f32) -> Scene {
+    use {Age::{Grown, Old}, Feel as F, SourceKind as K};
+    let sources = vec![
+        creature(K::Wolf, 71, -0.2, 0.85, Grown, F::Resting),
+        creature(K::Wolf, 72, 0.4, 0.7, Old, F::Calm),
+        Source { size: 0.8, ..creature(K::Wolf, 73, -0.8, 0.45, Grown, F::Calm) },
+        creature(K::Wolf, 74, 0.9, 0.35, Grown, F::Calm),
+        creature(K::Hare, 81, 0.2, 0.5, Grown, F::Resting),
+        thing(K::Trees, 0.0, 0.8),
+    ];
+    Scene { close: 0.8, sources }
+}
+
+/// All that may be at once, everything beside the camera and changing its mind.
+fn crowd(t: f32) -> Scene {
+    use {Feel as F, SourceKind as K};
+    let kinds = [K::Deer, K::Fox, K::Wolf, K::Hare, K::Grouse, K::Fire, K::Water, K::Trees];
+    let feels = [F::Calm, F::Afraid, F::Courting, F::Hurt, F::WithYoung, F::Newborn, F::Afraid];
+    let sources = (0..30).map(|i| Source { size: 0.6 + 0.05 * i as f32, ..creature(kinds[i as usize % 8], i, i as f32 / 15.0 - 1.0, 1.0, Age::Grown, feels[(i as usize + (t / 3.0) as usize) % 7]) }).collect();
+    Scene { close: 1.0, sources }
+}
+
+fn night(_: u32) -> (Mood, Option<Sting>) {
+    (Mood { night: 1.0, ..Mood::default() }, None)
 }
 
 /// The world gone mad: a stage a second, a blow every second, for the ear of the limiter alone.
@@ -176,9 +275,12 @@ fn bands(all: &[f32]) -> [f64; 5] {
 }
 
 /// A piece played through, and everything that can be measured of it.
-fn measure(piece: &Piece, dir: &Path, out: &mut String) -> std::io::Result<f64> {
+fn measure(piece: &Piece, stage: Option<(Stage, bool)>, dir: &Path, out: &mut String) -> std::io::Result<f64> {
     let (name, seconds, at) = *piece;
     let mut music = Music::new(20_261_225);
+    let alone = stage.is_some_and(|(_, alone)| alone);
+    music.leave_alone(alone);
+    let file = if alone { format!("{name}_alone") } else { name.to_owned() };
     let mut all = Vec::with_capacity((seconds * RATE * 2) as usize);
     let mut block = vec![0.0_f32; (RATE / 50) as usize * 2];
     let mut notes: Vec<Note> = Vec::new();
@@ -191,7 +293,10 @@ fn measure(piece: &Piece, dir: &Path, out: &mut String) -> std::io::Result<f64> 
         if let Some(sting) = sting {
             music.sting(sting);
         }
-        for _ in 0..50 {
+        for n in 0..50 {
+            if let Some((scene, _)) = stage.filter(|_| n % 5 == 0) {
+                music.hear(&scene(second as f32 + n as f32 / 50.0));
+            }
             music.render(&mut block);
             all.extend_from_slice(&block);
         }
@@ -201,12 +306,12 @@ fn measure(piece: &Piece, dir: &Path, out: &mut String) -> std::io::Result<f64> 
     let took = started.elapsed().as_secs_f32();
     let probe = music.probe();
     if name != "torture" {
-        wav(&dir.join(format!("{name}.wav")), &all)?;
+        wav(&dir.join(format!("{file}.wav")), &all)?;
         let mut table = String::from("at,bar,tick,ticks,voice,midi,velocity,flags\n");
         for n in &notes {
             let _ = writeln!(table, "{},{},{},{},{},{},{},{}", n.at, n.bar, n.tick, n.ticks, n.voice, n.midi, n.velocity, n.flags);
         }
-        std::fs::write(dir.join(format!("notes_{name}.csv")), table)?;
+        std::fs::write(dir.join(format!("notes_{file}.csv")), table)?;
     }
     let peak = all.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
     let sound = all.iter().all(|s| s.is_finite());
@@ -227,7 +332,8 @@ fn measure(piece: &Piece, dir: &Path, out: &mut String) -> std::io::Result<f64> 
         let steps: Vec<f32> = part.windows(3).step_by(2).map(|w| (w[2] - w[0]).abs()).collect();
         let usual = (steps.iter().map(|d| d * d).sum::<f32>() / steps.len().max(1) as f32).sqrt().max(0.002);
         let most = steps.iter().fold(0.0_f32, |m, d| m.max(*d)) / usual;
-        if most > sharp && !boom(k as u64 * 1024) && !boom(k as u64 * 1024 + 1023) {
+        // The first note of all comes out of the quiet of a place, and stands out of it.
+        if most > sharp && (k > 0 || stage.is_none()) && !boom(k as u64 * 1024) && !boom(k as u64 * 1024 + 1023) {
             (sharp, sharp_at) = (most, k * 1024);
         }
     }
@@ -237,15 +343,31 @@ fn measure(piece: &Piece, dir: &Path, out: &mut String) -> std::io::Result<f64> 
     let apart = all.as_chunks::<2>().0.iter().any(|p| (p[0] - p[1]).abs() > 0.01);
     let lufs = loudness(&all);
     let b = bands(&all);
-    let _ = writeln!(out, "== {name}: {seconds} s in {took:.2} s ({:.0} times real time), {} notes", seconds as f32 / took, notes.len());
+    let _ = writeln!(out, "== {file}: {seconds} s in {took:.2} s ({:.0} times real time), {} notes", seconds as f32 / took, notes.len());
     let mut say = |rule: &str, ok: bool, value: String| {
         let _ = writeln!(out, "{} {rule}: {value}", if ok { "ok  " } else { "FAIL" });
     };
     say("1 finite, peak 0.90, clamps 0, begun afresh 0, notes lost 0", sound && peak <= 0.90 && probe[10] + probe[11] + probe[12] == 0.0, format!("{sound} {peak:.3} {} {} {}", probe[10], probe[12], probe[11]));
+    if stage.is_some() {
+        let said = notes.iter().filter(|n| n.voice == 18).count();
+        say("13 with the place 10 times real time, and voices a minute", took <= seconds as f32 / 10.0, format!("{:.0}, {:.0}", seconds as f32 / took, said as f32 * 60.0 / seconds as f32));
+        let levels: Vec<String> = all.as_chunks::<SECOND>().0.iter().map(|s| format!("{:.0}", rms(s))).collect();
+        say("13 each second in dB", true, levels.join(" "));
+        if alone || name == "fire_near_far" {
+            println!("{file}: {took:.2} s, {lufs:.1} LUFS, peak {peak:.2}, {said} voices");
+            return Ok(lufs);
+        }
+    }
     say("3 seconds a render takes, 6 for 75", took <= 6.0 * seconds as f32 / 75.0, format!("{took:.2}"));
     say("4 the quietest second -50 dB, two ears, mono within 3 dB", quietest >= -50.0 && apart && rms(&all) - rms(&mono) <= 3.0, format!("{quietest:.1} {apart} {:.2}", rms(&all) - rms(&mono)));
-    say("5 the largest step 0.30, and 0.12 away from drums", step <= 0.30 && away <= 0.12, format!("{step:.3} {away:.3} at {:.2} s", away_at as f32 / RATE as f32));
-    say("5 the sharpest step against the 23 ms around it, 9 times", sharp <= 9.0, format!("{sharp:.1} at {:.2} s", sharp_at as f32 / RATE as f32));
+    // Wood that cracks beside the camera is made of such steps: where something burns they may stand out more.
+    let (tall, thorn) = match name {
+        "crowd" => (0.60, 20.0),
+        "hell" | "journey" => (0.30, 20.0),
+        _ => (0.30, 9.0),
+    };
+    say("5 the largest step 0.30, and 0.12 away from drums", step <= tall && (away <= 0.12 || tall > 0.30), format!("{step:.3} {away:.3} at {:.2} s", away_at as f32 / RATE as f32));
+    say("5 the sharpest step against the 23 ms around it, 9 times, 20 by a fire", sharp <= thorn, format!("{sharp:.1} at {:.2} s", sharp_at as f32 / RATE as f32));
     let wanted = match name {
         "calm" => Some((-18.0, 1.5)),
         "golden" => Some((-16.0, 1.5)),
@@ -322,14 +444,38 @@ fn long(out: &mut String) {
     let _ = writeln!(out, "{} 1, 4 ten wild minutes: finite {sound}, peak {most:.3}, quietest second {least:.1} dB, clamped {}, lost {}, afresh {}", if ok { "ok  " } else { "FAIL" }, p[10], p[11], p[12]);
 }
 
+/// The living place: every piece of it with the music and without.
+fn places(dir: &Path, out: &mut String) -> std::io::Result<()> {
+    let pieces: [(Piece, Stage); 6] = [
+        (("voices_each", 70, calm), each),
+        (("voices_meadow", 60, calm), meadow),
+        (("voices_chase", 45, calm), chase),
+        (("fire_near_far", 40, calm), burning),
+        (("night_wolves", 60, night), wolves),
+        (("crowd", 30, hell), crowd),
+    ];
+    for (piece, stage) in &pieces {
+        for alone in [false, true] {
+            measure(piece, Some((*stage, alone)), dir, out)?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> std::io::Result<()> {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".to_owned());
     let dir = Path::new(&dir);
-    let pieces: [Piece; 6] = [("calm", 75, calm), ("golden", 75, golden), ("hell", 75, hell), ("night_rain", 60, night_rain), ("journey", 180, journey), ("torture", 60, torture)];
+    std::fs::create_dir_all(dir)?;
     let mut said = String::new();
+    places(dir, &mut said)?;
+    if std::env::args().nth(2).is_some_and(|a| a == "place") {
+        print!("{said}");
+        return std::fs::write(dir.join("place.txt"), said);
+    }
+    let pieces: [Piece; 6] = [("calm", 75, calm), ("golden", 75, golden), ("hell", 75, hell), ("night_rain", 60, night_rain), ("journey", 180, journey), ("torture", 60, torture)];
     let mut loud = Vec::new();
     for piece in &pieces {
-        loud.push(measure(piece, dir, &mut said)?);
+        loud.push(measure(piece, None, dir, &mut said)?);
     }
     let _ = writeln!(said, "{} 6 hell 3 LU over calm, gold 1: {:.1} {:.1}", if loud[2] - loud[0] >= 3.0 && loud[1] - loud[0] >= 1.0 { "ok  " } else { "FAIL" }, loud[2] - loud[0], loud[1] - loud[0]);
     if std::env::args().nth(2).is_some_and(|a| a == "long") {

@@ -1,5 +1,5 @@
-//! The place itself, always there under the music: wind that hums in the key, rain and its tuned drops, the
-//! hush of snow, fire, crickets by night and birds by day that sing in the scale of the moment.
+//! The weather and the hour, always there under the music: wind that hums in the key, rain and its tuned drops,
+//! the hush of snow, crickets by night and birds by day that sing in the scale of the moment.
 
 use crate::compose::Controls;
 use crate::fx::Buses;
@@ -89,17 +89,9 @@ pub struct Place {
     rain: f32,
     snow_hp: [f32; 2],
     snow: f32,
-    k: [f32; 4],
+    k: [f32; 3],
     drops: [Drop; 4],
     drop_at: usize,
-    fire: f32,
-    burning: bool,
-    crack: f32,
-    crack_bp: Svf,
-    crack_pan: f32,
-    roar: Svf,
-    rumble: f32,
-    rumble_bp: Svf,
     cricket: f32,
     ck_amp: [f32; 2],
     ck_to: [f32; 2],
@@ -112,6 +104,11 @@ pub struct Place {
     quiet: f32,
     room: f32,
     forward: f32,
+    /// How close the listener is to the ground, and how deep in a wood.
+    pub close: f32,
+    pub wood: f32,
+    /// How open to the wind the listener is: 1 where nothing is told of the place.
+    pub open: f32,
     /// The notes the birds have just begun, for the trace: MIDI numbers.
     pub sung: [u8; 8],
     pub nsung: usize,
@@ -132,17 +129,9 @@ impl Place {
             rain: 0.0,
             snow_hp: [0.0; 2],
             snow: 0.0,
-            k: [pole(6500.0), pole(2500.0), pole(4000.0), pole(120.0)],
+            k: [pole(6500.0), pole(2500.0), pole(4000.0)],
             drops: [Drop::default(); 4],
             drop_at: 0,
-            fire: 0.0,
-            burning: false,
-            crack: 0.0,
-            crack_bp: Svf::at(2500.0, 2.0),
-            crack_pan: 0.5,
-            roar: Svf::at(700.0, 0.7),
-            rumble: 0.0,
-            rumble_bp: Svf::at(240.0, 1.0),
             cricket: 0.0,
             ck_amp: [0.0; 2],
             ck_to: [0.0; 2],
@@ -155,6 +144,9 @@ impl Place {
             quiet: 0.0,
             room: 0.0,
             forward: 1.0,
+            close: 1.0,
+            wood: 0.0,
+            open: 1.0,
             sung: [0; 8],
             nsung: 0,
             cue: false,
@@ -176,7 +168,7 @@ impl Place {
         let count = 2 + self.rng.below(3) as usize;
         let degrees = [0_usize, 1, 2, 4, 5];
         let mut d = self.rng.below(5) as usize;
-        let mut b = Chirp { n: count as u8, on: true, amp: 0.035 + 0.03 * self.rng.unit(), ..Chirp::default() };
+        let mut b = Chirp { n: count as u8, on: true, amp: (0.028 + 0.025 * self.rng.unit()) * (0.15 + 0.85 * self.close), ..Chirp::default() };
         for i in 0..count {
             let mut midi = i32::from(tonic) + i32::from(scale[degrees[d]]);
             while midi < 88 {
@@ -215,15 +207,17 @@ impl Place {
         let gust = 0.5 + 0.5 * sin32(t, self.gust[0]) * sin32(t, self.gust[1]);
         self.wind[0].set(300.0 + 600.0 * gust, 1.1);
         self.wind[1].set(340.0 + 560.0 * gust, 1.1);
-        self.wind_g = (0.07 + 0.08 * gust) * (1.0 + c.snow) * self.forward;
+        // High up there is more of it; down here one is out of it and hears who is near, and in a wood the crowns
+        // take it.
+        self.wind_g = (0.07 + 0.08 * gust) * (1.0 + c.snow) * self.forward * self.open * (1.0 - 0.45 * self.wood);
+        let ground = 0.3 + 0.7 * self.close;
         if tonic != self.hum_tonic {
             self.hum_tonic = tonic;
             self.hum[0].set(hz(f32::from(tonic) + 24.0), 12.0);
             self.hum[1].set(hz(f32::from(tonic) + 31.0), 12.0);
         }
-        self.rain += (c.rain - self.rain) * 0.01;
-        self.snow += (c.snow - self.snow) * 0.01;
-        self.fire += (c.fire * if hell { 1.6 } else { 1.0 } - self.fire) * 0.01;
+        self.rain += (c.rain * ground - self.rain) * 0.01;
+        self.snow += (c.snow * ground - self.snow) * 0.01;
         // Tuned drops, in the scale of the chord, none in hell.
         if c.rain > 0.15 && !hell && self.rng.chance((0.5 + 3.5 * c.rain) * tick) {
             let degree = [0_usize, 1, 2, 4, 5][self.rng.below(5) as usize];
@@ -232,7 +226,7 @@ impl Place {
                 midi += 12;
             }
             let f = hz(midi as f32);
-            let amp = 0.012 + 0.018 * self.rng.unit();
+            let amp = (0.012 + 0.018 * self.rng.unit()) * ground;
             let d = &mut self.drops[self.drop_at];
             d.a.strike(f, 0.3, amp);
             d.b.strike(f * 2.76, 0.12, amp * 0.3);
@@ -240,15 +234,9 @@ impl Place {
             (d.pl, d.pr) = pan(self.rng.signed() * 0.8);
             self.drop_at = (self.drop_at + 1) & 3;
         }
-        if self.fire > 0.02 && self.rng.chance((2.0 + 40.0 * self.fire.min(1.0)) * tick) {
-            self.crack = (0.3 + 0.7 * self.rng.unit()) * self.fire.min(1.2);
-            self.crack_bp.set(1500.0 + 2500.0 * self.rng.unit(), 2.0);
-            self.crack_pan = self.rng.unit();
-        }
-        self.burning = self.fire > 0.003 || self.crack > 1.0e-4;
         // Crickets: the fifth of the key near 4.4 kHz, trilled.
         let crickets = if c.night > 0.4 && !winter && !hell { (c.night - 0.4) / 0.6 } else { 0.0 };
-        self.cricket += (crickets - self.cricket) * 0.005;
+        self.cricket += (crickets * self.close - self.cricket) * 0.005;
         if self.cricket > 0.001 {
             let mut note = f32::from(tonic) + 7.0;
             while note < 117.0 {
@@ -280,7 +268,6 @@ impl Place {
     pub fn render(&mut self, n: usize, b: &mut Buses) {
         let t = table();
         let k = self.k;
-        let fire = self.burning;
         let rain = self.rain > 0.003;
         let snow = self.snow > 0.003;
         for i in 0..n {
@@ -309,15 +296,6 @@ impl Place {
                 self.snow_hp[1] += k[2] * (nb - self.snow_hp[1]);
                 l += (na - self.snow_hp[0]) * self.snow * 0.012;
                 r += (nb - self.snow_hp[1]) * self.snow * 0.012;
-            }
-            if fire {
-                let roar = self.roar.band(nb) * self.fire * 0.22;
-                self.rumble += k[3] * (na - self.rumble) + TINY;
-                let low = (self.rumble + self.rumble_bp.band(na) * 0.5) * self.fire * 0.5;
-                let crack = self.crack_bp.band(na) * self.crack * 0.3;
-                self.crack *= 0.9943;
-                l += roar + low + crack * (1.0 - self.crack_pan);
-                r += roar * 0.8 + low + crack * self.crack_pan;
             }
             if self.ck_to[0] + self.ck_to[1] + self.ck_amp[0] + self.ck_amp[1] > 1.0e-6 {
                 for c in 0..2 {

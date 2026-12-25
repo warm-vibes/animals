@@ -1,14 +1,18 @@
 //! The island's music: one written theme under six lights, played by a small orchestra with a felt piano, and
 //! never the same twice. While the world is well it goes through long calm chapters; a golden age raises it to
 //! a hymn and a dance; hell hunts it with drums, and the way back is a major chord nobody dared hope for.
-//! Under it the place itself: wind, rain, fire, crickets at night, birds by day, all in the key of the moment.
+//! Under it the place itself: wind, rain, crickets at night, birds by day, all in the key of the moment; and what
+//! is near the listener, told by `hear`: creatures that hum and talk without words, fire, water, a wood.
 //!
 //! One engine for a server's video and a viewer's browser: `render` fills stereo samples at `RATE`, and what
 //! it fills does not depend on how the caller cuts its blocks.
 
 mod compose;
+mod creatures;
 mod fx;
+mod land;
 mod nature;
+mod scene;
 mod score;
 mod theory;
 mod voices;
@@ -16,6 +20,8 @@ mod voices;
 use compose::{Clock, Composer, Controls, Event, Events, Kind, Ring, Sink};
 use fx::{Buses, Master, Reverb};
 use nature::Place;
+use scene::Scenery;
+pub use scene::{Age, Feel, Scene, Source, SourceKind};
 use score::Section;
 use voices::{Band, BLOCK, SR};
 
@@ -32,7 +38,7 @@ pub struct Mood {
     pub night: f32,
     pub rain: f32,
     pub snow: f32,
-    /// How much burns, 0 to 1.
+    /// How much burns, 0 to 1. It drives the music; it is heard as a fire only until `hear` tells where one is.
     pub fire: f32,
     /// 0 spring to 3 winter.
     pub season: u8,
@@ -88,7 +94,8 @@ pub struct Note {
     pub tick: u8,
     pub ticks: u16,
     /// 0 lead, 1 answer, 2 second voice, 3 to 6 strings from the top, 7 bass, 8 harp, 9 piano, 10 celesta,
-    /// 11 bells, 12 horn, 13 timpani, 14 drum, 15 heartbeat, 16 bird, 17 a creature's own motif.
+    /// 11 bells, 12 horn, 13 timpani, 14 drum, 15 heartbeat, 16 bird, 17 a creature's own motif, 18 a creature that
+    /// speaks: the middle of its first sound.
     pub voice: u8,
     pub midi: u8,
     pub velocity: u8,
@@ -129,10 +136,12 @@ pub struct Music {
     sink: Sink,
     band: Band,
     place: Place,
+    scenery: Scenery,
     room: Reverb,
     master: Master,
     buses: Buses,
     started: bool,
+    alone: bool,
     /// How often the sound had to be begun afresh because a number in it was no number.
     wrecks: u32,
 }
@@ -156,10 +165,12 @@ impl Music {
             sink: Sink { events: Events::new(), notes: Ring::new(Note::default()), chords: Ring::new(Chord::default()) },
             band: Band::new(seed),
             place: Place::new(seed),
+            scenery: Scenery::new(seed),
             room: Reverb::new(),
             master: Master::new(),
             buses: Buses::new(),
             started: false,
+            alone: false,
             wrecks: 0,
         }
     }
@@ -168,8 +179,21 @@ impl Music {
         self.mood = mood.sane();
     }
 
+    /// What is around the listener now, as it is seen from the camera: call it several times a second. What has
+    /// left the scene fades, what is too far is not heard at all, and what changes its feeling may cry out.
+    pub fn hear(&mut self, scene: &Scene) {
+        self.scenery.ears.hear(scene);
+    }
+
+    /// For whoever tunes the place: the band falls silent, and only the world is heard.
+    #[doc(hidden)]
+    pub const fn leave_alone(&mut self, alone: bool) {
+        self.alone = alone;
+    }
+
     pub fn sting(&mut self, sting: Sting) {
         self.start();
+        self.scenery.step_back();
         self.composer.sting(sting, &self.c, &self.clock, self.now, &mut self.sink);
     }
 
@@ -252,12 +276,22 @@ impl Music {
         let family = section.family();
         let still = matches!(section, Section::Clearing | Section::Stillness);
         let (tonic, scale) = self.composer.air();
+        let ears = &self.scenery.ears;
+        self.place.close = ears.close;
+        self.place.open = if ears.told { 1.25 - 0.6 * ears.close } else { 1.0 };
+        self.place.wood = self.scenery.land.wood();
         self.place.control(c, tonic, scale, family, if still { 1.4 } else { 1.0 });
         for i in 0..self.place.nsung {
             self.sink.notes.push(Note { at: self.now, bar: self.composer.bars, tick: self.clock.tick_of(self.now) as u8, ticks: 6, voice: 16, midi: self.place.sung[i], velocity: 30, flags: 0 });
         }
         self.place.nsung = 0;
         if sounding {
+            self.scenery.control(c, tonic, scale);
+            for said in &mut self.scenery.creatures.said {
+                if let Some(s) = said.take() {
+                    self.sink.notes.push(Note { at: self.now, bar: self.composer.bars, tick: self.clock.tick_of(self.now) as u8, ticks: 6, voice: 18, midi: s.midi, velocity: s.loud, flags: 0 });
+                }
+            }
             self.light(section);
             self.band.control(self.now);
             self.room.control();
@@ -298,7 +332,7 @@ impl Music {
             Section::Hymn | Section::Sunrise => -15.5,
             Section::Glow => -17.5,
             Section::Dance => -16.0,
-            Section::Onset | Section::Pursuit | Section::Surge => if self.composer.ashes() { -15.5 } else { -13.8 },
+            Section::Onset | Section::Pursuit | Section::Surge => if self.composer.ashes() { -15.5 } else { -13.3 },
             Section::Dread => -17.0,
             Section::Plea => -18.0,
             _ => -17.0,
@@ -340,7 +374,11 @@ impl Music {
             let b = &mut self.buses;
             b.clear(n);
             self.band.render(n, b, self.now);
+            if self.alone {
+                b.clear(n);
+            }
             self.place.render(n, b);
+            self.scenery.render(n, b);
             self.room.process(n, &b.send, &mut b.l, &mut b.r);
             self.master.process(n, b, &mut out[2 * done..2 * (done + n)]);
             if self.master.bad {
@@ -372,6 +410,7 @@ impl Music {
         self.wrecks += 1;
         self.band = Band::new(self.seed);
         self.place = Place::new(self.seed);
+        self.scenery.begin_afresh(self.seed);
         self.room = Reverb::new();
         let target = self.master.target;
         self.master = Master::new();
