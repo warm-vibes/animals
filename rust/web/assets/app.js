@@ -249,6 +249,6 @@ if (tg) {
   post('me', {}).then(r => { me = r; if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
 }
 const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
-const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId }) }).catch(() => {}) }
+const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId, init: tg ? tg.initData : '' }) }).catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
 readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)

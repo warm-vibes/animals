@@ -242,7 +242,8 @@ impl Viewer {
         self.frame.bytes().len()
     }
 
-    /// The animal under a tap, as JSON: its number, name, kind and who cares for it; nothing when none is near.
+    /// The animal under a tap, as JSON: its number, name, kind, who cares for it, which generation of their line it
+    /// is and its state; nothing when none is near. The rest of its life is at `/api/life/<id>`.
     #[must_use]
     pub fn tap(&self, x: f32, y: f32) -> String {
         let reach = (self.frame.w.min(self.frame.h) as f32 * 0.06).max(24.0);
@@ -253,7 +254,7 @@ impl Viewer {
         let Some((id, _)) = near else { return String::new() };
         let Some(card) = self.line.who.get(&id) else { return String::new() };
         let kind = Kind::of(usize::from(card.kind)).map_or("", |k| k.life().one);
-        serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward}).to_string()
+        serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward, "line": card.line, "state": card.state}).to_string()
     }
 
     /// The viewer drags the world by so many pixels, or draws it nearer by `nearer` (1 for neither) about the

@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 /// Ticks between looks, and looks in a stretch.
 const LOOK_EVERY: u64 = 2;
 const LOOKS: usize = 10;
+/// Seconds between the news of viewers' lines, and the most of them told at once: a hundred keepers have more of
+/// it than anyone can read, and a meteor on a herd would have it all in one tick.
+const FAMILY_EVERY: f64 = 6.0;
+const FAMILY_AT_ONCE: u8 = 4;
 /// How long a dead world is shown before the next begins, in seconds.
 const MOURNING: f32 = 25.0;
 
@@ -63,9 +67,26 @@ struct Gathered {
     who: BTreeMap<Sector, BTreeMap<u32, Card>>,
     said: Vec<Said>,
     flashes: Vec<(f32, f32, f32)>,
+    /// When the news of viewers' lines was last told, and how many at that moment.
+    family: (f64, u8),
 }
 
 impl Gathered {
+    /// Whether one more piece of news of a line may be told now: one death and its heir are told together.
+    fn room_for_family(&mut self, time: f64) -> bool {
+        let (last, told) = self.family;
+        if time == last {
+            self.family.1 = told.saturating_add(1);
+            return told < FAMILY_AT_ONCE;
+        }
+        // An earlier time than the last is another world's.
+        let free = told == 0 || time < last || time - last >= FAMILY_EVERY;
+        if free {
+            self.family = (time, 1);
+        }
+        free
+    }
+
     fn look(&mut self, world: &World, director: &Director) {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
         let index = self.shots.len();
@@ -86,9 +107,11 @@ impl Gathered {
                 kind: a.kind as u8,
                 size: (a.size() * 100.0) as u16,
                 name: a.name().to_owned(),
-                ward: a.ward.as_ref().map_or_else(String::new, |w| w.1.clone()),
+                ward: world.keepers(a),
                 coat: a.genes.coat.map(|c| (c * 100.0).clamp(40.0, 160.0) as u8),
                 sick: a.sick_until > world.time,
+                line: world.generation(a),
+                state: world.state(a),
             });
         }
     }
@@ -96,7 +119,9 @@ impl Gathered {
     fn hear(&mut self, world: &World, events: &[Event], director: &mut Director) {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
         for event in events {
-            if let Some((text, tone)) = tell::tell(event, world) {
+            if let Some((text, tone)) = tell::tell(event, world)
+                && (!tell::of_a_line(event) || self.room_for_family(world.time))
+            {
                 self.said.push(Said::News { at, text, tone: tone.to_owned() });
             }
             if let Event::Cast { power: Power::Meteor, at: place, .. } = event {
@@ -233,6 +258,10 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             }
             let _ = reply.send(taken);
         }
+        Ask::Here { viewer } => world.greet(&viewer),
+        Ask::Life { id, reply } => {
+            let _ = reply.send(world.life(id));
+        }
     }
 }
 
@@ -241,10 +270,12 @@ fn seed_now() -> u64 {
 }
 
 /// The world that follows one that ended. It remembers the order the ended one carried out last: asked for again
-/// (its answer lost on the way to the book), that order is not carried out a second time in the new world.
+/// (its answer lost on the way to the book), that order is not carried out a second time in the new world. And the
+/// viewers' lines go on in it, each when its keeper is there.
 fn after(ended: &mut World, seed: u64) -> World {
     let mut world = World::new(seed, ended.number + 1);
     world.last_order = std::mem::take(&mut ended.last_order);
+    world.carry_lines(ended);
     world
 }
 
@@ -365,6 +396,17 @@ mod tests {
             heard.try_recv().ok()
         };
         assert_eq!((carried(&mut world, "b"), carried(&mut world, "a"), carried(&mut world, "")), (Some(true), Some(false), Some(false)));
+        // An animal kept has its keeper on its card and its life told to whoever asks.
+        let id = world.animals[0].id;
+        let (reply, mut heard) = oneshot::channel();
+        answer(&mut world, &director, &data, Ask::Adopt { viewer: "tg:1".to_owned(), shown: "Аня".to_owned(), id, reply });
+        assert_eq!(heard.try_recv(), Ok(true));
+        let (reply, mut heard) = oneshot::channel();
+        answer(&mut world, &director, &data, Ask::Life { id, reply });
+        assert!(heard.try_recv().is_ok_and(|life| life.is_some_and(|life| life.keeper == "Аня" && life.generation == 1)));
+        let mut gathered = Gathered::default();
+        gathered.look(&world, &director);
+        assert!(gathered.who.values().any(|who| who.get(&id).is_some_and(|card| card.ward == "Аня" && card.line == 1)));
         // A refusal changes nothing and is answered at once.
         world.ended = true;
         assert_eq!(rain(&mut world, &director, &data, "c"), Some(Err("ended".to_owned())));
@@ -372,6 +414,9 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())), "what was done before the end is still done");
         let mut next = after(&mut world, 8);
         assert_eq!((next.number, next.tally.good), (2, 0));
+        assert!(next.lines.contains_key("tg:1") && next.animals.iter().all(|a| a.ward.is_none()), "a line sleeps till its keeper is there");
+        answer(&mut next, &director, &data, Ask::Here { viewer: "tg:1".to_owned() });
+        assert!(next.animals.iter().any(|a| a.ward.is_some()), "and goes on");
         assert_eq!(rain(&mut next, &director, &data, "b"), Some(Ok(())));
         assert_eq!(next.tally.good, 0, "nor is it cast in the world that follows");
         let _ = std::fs::remove_dir_all(&data);
@@ -388,6 +433,25 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_news_of_many_lines_is_told_in_part() {
+        let mut gathered = Gathered::default();
+        let mut told = |time: f64, pieces: usize| (0..pieces).filter(|_| gathered.room_for_family(time)).count();
+        assert_eq!((told(100.0, 2), told(103.0, 2), told(106.5, 2)), (2, 0, 2), "a death with its heir, and a rest after it");
+        assert_eq!((told(200.0, 100), told(201.0, 1)), (usize::from(FAMILY_AT_ONCE), 0), "a herd under a meteor");
+        assert_eq!(told(12.0, 1), 1, "the next world has news of its own");
+    }
+
+    #[test]
+    fn a_card_says_no_more_than_there_is_and_an_older_one_is_read() {
+        let plain = Card { kind: 1, size: 98, name: "Шалун".into(), coat: [100; 3], ..Card::default() };
+        let kept = Card { ward: "Аня".into(), line: 3, state: island_core::feed::ORPHAN, ..plain.clone() };
+        assert_eq!(serde_json::to_string(&plain).expect("a card"), r#"{"kind":1,"size":98,"name":"Шалун","ward":"","coat":[100,100,100],"sick":false}"#);
+        for card in [plain, kept] {
+            assert_eq!(serde_json::from_str::<Card>(&serde_json::to_string(&card).expect("a card")).expect("read"), card);
+        }
     }
 
     #[test]

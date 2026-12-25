@@ -3,8 +3,12 @@
 //! hex at a time, and what viewers do to it (`power`) can raise it to a golden age or burn it to its end.
 
 pub mod animal;
+pub mod chronicle;
 pub mod crowd;
 pub mod director;
+mod legacy;
+pub mod lines;
+pub mod lives;
 pub mod power;
 pub mod sky;
 pub mod tell;
@@ -68,6 +72,16 @@ pub enum Event {
     Gift(Kind),
     Adopted { id: u32, by: String },
     End,
+    /// Young were born to one that a viewer keeps.
+    LineBorn { parent: u32, name: String, shown: String, young: Vec<String> },
+    /// One that a viewer keeps is dead, or the oldest or the last of a kind.
+    Obituary(chronicle::Grave),
+    /// A viewer's line, under their key and the name they show, passes to an heir.
+    Heir { from: u32, to: u32, key: String, shown: String, kin: lines::Kin, name: String, female: bool, generation: u16 },
+    /// It sleeps, its keeper being away; it wakes with them; it waits, no one of its kind being left.
+    Slept { key: String, shown: String },
+    Woke { to: u32, key: String, shown: String, name: String, generation: u16 },
+    LineWaits { key: String, shown: String, kind: Kind },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,9 +178,8 @@ pub(crate) struct Scratch {
 /// must keep its length too: `[u8; 5]` in a save is not read as `[u8; 6]`, so a sixth kind needs more than its name.
 const SAVE_MARK: [u8; 4] = *b"ISLE";
 const SAVE_VERSION: u16 = 2;
-/// Version 1 was bare postcard, which knows a field only by its place. It is read with the world's present
-/// structs, so only until a field is added to anything saved but the end of `World`: a world still kept in it
-/// must have been loaded and saved once by a server from before that.
+/// Version 1 was bare postcard, which knows a field only by its place: `legacy` keeps the shapes it had, and reads
+/// it whatever has been added since.
 const SAVE_BY_PLACE: u16 = 1;
 
 /// Why a save was not taken.
@@ -222,6 +235,11 @@ pub struct World {
     /// from before them, whose open sectors are turned into them as it is loaded.
     #[serde(default)]
     pub hexes: BTreeSet<Hex>,
+    /// What the world remembers of late, and each viewer's line by their key.
+    #[serde(default)]
+    pub chronicle: chronicle::Chronicle,
+    #[serde(default)]
+    pub lines: BTreeMap<String, lines::Line>,
     #[serde(skip)]
     pub events: Vec<Event>,
     #[serde(skip)]
@@ -261,6 +279,8 @@ impl World {
             last_order: String::new(),
             births: Vec::new(),
             hexes: BTreeSet::new(),
+            chronicle: chronicle::Chronicle::default(),
+            lines: BTreeMap::new(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
@@ -295,8 +315,7 @@ impl World {
         let (version, body) = body.split_first_chunk::<2>().ok_or(Bad::Broken)?;
         let mut world: Self = match u16::from_le_bytes(*version) {
             SAVE_VERSION => rmp_serde::from_slice(body).map_err(|_| Bad::Broken)?,
-            // The hexes, added to the end of `World` since, are not in it: a nought after it is read as none of them.
-            SAVE_BY_PLACE => postcard::from_bytes(&[body, &[0]].concat()).map_err(|_| Bad::Broken)?,
+            SAVE_BY_PLACE => legacy::read(body).ok_or(Bad::Broken)?,
             _ => return Err(Bad::Version),
         };
         let whole = world.grass.len() == world.open.len() && world.grass.iter().all(|(sector, grass)| world.open.contains(sector) && grass.len() == CELLS);
@@ -314,6 +333,7 @@ impl World {
             }
             world.chart();
         }
+        world.mend_lives();
         world.look();
         Ok(world)
     }
@@ -737,7 +757,9 @@ impl World {
         let id = self.next_id;
         self.next_id += 1;
         let breed_in = self.rng.between(0.2, 1.0) * kind.life().breeds_every;
-        self.animals.push(Animal::new(id, kind, female, at, age, group, genes, breed_in));
+        let mut animal = Animal::new(id, kind, female, at, age, group, genes, breed_in);
+        animal.past = lives::Past::begun(id, at, age, self.time);
+        self.animals.push(animal);
         id
     }
 
@@ -901,6 +923,7 @@ impl World {
         self.bury();
         if second {
             self.feel();
+            self.remember();
         }
         // Who lives has changed: the counts and herds are taken again, for whoever asks between ticks.
         self.look();
@@ -1050,6 +1073,7 @@ impl World {
             if victim.health > 0.0 {
                 victim.health = 0.0;
                 victim.cause = Cause::Killed;
+                victim.past.slain_by = hunter;
                 self.tally.kills += 1;
                 let at = victim.at;
                 if let Some(&h) = self.scratch.by_id.get(&hunter) {
@@ -1068,12 +1092,14 @@ impl World {
             let Some(&index) = self.scratch.by_id.get(&mother) else { continue };
             let m = self.animals[index as usize].clone();
             let mut father = m.genes.clone();
+            let (mut sire, first) = (0, self.next_id);
             self.near(m.at, 2600.0, |seen| {
                 if seen.kind == m.kind
                     && seen.grown_male
                     && let Some(&f) = self.scratch.by_id.get(&seen.id)
                 {
                     father = self.animals[f as usize].genes.clone();
+                    sire = seen.id;
                 }
             });
             for _ in 0..young {
@@ -1082,6 +1108,7 @@ impl World {
                 let female = self.rng.chance(0.5);
                 self.spawn(m.kind, at, 0.0, m.group, genes, female);
             }
+            self.welcome(mother, sire, first);
             self.tally.born += young as u64;
             self.events.push(Event::Born { kind: m.kind, at: m.at, mother, young });
         }
@@ -1091,6 +1118,7 @@ impl World {
     fn bury(&mut self) {
         let time = self.time;
         let mut index = 0;
+        let mut mourned = Vec::new();
         while index < self.animals.len() {
             let a = &self.animals[index];
             if a.health > 0.0 {
@@ -1109,9 +1137,11 @@ impl World {
                 at: a.at,
                 cause: a.cause,
                 name: a.name().to_owned(),
-                ward: a.ward.map(|w| w.1),
+                ward: a.ward.as_ref().map(|w| w.1.clone()),
             });
+            mourned.push(a);
         }
+        self.farewell(&mourned);
         self.bodies.retain(|b| b.meat > 1.0 && b.until > time);
     }
 
@@ -1225,11 +1255,14 @@ mod tests {
         assert_eq!(World::load(&saved[..saved.len() / 2]).err(), Some(Bad::Broken));
     }
 
-    /// A save as it was written before version 2.
-    fn saved_by_place(world: &World) -> Vec<u8> {
-        let mut out = SAVE_MARK.to_vec();
-        out.extend(SAVE_BY_PLACE.to_le_bytes());
-        postcard::to_extend(world, out).expect("a save by place")
+    /// A save as it was written before version 2, in the later shape that version had or in its first.
+    fn saved_by_place(world: &World, first: bool) -> Vec<u8> {
+        [&SAVE_MARK[..], &SAVE_BY_PLACE.to_le_bytes(), &legacy::written(world, first)].concat()
+    }
+
+    /// All of a world by place: another way of writing it than a save's.
+    fn all_of(world: &World) -> Vec<u8> {
+        postcard::to_stdvec(world).expect("written by place")
     }
 
     /// A world with something in every part of it that is saved: fire, sickness, forces, votes, wards, an order.
@@ -1255,22 +1288,54 @@ mod tests {
         world
     }
 
+    /// A save of version 2 as it was before the hexes: a name nobody knows stands for a field that is not there.
+    fn without_hexes(world: &World) -> Vec<u8> {
+        let mut saved = world.save();
+        let at = saved.windows(6).position(|bytes| bytes == b"\xa5hexes").expect("the field");
+        saved[at + 5] = b'_';
+        saved
+    }
+
     #[test]
     fn a_save_from_before_the_names_is_read_and_is_saved_with_them() {
         let mut world = a_full_world();
-        let mut old = World::load(&saved_by_place(&world)).expect("a save of version 1");
-        let new = old.save();
-        assert_eq!(new[..6], *b"ISLE\x02\x00");
-        assert_eq!(new, world.save());
+        let mut old = World::load(&saved_by_place(&world, false)).expect("a save of version 1");
+        assert_eq!(old.save()[..6], *b"ISLE\x02\x00");
+        // The same world kept by names, with nothing in it that version 1 did not know.
+        let mut bare = world.clone();
+        (bare.chronicle, bare.lines) = (chronicle::Chronicle::default(), BTreeMap::new());
+        bare.animals.iter_mut().for_each(|a| a.past = lives::Past::default());
+        let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
+        assert_eq!(old.save(), named.save());
         let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
         assert_eq!(ward(&old), Some(("tg:1".to_owned(), "Маша".to_owned())));
         // However it was kept, it lives on as it would have without having been saved.
-        let mut named = World::load(&new).expect("a save of version 2");
-        for world in [&mut world, &mut old, &mut named] {
+        let mut again = World::load(&world.save()).expect("a save of today");
+        for world in [&mut world, &mut again, &mut old, &mut named] {
             years(world, 0.1);
         }
-        assert_eq!(old.save(), world.save());
-        assert_eq!(named.save(), world.save());
+        assert_eq!(old.save(), named.save());
+        assert_eq!(again.save(), world.save());
+    }
+
+    #[test]
+    fn a_save_from_before_the_lives_is_read_and_each_ward_begins_a_line() {
+        let world = a_full_world();
+        for first in [true, false] {
+            let mut old = World::load(&saved_by_place(&world, first)).expect("a save of version 1");
+            assert_eq!((old.animals.len(), old.time, old.counts()), (world.animals.len(), world.time, world.counts()), "first shape: {first}");
+            let keeper = world.animals.iter().find(|a| a.ward.is_some()).expect("a ward");
+            let line = &old.lines["tg:1"];
+            assert_eq!((line.shown.as_str(), line.bearer, line.generation, line.seen), ("Маша", Some(keeper.id), 1, world.time));
+            assert!(old.animals.iter().all(|a| a.past.clan == a.id && (a.past.born - world.time + f64::from(a.age)).abs() < 0.01));
+            assert!(old.life(keeper.id).is_some_and(|story| story.keeper == "Маша" && story.generation == 1 && !story.lines.is_empty()));
+            years(&mut old, 0.1);
+            assert!(old.animals.iter().any(|a| a.past.mother != 0), "the young born since know their mothers");
+        }
+        // Cut short it is neither of the two shapes.
+        let whole = saved_by_place(&world, false);
+        assert_eq!(World::load(&whole[..whole.len() - 1]).err(), Some(Bad::Broken));
+        assert_eq!(World::load(&[&whole[..], &[0]].concat()).err(), Some(Bad::Broken));
     }
 
     #[test]
@@ -1278,7 +1343,7 @@ mod tests {
         let world = a_full_world();
         let back = World::load(&world.save()).expect("a save");
         // Compared by the other way of writing, so that a fault of this one could not hide itself.
-        assert_eq!(saved_by_place(&back), saved_by_place(&world));
+        assert_eq!(all_of(&back), all_of(&world));
         assert_eq!((back.fires.get(&(-5, 3)), back.scorched.get(&(-70, -1))), (Some(&2.5), Some(&9.0)));
         assert_eq!((back.open, back.hexes), (world.open, world.hexes));
     }
@@ -1348,7 +1413,7 @@ mod tests {
         let begun = std::time::Instant::now();
         let named = world.save();
         let took = begun.elapsed();
-        let by_place = saved_by_place(&world);
+        let by_place = saved_by_place(&world, false);
         println!("{} animals, {} hexes: {} bytes by place, {} with names, written in {took:?}", world.animals.len(), world.hexes.len(), by_place.len(), named.len());
         assert!(named.len() < by_place.len() * 4 && named.len() < 1_000_000, "{} bytes, {} by place", named.len(), by_place.len());
     }
@@ -1565,15 +1630,11 @@ mod tests {
     #[test]
     fn a_save_from_before_the_hexes_opens_as_hexes_and_loses_no_animal() {
         let old = a_world_of_sectors();
-        // By place, as version 1 was written: the hexes, last and empty, are one byte that it did not have.
-        let mut by_place = saved_by_place(&old);
-        assert_eq!(by_place.pop(), Some(0));
-        // By name, as version 2 was written: a name nobody knows stands for a field that is not there.
-        let mut by_name = old.save();
-        let at = by_name.windows(6).position(|bytes| bytes == b"\xa5hexes").expect("the field");
-        by_name[at + 5] = b'_';
+        let by_place = saved_by_place(&old, false);
+        let by_name = without_hexes(&old);
         let mut world = World::load(&by_place).expect("version 1");
-        assert_eq!(World::load(&by_name).expect("version 2").save(), world.save());
+        let named = World::load(&by_name).expect("version 2");
+        assert_eq!((saved_by_place(&named, false), &named.hexes), (saved_by_place(&world, false), &world.hexes));
 
         let expected: BTreeSet<Hex> = old.open.iter().flat_map(|sector| Land::hexes_in(*sector)).collect();
         assert_eq!(world.hexes, expected);

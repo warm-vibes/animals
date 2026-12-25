@@ -133,6 +133,10 @@ impl World {
             }
             Power::Heal => {
                 for a in &mut self.animals {
+                    // Those it came in time for remember who sent it.
+                    if by != crate::NATURE && by != crate::VOTE && (a.sick_until > time || a.health < 50.0 || a.hunger > 80.0 || a.thirst > 80.0) {
+                        a.past.mark(time, crate::lives::Moment::Healed { by: by.to_owned() });
+                    }
                     (a.hunger, a.thirst, a.health, a.sick_until) = (a.hunger.min(15.0), a.thirst.min(15.0), 100.0, 0.0);
                     a.immune_until = time + 300.0;
                 }
@@ -225,6 +229,7 @@ impl World {
                 self.storm_until = self.time + f64::from(crate::YEAR);
             }
         }
+        self.note_cast(power, kind, by, place);
         self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });
         // Who lives has changed: the counts and herds are taken again, for the next to ask.
         self.look();

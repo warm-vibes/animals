@@ -1,5 +1,6 @@
 //! One animal: what it needs, what it decides a few times a second, how it moves.
 
+use crate::lives::{nothing, Past};
 use crate::sky::Rates;
 use crate::{Event, World, DT, STUBBLE};
 use island_core::kinds::Company;
@@ -112,6 +113,11 @@ pub struct Animal {
     shun: Vec<(Vec2, f64)>,
     /// Having found no water, when it looks for some again.
     seek_water_at: f64,
+    /// Those who keep it along with `ward`, when few are free.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub co_keepers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub past: Past,
 }
 
 /// What a dead animal leaves.
@@ -157,6 +163,8 @@ impl Animal {
             held_up: 0.0,
             shun: Vec::new(),
             seek_water_at: 0.0,
+            co_keepers: Vec::new(),
+            past: Past::default(),
         }
     }
 

@@ -5,7 +5,7 @@ use island_core::Rng;
 use serde::{Deserialize, Serialize};
 
 const SPELL: f64 = 40.0;
-const DAY: f64 = 120.0;
+pub const DAY: f64 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Spell {

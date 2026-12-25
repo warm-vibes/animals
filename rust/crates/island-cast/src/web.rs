@@ -6,6 +6,7 @@
 //!     /tv/live.m3u8             the world as video: while it goes to a platform, or, where the admins have
 //!                               opened it, while a player asks for it
 //!     /art/…  /assets/<build>/… the game's pictures and the page's own files
+//!     /api/life/<id>            the life of one animal: its family, what it came through, its keeper's line
 //!     POST /api/…               a vote, a cheer, a ward, an invoice; for admins a gift and the stream addresses
 
 use crate::art;
@@ -27,13 +28,17 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
 
 /// Who a preview's key lets in: nobody Telegram knows, and an admin there.
 const DEV: i64 = -1;
 const FOR_EVER: &str = "public, max-age=31536000, immutable";
+/// How long a page waits for the world to tell of an animal, and how many may wait at once: whoever asks is unknown,
+/// and the world answers between its ticks.
+const TELLING: std::time::Duration = std::time::Duration::from_secs(3);
+static ASKING: Semaphore = Semaphore::const_new(64);
 /// The most a page may send in one ask: the words Telegram signed are about a kilobyte, an admin's stream
 /// addresses a few hundred letters each. More is refused before it is read.
 const BODY: usize = 16 * 1024;
@@ -392,14 +397,31 @@ async fn preview(State(app): State<Arc<App>>) -> Response {
     if picture.is_empty() { missing() } else { bytes(picture, "image/png", "public, max-age=600") }
 }
 
+async fn life(State(app): State<Arc<App>>, Route(id): Route<String>, RawQuery(query): RawQuery) -> Response {
+    let Some(id) = exact(&id).filter(|_| query.is_none()) else { return missing() };
+    let Ok(_turn) = ASKING.try_acquire() else { return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
+    let (reply, answer) = oneshot::channel();
+    app.hub.send(Ask::Life { id, reply });
+    match tokio::time::timeout(TELLING, answer).await {
+        Ok(Ok(Some(story))) => bytes(serde_json::to_vec(&story).unwrap_or_default(), "application/json", "public, max-age=5"),
+        _ => missing(),
+    }
+}
+
 /// A page's sign of life. Taken only as JSON said to be JSON: a page of another site cannot have its visitors'
 /// browsers send that unasked, and the count is of this page's viewers.
 #[derive(Deserialize)]
 struct Here {
     id: String,
+    /// The words Telegram signed, from a page that has them: their viewer's line does not sleep while they watch.
+    #[serde(default)]
+    init: String,
 }
 
 async fn here(State(app): State<Arc<App>>, Json(page): Json<Here>) -> Response {
+    if let Some(person) = app.bot.person(&page.init, unix()) {
+        app.hub.send(Ask::Here { viewer: format!("tg:{}", person.id) });
+    }
     done(json!({"watching": app.watching(Some(page.id.as_str()).filter(|id| page_id(id)))}))
 }
 
@@ -423,6 +445,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
     let admin = dev || app.admins.contains(&person.id);
     match what.as_str() {
         "me" => {
+            app.hub.send(Ask::Here { viewer });
             let (stars, orders) = app.book.earned();
             let streams = app.hub.targets.read().map(|t| t.len()).unwrap_or(0);
             done(json!({"admin": admin, "name": person.name, "earned": if admin { json!({"stars": stars, "orders": orders}) } else { Value::Null }, "streams": if admin { json!(streams) } else { Value::Null }}))
@@ -554,6 +577,7 @@ pub fn routes(app: Arc<App>) -> Router {
         .route("/og.png", get(preview))
         .route("/api/health", get(health))
         .route("/api/here", post(here))
+        .route("/api/life/{id}", get(life))
         .route("/api/{what}", post(ask))
         .layer(DefaultBodyLimit::max(BODY))
         // Video is packed as tightly as it will go already: packing each piece again for each viewer is work

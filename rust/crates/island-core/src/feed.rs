@@ -12,19 +12,37 @@ pub const EATING: i32 = 1;
 pub const HURRYING: i32 = 2;
 pub const RESTING: i32 = 3;
 
+/// The state of an animal that says most of it at a glance: its mother dead and itself small; past the age its kind
+/// grows old at; with young that are not grown; the only one of its kind.
+pub const ORPHAN: u8 = 1;
+pub const ELDER: u8 = 2;
+pub const MOTHER: u8 = 3;
+pub const LAST: u8 = 4;
+
+/// Left out of what is sent: every card of every animal is in every stretch, and few have anything here.
+fn nothing<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// An animal as a viewer draws it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card {
     /// `Kind` by its index.
     pub kind: u8,
     /// Its size, in hundredths of its kind's.
     pub size: u16,
     pub name: String,
-    /// Who cares for it, or nothing.
+    /// Who cares for it, or nothing: «Аня», «Аня и ещё 2».
     pub ward: String,
     /// Its coat against its kind's, a tint: red, green and blue in hundredths.
     pub coat: [u8; 3],
     pub sick: bool,
+    /// Which generation of its keeper's line it is; 0 for one no one cares for.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub line: u16,
+    /// `ORPHAN`, `ELDER`, `MOTHER`, `LAST`, or 0 for none of them.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub state: u8,
 }
 
 /// One sector for one stretch: where its animals were at each look, and its ground.

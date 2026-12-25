@@ -1,6 +1,7 @@
 //! Worlds left to themselves for years, as fast as they step: `soak <seeds> <years>`. A line a year for the first
 //! seed, then each seed's end: every kind's number now and at its least, the most animals at once, deaths by
-//! thirst and how many of them fell beside water, how close the animals stand, and what a tick cost.
+//! thirst and how many of them fell beside water, how close the animals stand, and what a tick cost. With a third
+//! number, that many viewers keep an animal each and stay: how far their lines came, and how much news they made.
 
 use island_core::Kind;
 use island_world::animal::Cause;
@@ -17,6 +18,7 @@ fn heaped(world: &World, near: f32) -> f32 {
 fn main() {
     let args: Vec<u64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let (seeds, years) = (args.first().copied().unwrap_or(4), args.get(1).copied().unwrap_or(10));
+    let keepers = args.get(2).copied().unwrap_or(0);
     let mut alive_at_end = [0_u64; 5];
     for seed in 1..=seeds {
         let begun = Instant::now();
@@ -28,13 +30,34 @@ fn main() {
         let (mut most, mut most_cost) = (0, 0.0);
         let (mut thirst, mut beside_water, mut back) = (0_u32, 0_u32, Vec::new());
         let (mut heaps, mut looks) = (0.0, 0);
+        for keeper in 0..keepers {
+            if let Some(id) = world.animals.iter().find(|a| world.may_take(a)).map(|a| a.id) {
+                world.adopt(&format!("tg:{keeper}"), "Зритель", id);
+            }
+        }
+        let mut news: BTreeMap<&str, u32> = BTreeMap::new();
         for year in 1..=years {
             let year_begun = Instant::now();
             let mut most_this_year = 0;
             for tick in 0..(YEAR / DT) as u32 {
                 world.step();
+                if tick % 300 == 0 {
+                    for keeper in 0..keepers {
+                        world.greet(&format!("tg:{keeper}"));
+                    }
+                }
                 for event in std::mem::take(&mut world.events) {
+                    if seed == 1 && year == 1 + years / 2
+                        && let Some((text, _)) = island_world::tell::tell(&event, &world)
+                    {
+                        println!("    {text}");
+                    }
                     match event {
+                        Event::LineBorn { .. } => *news.entry("young").or_default() += 1,
+                        Event::Obituary(_) => *news.entry("obituaries").or_default() += 1,
+                        Event::Heir { .. } => *news.entry("heirs").or_default() += 1,
+                        Event::Woke { .. } => *news.entry("woke").or_default() += 1,
+                        Event::LineWaits { .. } => *news.entry("waiting").or_default() += 1,
                         Event::Died { kind, cause, at, .. } => {
                             *deaths.entry((kind, format!("{cause:?}"))).or_insert(0_u32) += 1;
                             if cause == Cause::Thirst {
@@ -81,6 +104,8 @@ fn main() {
             heaps / looks.max(1) as f32,
             begun.elapsed().as_secs_f32() * 1e6 / ticks
         );
+        let generations: Vec<u16> = world.lines.values().map(|line| line.generation).collect();
+        println!("  family news {news:?} · lines {} led {} the furthest in generation {:?} · {} feuds · a save of {} bytes", generations.len(), world.lines.values().filter(|line| line.bearer.is_some()).count(), generations.iter().max(), world.feuds().len(), world.save().len());
     }
     println!("alive at the end, of {seeds} worlds: {:?} {alive_at_end:?}", Kind::ALL);
 }

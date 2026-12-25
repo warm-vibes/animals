@@ -3,6 +3,7 @@
 
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector};
+use island_world::lives::Story;
 use island_world::Power;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
@@ -34,6 +35,10 @@ pub enum Ask {
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
     Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
+    /// A viewer is here: their line does not sleep, or wakes.
+    Here { viewer: String },
+    /// The life of one animal, living or lately dead.
+    Life { id: u32, reply: oneshot::Sender<Option<Story>> },
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
