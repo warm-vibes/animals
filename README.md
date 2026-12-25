@@ -123,7 +123,11 @@ so a viewer costs about a kilobyte a second, and any cache can stand in between.
 and for the player at `/tv/` where the admins have opened it, by the same renderer feeding ffmpeg, to the addresses
 the admins give in the page's «Эфир» sheet. Viewers vote on the weather, back a kind and take wards for free; for Telegram Stars they order a
 power (`island-world/src/power.rs`): it never finishes a kind, and is refunded when it cannot be carried out.
-`.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`. The Godot game takes no part in the service but its pictures
+`.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`, and `TWITCH_CHANNEL` until the admins name a channel in the page.
+The code on the video and every link carry where they were met (`?startapp=tv`, `ch_<post>`, `r_<friend's code>`), kept
+with each viewer the first time; links open the island at once when the bot has a Main Mini App (BotFather), else by
+way of the bot's chat. While a Twitch channel is named its chat votes for free (`!дождь`, `!2`, `!олени`). The «Эфир»
+sheet also sets each power's price, with no deploy, and shows the week's newcomers by where they came from. The Godot game takes no part in the service but its pictures
 (`assets/sprites`, `assets/tiles/props_atlas.png`).
 
 ### Living Reserve (stream)

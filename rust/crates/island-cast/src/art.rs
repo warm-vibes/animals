@@ -42,6 +42,14 @@ pub fn code(address: &str) -> Option<Picture> {
     Picture::new(full, full, &rgba)
 }
 
+/// A picture with each pixel `times` as wide and as tall, for whoever will not enlarge it without a blur.
+#[must_use]
+pub fn enlarged(picture: &Picture, times: usize) -> Frame {
+    let mut frame = Frame::new(picture.w * times, picture.h * times);
+    frame.draw(picture, [0, 0, picture.w, picture.h], [0.0, 0.0, (picture.w * times) as f32, (picture.h * times) as f32], 255);
+    frame
+}
+
 /// The timeline of what the hub has just now.
 #[must_use]
 pub fn timeline(hub: &Hub) -> Timeline {

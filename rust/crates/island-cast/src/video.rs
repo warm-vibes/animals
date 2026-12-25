@@ -95,6 +95,18 @@ fn ffmpeg(hls: &Path, targets: &[String], sound: u16) -> std::io::Result<Child> 
         .spawn()
 }
 
+/// Where the video sends its viewers and what for, as they are just now: the bot's name may come, and the way in
+/// may change, while the video runs.
+fn guide(words: &mut Words, hub: &Hub, invite: &dyn Fn() -> String) {
+    words.call = hub.call();
+    let address = invite();
+    let line = address.trim_start_matches("https://");
+    if line != words.invite {
+        words.invite = line.to_owned();
+        words.code = Some(address.as_str()).filter(|address| !address.is_empty()).and_then(art::code);
+    }
+}
+
 /// Makes video for as long as the server runs, whenever it is wanted. Never returns.
 pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String) {
     let hls: PathBuf = data.join("hls");
@@ -152,9 +164,8 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
         let mut line = Timeline::default();
         let mut scene = Scene::new(0);
         let mut frame = Frame::new(SIZE.0, SIZE.1);
-        // Where a viewer is sent is asked for each time video starts: the bot's name may have come, or changed, since.
-        let invite = invite();
-        let mut words = Words { invite: invite.trim_start_matches("https://").to_owned(), code: Some(invite.as_str()).filter(|address| !address.is_empty()).and_then(art::code), ..Words::default() };
+        let mut words = Words::default();
+        guide(&mut words, hub, invite);
         let (mut seen, mut head, mut frames) = (0, 0.0_f32, 0_u64);
         let begun = Instant::now();
         let step = 1.0 / RATE as f32;
@@ -218,6 +229,7 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
                 std::thread::sleep(due - now);
             }
             if frames.is_multiple_of(u64::from(RATE) * 2) {
+                guide(&mut words, hub, invite);
                 let now_targets = hub.targets.read().map(|t| t.clone()).unwrap_or_default();
                 if now_targets != targets || !hub.tv_wanted() {
                     break;

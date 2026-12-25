@@ -4,7 +4,8 @@
 //!     island-cast poster <dir>    a preview picture and a bot's face
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
-//! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`.
+//! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`;
+//! `TWITCH_CHANNEL`, the channel whose chat votes, until the admins name one in the «Эфир» sheet.
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
@@ -12,9 +13,13 @@
 //! only to read it, and a token given to it is not used.
 
 mod art;
+mod call;
+mod chat;
 mod follow;
 mod hub;
 mod pay;
+mod people;
+mod prices;
 mod run;
 mod tg;
 mod video;
@@ -126,6 +131,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
+    if let (Some(saved), Ok(mut prices)) = (book.get("prices"), hub.prices.write()) {
+        *prices = prices::read(&saved);
+    }
+    if let Ok(mut channel) = hub.chat.write() {
+        // An empty name in the book is an admin's word too: they turned the chat off.
+        *channel = book.get("chat").or_else(|| chat::channel_of(&var("TWITCH_CHANNEL", ""))).unwrap_or_default();
+    }
     let told: Vec<i64> = admins.iter().copied().collect();
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
     app.dev = dev;
@@ -145,9 +157,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if var("VIDEO", "on") != "off" {
         let (hub, data, game, book, origin, fallen) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone(), fallen.clone());
-        // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
-        // word with Telegram, which is later than this.
-        let invite = move || book.get("bot").filter(|name| !name.is_empty()).map_or_else(|| origin.clone(), |name| format!("https://t.me/{name}"));
+        // Asked while video runs, not once here: the way in is in the book only after the bot's first word with
+        // Telegram, which is later than this.
+        let invite = move || book.door().map_or_else(|| origin.clone(), |door| format!("{door}tv"));
         std::thread::Builder::new().name("video".into()).spawn(move || {
             let _side = Side("video", fallen);
             video::run(&hub, &data, &game, &invite);
@@ -164,6 +176,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let fell = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
         // A follower's one task is to follow, and it is over only by a fall; it has no part in money.
         let (mut speaking, mut settling) = if follow.is_empty() {
+            // Votes from a chat are no part of what must not fall: without them the rest goes on.
+            tokio::spawn(chat::run(hub.clone()));
             (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin)), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
         } else {
             (tokio::spawn(std::future::pending::<()>()), tokio::spawn(follow::run(hub.clone(), book, follow)))

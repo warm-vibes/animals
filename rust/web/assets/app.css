@@ -66,3 +66,17 @@ footer{position:fixed;left:0;right:0;bottom:0;padding:26px 0 calc(8px + var(--sa
 .wait{position:fixed;inset:0;display:grid;place-items:center;font-size:18px;font-weight:600;background:#1f3d63;transition:opacity .5s;z-index:3}
 .wait.gone{opacity:0;pointer-events:none}
 @media(prefers-reduced-motion:reduce){.banner,.sheet>div{animation:none}}
+/* The way into Telegram from the plain page, and the admins' desk. */
+a.go{display:grid;place-items:center;text-decoration:none}
+.qr{margin:0 auto 14px;text-align:center;font-size:13px;color:var(--dim)}
+.qr img{display:block;width:190px;height:190px;margin:0 auto 6px;padding:8px;background:#fff;border-radius:10px;image-rendering:pixelated}
+@media(max-width:600px) and (pointer:coarse){.qr{display:none}}
+.sheet h2:not(:first-child){margin-top:22px}
+.sheet input:not([type=checkbox]){border:2px solid var(--edge);border-radius:8px;padding:8px;font:inherit;background:#fffb;color:var(--ink);user-select:text;-webkit-user-select:text}
+.sheet input+.go{margin-top:8px}.sheet>div>input{width:100%}
+.prices{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin-bottom:12px}
+.prices label{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:13px;font-weight:600}
+.prices input{width:74px}
+.people{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.people th,.people td{padding:4px 3px;text-align:right;border-bottom:1px solid #5a321633}
+.people th:first-child,.people td:first-child{text-align:left}

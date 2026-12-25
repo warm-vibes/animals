@@ -1,6 +1,7 @@
 //! What the parts of the server share: the stretches of the feed just written, the world's state for a page, and
 //! the way to ask the world for something.
 
+use crate::prices::{price, Prices};
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector};
 use island_world::Power;
@@ -78,6 +79,11 @@ pub struct Hub {
     pub tv_on: AtomicU64,
     /// Where else the video goes: stream addresses, as the admins set them.
     pub targets: RwLock<Vec<String>>,
+    /// The admins' own prices for powers; what is not in them costs what the game says.
+    pub prices: RwLock<Prices>,
+    /// The Twitch channel whose chat votes, by its name; empty for none. And whether it is being read just now.
+    pub chat: RwLock<String>,
+    pub chat_on: AtomicBool,
     /// Who is watching, by a number their page made up, and when each was last heard.
     pub watching: Mutex<HashMap<String, u64>>,
     /// The server has been told to stop: the world saves itself and ends its thread.
@@ -99,6 +105,9 @@ impl Hub {
             tv_wanted: AtomicU64::new(0),
             tv_on: AtomicU64::new(0),
             targets: RwLock::new(Vec::new()),
+            prices: RwLock::new(Prices::new()),
+            chat: RwLock::new(String::new()),
+            chat_on: AtomicBool::new(false),
             watching: Mutex::new(HashMap::new()),
             stop: AtomicBool::new(false),
         }
@@ -125,6 +134,23 @@ impl Hub {
                 all.pop_front();
             }
         }
+    }
+
+    /// What a power costs now, in Telegram Stars.
+    #[must_use]
+    pub fn price(&self, power: Power) -> u32 {
+        self.prices.read().map_or_else(|_| power.stars(), |prices| price(&prices, power))
+    }
+
+    #[must_use]
+    pub fn channel(&self) -> String {
+        self.chat.read().map(|name| name.clone()).unwrap_or_default()
+    }
+
+    /// What the video's viewers are called to do, as the newest of the feed tells it.
+    #[must_use]
+    pub fn call(&self) -> Vec<String> {
+        self.stretches.read().ok().and_then(|all| all.back().map(|s| s.beat.call.clone())).unwrap_or_default()
     }
 
     /// Whether anyone wants video: a stream address is set, or someone watched it here in the last 90 seconds.

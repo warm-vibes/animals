@@ -3,6 +3,7 @@
 //! and when the server is told to stop; what viewers ask carried out between ticks; and when a world ends, a pause,
 //! and the next one.
 
+use crate::call::{self, Sight};
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
 use island_core::{Kind, Land, Sector, SECTOR_CELLS};
@@ -45,8 +46,8 @@ fn save(world: &World, data: &Path) -> bool {
     true
 }
 
-fn menu() -> Vec<Item> {
-    Power::ALL.iter().map(|p| Item { id: p.id(), label: p.words().0, note: p.words().1, stars: p.stars(), good: p.good(), of_a_kind: p.of_a_kind() }).collect()
+fn menu(hub: &Hub) -> Vec<Item> {
+    Power::ALL.iter().map(|p| Item { id: p.id(), label: p.words().0, note: p.words().1, stars: hub.price(*p), good: p.good(), of_a_kind: p.of_a_kind() }).collect()
 }
 
 fn sky_of(world: &World) -> Sky {
@@ -112,8 +113,8 @@ impl Gathered {
         }
     }
 
-    /// The stretch gathered, and nothing left of it here.
-    fn stretch(&mut self, n: u64, world: &World, director: &Director) -> Stretch {
+    /// The stretch gathered, and nothing left of it here; `call` is what the video is to say to its viewers.
+    fn stretch(&mut self, n: u64, world: &World, director: &Director, call: Vec<String>) -> Stretch {
         let cells = SECTOR_CELLS;
         let within = |cell: (i32, i32)| [cell.0.rem_euclid(cells) as u8, cell.1.rem_euclid(cells) as u8];
         let mut patches: BTreeMap<Sector, Patch> = BTreeMap::new();
@@ -154,6 +155,7 @@ impl Gathered {
             alive: patches.keys().copied().collect(),
             counts: world.counts(),
             stage: world.stage as u8,
+            call,
             flashes: std::mem::take(&mut self.flashes),
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
         };
@@ -173,8 +175,24 @@ fn herds_of(world: &World) -> Vec<[i32; 4]> {
     sums.into_iter().map(|((_, _, kind), (x, y, n))| [(x / n as f32) as i32, (y / n as f32) as i32, i32::from(kind), n]).collect()
 }
 
-fn now_of(world: &World, seq: u64, first: u64) -> Now {
-    let vote = world.crowd.vote.as_ref().map(|v| ((v.closes - world.time).max(0.0) as f32, v.choices.iter().zip(v.tally()).map(|(p, n)| (p.words().0.to_owned(), n)).collect()));
+/// Each choice of the vote that is open, by its name, and its votes.
+fn choices_of(world: &World) -> Option<Vec<(String, usize)>> {
+    world.crowd.vote.as_ref().map(|v| v.choices.iter().zip(v.tally()).map(|(p, n)| (p.words().0.to_owned(), n)).collect())
+}
+
+/// What the video says to its viewers just now: what to do, and while a chat is read, how to vote from it.
+fn call_of(world: &World, hub: &Hub) -> Vec<String> {
+    let sick = world.animals.iter().filter(|a| a.sick_until > world.time).count();
+    let sight = Sight { counts: world.counts(), stage: world.stage as u8, burning: world.fires.len(), sick: sick as f32 / world.animals.len().max(1) as f32, ended: world.ended };
+    let mut call = vec![call::act(&sight, |power| hub.price(power))];
+    if hub.chat_on.load(Ordering::Relaxed) {
+        call.push(call::chat(choices_of(world).as_deref()));
+    }
+    call
+}
+
+fn now_of(world: &World, seq: u64, first: u64, hub: &Hub) -> Now {
+    let vote = world.crowd.vote.as_ref().map(|v| (v.closes - world.time).max(0.0) as f32).zip(choices_of(world));
     Now {
         at: crate::hub::unix() as f64,
         seq,
@@ -189,7 +207,7 @@ fn now_of(world: &World, seq: u64, first: u64) -> Now {
         vote,
         next_vote: (world.crowd.next_vote - world.time).max(0.0) as f32,
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
-        menu: menu().into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
+        menu: menu(hub).into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
         sectors: world.open.len(),
         ended: world.ended,
     }
@@ -318,11 +336,11 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if gathered.shots.len() >= LOOKS {
             n += 1;
-            hub.push(gathered.stretch(n, &world, &director));
+            hub.push(gathered.stretch(n, &world, &director, call_of(&world, hub)));
         }
         if world.tick.is_multiple_of(TICKS) {
             if let Ok(mut state) = hub.now.write() {
-                *state = now_of(&world, n, first);
+                *state = now_of(&world, n, first, hub);
             }
             kinds.extend(Kind::ALL.iter().filter(|k| world.count(**k) > 0));
         }
@@ -411,6 +429,27 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_price_the_admins_set_is_on_the_menu_and_on_the_video_at_once() {
+        let (asks, _asked) = std::sync::mpsc::channel();
+        let (hub, mut world) = (Hub::new(asks), World::new(7, 1));
+        let rain = |now: &Now| now.menu.iter().find(|item| item.id == "rain").map(|item| item.stars);
+        assert_eq!(rain(&now_of(&world, 2, 1, &hub)), Some(Power::Rain.stars()));
+        hub.prices.write().expect("the prices").insert("rain".to_owned(), 30);
+        assert_eq!(rain(&now_of(&world, 2, 1, &hub)), Some(30));
+        world.fires.extend((0..40).map(|x| ((x, 0), 10.0)));
+        assert_eq!(call_of(&world, &hub), ["Остров горит — потуши: 30 ⭐"], "and no word of a chat no one reads");
+        hub.chat_on.store(true, Ordering::Relaxed);
+        assert_eq!(call_of(&world, &hub)[1..], [call::chat(None)]);
+        // The feed carries it to a server that only makes the video, and to a page of before it does no harm.
+        let mut gathered = Gathered::default();
+        let made = gathered.stretch(5, &world, &Director::new(&world), call_of(&world, &hub));
+        let told: Beat = serde_json::from_slice(&made.beat_json).expect("a beat");
+        assert_eq!(told.call, call_of(&world, &hub));
+        hub.push(made);
+        assert_eq!(hub.call(), told.call);
     }
 
     #[test]
