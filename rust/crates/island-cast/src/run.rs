@@ -142,10 +142,22 @@ impl Gathered {
             counts: world.counts(),
             stage: world.stage as u8,
             flashes: std::mem::take(&mut self.flashes),
+            herds: n.is_multiple_of(3).then(|| herds_of(world)),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
     }
+}
+
+/// Each kind's animals in each quarter of a sector as one herd: their middle, and how many they are.
+fn herds_of(world: &World) -> Vec<[i32; 4]> {
+    let quarter = island_core::SECTOR / 4.0;
+    let mut sums: BTreeMap<(i32, i32, u8), (f32, f32, i32)> = BTreeMap::new();
+    for a in &world.animals {
+        let sum = sums.entry(((a.at.x / quarter).floor() as i32, (a.at.y / quarter).floor() as i32, a.kind as u8)).or_default();
+        *sum = (sum.0 + a.at.x, sum.1 + a.at.y, sum.2 + 1);
+    }
+    sums.into_iter().map(|((_, _, kind), (x, y, n))| [(x / n as f32) as i32, (y / n as f32) as i32, i32::from(kind), n]).collect()
 }
 
 fn now_of(world: &World, seq: u64, first: u64) -> Now {

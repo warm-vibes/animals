@@ -16,6 +16,12 @@ const ART: f32 = 3.0;
 const SIDE: usize = 32;
 /// Farther than this between two looks an animal did not walk.
 const LEAP: f32 = 300.0;
+/// Fewer pixels to a world unit than this and an animal is too small to draw: herds are shown as dots, as on a map.
+pub const FAR: f32 = 0.11;
+/// Fewer still and the trees go too.
+const BARE: f32 = 0.03;
+/// A kind's colour on a map, in the kinds' order.
+const DOTS: [[u8; 4]; 5] = [[186, 118, 66, 255], [244, 132, 40, 255], [220, 222, 232, 255], [240, 220, 176, 255], [92, 120, 232, 255]];
 /// A picture of the scenery sheet: its size, and how many stand in a row.
 const PROP: (usize, usize, usize) = (52, 66, 8);
 
@@ -71,6 +77,8 @@ pub struct Drawn {
     pub labels: Vec<Label>,
     /// Each animal on the screen: its number, the middle of its picture and its half side.
     pub animals: Vec<(u32, Vec2, f32)>,
+    /// From far off, each herd on the screen: where it is drawn, and where in the world it is.
+    pub herds: Vec<(Vec2, Vec2)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +132,7 @@ impl Scene {
         }
         self.clock += seconds;
         self.flash = (self.flash - seconds * 1.6).max(0.0);
+        let far = view.k < FAR;
         let paint = Paint { fields: &line.fields, open: &line.open, sky: &line.sky, revision: line.revision };
         self.ground.draw(frame, view, &paint, tiles);
         let (right, bottom) = (view.left + frame.w as f32 / view.k, view.top + frame.h as f32 / view.k);
@@ -136,8 +145,10 @@ impl Scene {
                 if !line.open.contains(&sector) {
                     continue;
                 }
-                for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0)) {
-                    things.push((prop.at.y, Thing::Prop(*prop)));
+                if view.k >= BARE {
+                    for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0)) {
+                        things.push((prop.at.y, Thing::Prop(*prop)));
+                    }
                 }
                 let Some(field) = line.fields.get(&sector) else { continue };
                 for body in field.bodies.as_chunks::<4>().0 {
@@ -148,7 +159,7 @@ impl Scene {
                 }
                 for &(column, row) in &field.fire {
                     let corner = Vec2::new((sx * SECTOR_CELLS + i32::from(column)) as f32, (sy * SECTOR_CELLS + i32::from(row)) as f32) * CELL;
-                    for tongue in 0..5_u64 {
+                    for tongue in 0..if far { 1 } else { 5_u64 } {
                         let seed = mix((u64::from(column) << 20) ^ (u64::from(row) << 8) ^ tongue ^ ((sx as u64) << 40) ^ ((sy as u64) << 52));
                         let at = corner + Vec2::new(unit(seed), unit(seed.rotate_left(17))) * CELL;
                         things.push((at.y, Thing::Fire(at, seed)));
@@ -157,7 +168,8 @@ impl Scene {
             }
         }
         let mut drawn = Drawn::default();
-        for (id, at, moving) in self.animals(line, head, seconds) {
+        let near = if far { Vec::new() } else { self.animals(line, head, seconds) };
+        for (id, at, moving) in near {
             let Some(card) = line.who.get(&id) else { continue };
             let Some(kind) = Kind::of(usize::from(card.kind)) else { continue };
             if !inside(at, 120.0) {
@@ -205,15 +217,48 @@ impl Scene {
                 Thing::Fire(at, seed) => self.flame(frame, view.place(at), view.k, seed),
             }
         }
+        if far {
+            self.herds(frame, line, view, art, &mut drawn);
+        }
         weather::over(frame, &line.sky, line.stage, self.clock, self.flash);
         drawn
+    }
+
+    /// The herds as a map shows them: a dot an animal, up to forty a herd, in its kind's colour, milling slowly
+    /// about where the herd is, and the kind's picture over a large one.
+    fn herds(&self, frame: &mut Frame, line: &Timeline, view: View, art: &Art, drawn: &mut Drawn) {
+        let dot = (view.k / FAR * 5.0).clamp(2.0, 5.0);
+        for &[x, y, kind, count] in &line.herds {
+            let Some(kind) = usize::try_from(kind).ok().filter(|k| *k < DOTS.len()) else { continue };
+            let middle = Vec2::new(x as f32, y as f32);
+            let on = view.place(middle);
+            if on.x < -90.0 || on.y < -90.0 || on.x > frame.w as f32 + 90.0 || on.y > frame.h as f32 + 90.0 {
+                continue;
+            }
+            let spread = (count.max(1) as f32).sqrt() * 34.0 + 30.0;
+            for one in 0..(count.max(1) as u64).min(40) {
+                let seed = mix(((x as u64) << 32) ^ (y as u64 & 0xFFFF_FFFF) ^ ((kind as u64) << 58) ^ (one * 0x9E37));
+                let turn = unit(seed) * std::f32::consts::TAU + self.clock * (0.04 + 0.1 * unit(seed.rotate_left(13)));
+                let out = unit(seed.rotate_left(29)).sqrt() * spread;
+                let p = view.place(middle + Vec2::new(turn.cos(), turn.sin() * 0.7) * out);
+                let (left, top, side) = ((p.x - dot / 2.0) as i32, (p.y - dot / 2.0) as i32, dot.round() as i32);
+                frame.rect(left - 1, top - 1, side + 2, side + 2, [24, 18, 12, 190]);
+                frame.rect(left, top, side, side, DOTS[kind]);
+            }
+            if count >= 10 {
+                let side = 26.0;
+                frame.draw(&art.animals[kind], [0, 0, SIDE, SIDE], [on.x - side / 2.0, on.y - spread * view.k - side - 2.0, side, side], 255);
+            }
+            drawn.herds.push((on, middle));
+        }
     }
 
     /// One tongue of flame: red at the foot, yellow at the tip, never still; and smoke going up from it.
     fn flame(&self, frame: &mut Frame, foot: Vec2, k: f32, seed: u64) {
         let beat = (self.clock * 7.0 + unit(seed) * 9.0).rem_euclid(2.0);
-        let tall = (16.0 + 22.0 * (beat - 1.0).abs() + 14.0 * unit(seed.rotate_left(9))) * k * ART * 0.5;
-        let wide = (10.0 + 6.0 * unit(seed.rotate_left(31))) * k * ART * 0.5;
+        // From far off a fire is still a spark on the map.
+        let tall = ((16.0 + 22.0 * (beat - 1.0).abs() + 14.0 * unit(seed.rotate_left(9))) * k * ART * 0.5).max(5.0);
+        let wide = ((10.0 + 6.0 * unit(seed.rotate_left(31))) * k * ART * 0.5).max(2.0);
         let (x, y) = (foot.x as i32, foot.y as i32);
         frame.rect(x - wide as i32, y - (tall * 0.45) as i32, (wide * 2.0) as i32, (tall * 0.45) as i32, [214, 62, 24, 235]);
         frame.rect(x - (wide * 0.65) as i32, y - (tall * 0.78) as i32, (wide * 1.3) as i32, (tall * 0.5) as i32, [246, 138, 28, 240]);

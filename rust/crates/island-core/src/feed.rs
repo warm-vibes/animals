@@ -103,4 +103,8 @@ pub struct Beat {
     pub stage: u8,
     /// Blows from the sky: seconds into the stretch, and where.
     pub flashes: Vec<(f32, f32, f32)>,
+    /// Where the herds are, for a view from far off: `[x, y, kind, how many]`, a kind in a quarter of a sector.
+    /// Told every third stretch; untold, the last telling holds.
+    #[serde(default)]
+    pub herds: Option<Vec<[i32; 4]>>,
 }

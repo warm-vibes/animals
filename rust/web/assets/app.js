@@ -2,7 +2,11 @@
 // fetches the feed for it, puts its frames on the canvas, plays its sound, and is the buttons.
 import init, { Viewer } from './island_web.js'
 
-const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData ? window.Telegram.WebApp : null
+// A private preview may be tried with no Telegram: its address ends with #dev=<its key>, kept for the next visit.
+let devKey = (location.hash.match(/dev=([\w-]+)/) || [])[1] || ''
+try { if (devKey) { localStorage.setItem('dev', devKey); history.replaceState(null, '', location.pathname) } else devKey = localStorage.getItem('dev') || '' } catch (_) {}
+const real = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData ? window.Telegram.WebApp : null
+const tg = real || (devKey ? { initData: `dev:${devKey}`, HapticFeedback: { selectionChanged() {}, notificationOccurred() {} }, openInvoice: (_, then) => then('paid'), ready() {}, expand() {} } : null)
 const $ = id => document.getElementById(id)
 const canvas = $('world'), g = canvas.getContext('2d', { alpha: false })
 const wasm = await init()
@@ -52,7 +56,7 @@ async function feed() {
 
 // ---------------------------------------------------------------- the picture
 // Drawn at up to twice the page's pixels, less on a device that cannot keep up.
-let scale = Math.min(2, window.devicePixelRatio || 1), last = performance.now(), slow = 0, frames = 0, labels = []
+let scale = Math.min(2, window.devicePixelRatio || 1), last = performance.now(), slow = 0, frames = 0, labels = [], far = false
 function size() { canvas.width = Math.round(innerWidth * scale); canvas.height = Math.round(innerHeight * scale); viewer.resize(canvas.width, canvas.height) }
 addEventListener('resize', size); size()
 function draw(t) {
@@ -66,7 +70,8 @@ function draw(t) {
   slow = slow * .95 + (performance.now() - begun) * .05
   if (++frames % 120 === 0 && slow > 13 && scale > 1) { scale = Math.max(1, scale - .5); size() }
   const now = JSON.parse(told)
-  $('back').hidden = !now.free
+  far = now.far; $('back').hidden = !now.free; $('map').hidden = now.far
+  $('scale').hidden = !now.free; $('scale').textContent = ['зверь', 'стая', 'долина', 'вся земля'][now.scale]
   while (labels.length < now.labels.length) { const s = document.createElement('span'); $('labels').append(s); labels.push(s) }
   labels.forEach((s, i) => { const l = now.labels[i]; s.hidden = !l; if (!l) return
     s.style.left = `${l.x / scale}px`; s.style.top = `${l.y / scale - 4}px`; s.className = l.ward ? 'ward' : ''
@@ -184,15 +189,34 @@ canvas.addEventListener('pointerdown', e => { fingers.set(e.pointerId, [e.client
 canvas.addEventListener('pointermove', e => {
   const was = fingers.get(e.pointerId); if (!was) return
   fingers.set(e.pointerId, [e.clientX, e.clientY])
-  if (fingers.size === 2) { const [a, b] = [...fingers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (spread) viewer.roam(0, 0, d / spread); spread = d; moved = 99; return }
+  if (fingers.size === 2) { const [a, b] = [...fingers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1])
+    if (spread) viewer.roam(0, 0, d / spread, (a[0] + b[0]) / 2 * scale, (a[1] + b[1]) / 2 * scale); spread = d; moved = 99; return }
   const dx = e.clientX - was[0], dy = e.clientY - was[1]; moved += Math.abs(dx) + Math.abs(dy)
-  if (moved > 8) viewer.roam(dx * scale, dy * scale, 1)
+  if (moved > 8) viewer.roam(dx * scale, dy * scale, 1, 0, 0)
 })
 const lift = e => { fingers.delete(e.pointerId); if (moved <= 8 && e.type === 'pointerup') tap(e) }
 canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift)
-canvas.addEventListener('wheel', e => { e.preventDefault(); viewer.roam(0, 0, e.deltaY < 0 ? 1.1 : .9) }, { passive: false })
+canvas.addEventListener('wheel', e => { e.preventDefault(); viewer.roam(0, 0, e.deltaY < 0 ? 1.12 : .89, e.clientX * scale, e.clientY * scale) }, { passive: false })
 $('back').onclick = () => viewer.follow()
+$('map').onclick = () => viewer.map()
+// A camera that has moved lacks the animals of where it now is: they are fetched for the stretches already laid.
+let filling = false
+setInterval(async () => {
+  const lacks = filling ? '' : viewer.missing(); if (!lacks) return
+  filling = true
+  await Promise.all(lacks.split(' ').map(async word => {
+    const [n, name] = word.split('/'), [x, y] = name.split('_').map(Number); let body = ''
+    try { const r = await fetch(`/live/${n}/${name}.json`); if (r.ok) body = await r.text() } catch (_) {}
+    viewer.late(+n, x, y, body)
+  }))
+  filling = false
+}, 350)
+let tapped = 0
 function tap(e) {
+  const twice = performance.now() - tapped < 320; tapped = performance.now()
+  // From far off a tap flies down to a herd; twice in one place draws the world nearer.
+  if (viewer.descend(e.clientX * scale, e.clientY * scale)) return
+  if (twice) { $('card').hidden = true; return viewer.nearer(e.clientX * scale, e.clientY * scale) }
   const found = viewer.tap(e.clientX * scale, e.clientY * scale), card = $('card'); card.hidden = !found; if (!found) return
   const a = JSON.parse(found), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
   $('caption').hidden = true; box.textContent = a.name; small.textContent = a.kind + (a.ward ? `, опекает ${a.ward}` : ''); box.append(small); card.replaceChildren(box)

@@ -24,7 +24,8 @@ header{position:fixed;left:0;right:0;top:0;padding:calc(10px + var(--safe-t) + e
 .live.off{color:#ddd}.live.off::before{background:#999}
 .side{position:fixed;right:8px;top:calc(120px + var(--safe-t) + env(safe-area-inset-top));display:flex;flex-direction:column;gap:8px;align-items:flex-end}
 .side button{min-width:44px;min-height:44px;border-radius:22px;background:rgba(20,16,10,.74);font-size:20px;padding:0 12px}
-.side #back{font-size:13px;font-weight:700}
+.side #back,.side #map{font-size:13px;font-weight:700}
+.side #scale{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#ffe9b0;background:rgba(20,16,10,.6);border-radius:10px;padding:3px 8px}
 .caption{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(236px + var(--safe-b));max-width:min(92vw,560px);text-align:center;font-weight:600;font-size:15px;text-shadow:0 1px 4px #000,0 0 10px #0008;pointer-events:none}
 .banner{position:fixed;left:50%;transform:translateX(-50%);top:calc(122px + var(--safe-t) + env(safe-area-inset-top));width:max-content;max-width:min(92vw,560px);background:var(--paper);color:var(--ink);border:3px solid var(--edge);border-radius:8px;padding:8px 14px;font-weight:800;font-size:17px;text-align:center;box-shadow:0 6px 20px #0006;animation:drop .3s ease-out;pointer-events:none}
 .banner.good{background:#e2f4c8;color:#1c3c14}.banner.bad{background:#46100c;color:#ffdcc8;border-color:#200604}

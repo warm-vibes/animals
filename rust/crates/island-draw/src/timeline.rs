@@ -2,7 +2,7 @@
 //! the ground, the sky and the news as last told.
 
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky};
-use island_core::{Sector, Vec2};
+use island_core::{Sector, Vec2, CELL, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy)]
@@ -17,6 +17,17 @@ pub struct Look {
     pub at: f32,
     pub shot: Shot,
     pub animals: HashMap<u32, Spot>,
+    /// The stretch it came in, and which of its looks it is.
+    pub n: u64,
+    pub index: usize,
+}
+
+/// A stretch on the timeline: the sectors that had a patch in it, and those whose patch is in.
+#[derive(Debug, Clone)]
+struct Laid {
+    n: u64,
+    alive: Vec<Sector>,
+    had: HashSet<Sector>,
 }
 
 /// A sector's ground as last told.
@@ -43,6 +54,9 @@ pub struct Timeline {
     pub seed: u64,
     pub number: u32,
     pub follow: Option<u32>,
+    /// The herds as last told: `[x, y, kind, how many]`.
+    pub herds: Vec<[i32; 4]>,
+    stretches: VecDeque<Laid>,
     said: VecDeque<Said>,
     flashes: VecDeque<(f32, Vec2)>,
     /// Where the feed ends, and a count that moves whenever the ground may have changed.
@@ -69,7 +83,10 @@ impl Timeline {
                     animals.insert(a[0] as u32, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3] });
                 }
             }
-            self.looks.push_back(Look { at: from + shot.at, shot: *shot, animals });
+            self.looks.push_back(Look { at: from + shot.at, shot: *shot, animals, n: beat.n, index });
+        }
+        if let Some(herds) = &beat.herds {
+            self.herds.clone_from(herds);
         }
         for (sector, patch) in patches {
             self.who.extend(patch.who.iter().map(|(id, card)| (*id, card.clone())));
@@ -81,6 +98,7 @@ impl Timeline {
         }
         // A sector with no patch this stretch has nothing alive or burning in it.
         let told: HashSet<Sector> = patches.iter().map(|(s, _)| *s).collect();
+        self.stretches.push_back(Laid { n: beat.n, alive: beat.alive.clone(), had: told.clone() });
         for (sector, field) in &mut self.fields {
             if !told.contains(sector) && !beat.alive.contains(sector) {
                 field.fire.clear();
@@ -104,6 +122,10 @@ impl Timeline {
         while self.looks.len() > 4 && self.looks[2].at < head {
             self.looks.pop_front();
         }
+        let oldest = self.looks.front().map_or(0, |look| look.n);
+        while self.stretches.front().is_some_and(|laid| laid.n < oldest) {
+            self.stretches.pop_front();
+        }
         let mut due = Vec::new();
         while self.said.front().is_some_and(|said| matches!(said, Said::Caption { at, .. } | Said::News { at, .. } if *at <= head)) {
             due.extend(self.said.pop_front());
@@ -117,6 +139,55 @@ impl Timeline {
             self.who.retain(|id, _| seen.contains(id));
         }
         (due, blows)
+    }
+
+    /// The patches a view of these sectors still lacks, of the stretches on the timeline: a camera that has moved
+    /// since they were laid asks for them, newest first, `most` at a time.
+    #[must_use]
+    pub fn missing(&self, wanted: &[Sector], most: usize) -> Vec<(u64, Sector)> {
+        let lacks = |laid: &Laid| wanted.iter().filter(|s| laid.alive.contains(s) && !laid.had.contains(s)).map(|s| (laid.n, *s)).collect::<Vec<_>>();
+        self.stretches.iter().rev().flat_map(lacks).take(most).collect()
+    }
+
+    /// A patch that comes after its stretch was laid, or word that there is none to be had (`None`).
+    pub fn late(&mut self, n: u64, sector: Sector, patch: Option<&Patch>) {
+        let Some(laid) = self.stretches.iter_mut().find(|laid| laid.n == n) else { return };
+        if !laid.had.insert(sector) {
+            return;
+        }
+        let Some(patch) = patch else { return };
+        for look in self.looks.iter_mut().filter(|look| look.n == n) {
+            for a in patch.looks.get(look.index).map_or(&[][..], Vec::as_slice).as_chunks::<4>().0 {
+                look.animals.insert(a[0] as u32, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3] });
+            }
+        }
+        self.who.extend(patch.who.iter().map(|(id, card)| (*id, card.clone())));
+        // The ground of a sector never seen before; one already known is newer than this.
+        if !self.fields.contains_key(&sector) {
+            let field = self.fields.entry(sector).or_default();
+            field.grass = patch.grass.bytes().map(|b| (b as char).to_digit(16).unwrap_or(0) as u8).collect();
+            field.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
+            field.scorched = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
+            field.bodies.clone_from(&patch.bodies);
+            self.revision += 1;
+        }
+    }
+
+    /// How much burns about a place, 0 to 1: a burning cell counts less the farther off it is, and past `reach`
+    /// not at all, so a fire a long way off is not heard.
+    #[must_use]
+    pub fn fire_near(&self, at: Vec2, reach: f32) -> f32 {
+        let mut heard = 0.0;
+        for ((sx, sy), field) in &self.fields {
+            for &(column, row) in &field.fire {
+                let cell = Vec2::new((sx * SECTOR_CELLS + i32::from(column)) as f32 + 0.5, (sy * SECTOR_CELLS + i32::from(row)) as f32 + 0.5) * CELL;
+                let near = 1.0 - cell.distance(at) / reach.max(1.0);
+                if near > 0.0 {
+                    heard += near * near;
+                }
+            }
+        }
+        (heard / 10.0_f32).min(1.0)
     }
 
     /// The four looks about `head` and how far it is between the middle two; None with fewer than two.

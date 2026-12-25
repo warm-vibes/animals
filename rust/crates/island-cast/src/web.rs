@@ -27,6 +27,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
 
+/// Who a preview's key lets in: nobody Telegram knows, and an admin there.
+const DEV: i64 = -1;
 const FOR_EVER: &str = "public, max-age=31536000, immutable";
 
 pub struct App {
@@ -34,7 +36,8 @@ pub struct App {
     pub book: Arc<Book>,
     pub bot: Bot,
     pub admins: HashSet<i64>,
-    pub origin: String,
+    /// A key for trying the page with no Telegram, on a private preview only: `DEV_KEY`; empty, there is none.
+    pub dev: String,
     pub data: PathBuf,
     /// The page's files and the game's pictures by their address, each with its kind.
     files: HashMap<String, (Vec<u8>, &'static str)>,
@@ -89,12 +92,16 @@ impl App {
             .replace("/assets/", &format!("/assets/{build}/"))
             .replace("{origin}", &origin)
             .into_bytes();
-        Self { hub, book, bot, admins, origin, data, files, index, build, preview: RwLock::new(Vec::new()), last: Mutex::new(HashMap::new()) }
+        Self { hub, book, bot, admins, dev: String::new(), data, files, index, build, preview: RwLock::new(Vec::new()), last: Mutex::new(HashMap::new()) }
     }
 
     /// Who is asking, if Telegram vouches for them and they are not asking too often.
     fn person(&self, body: &Value) -> Result<Person, Response> {
-        let person = self.bot.person(body["init"].as_str().unwrap_or_default(), unix()).ok_or_else(|| say(StatusCode::UNAUTHORIZED, "Открой остров в Telegram"))?;
+        let init = body["init"].as_str().unwrap_or_default();
+        let person = match init.strip_prefix("dev:") {
+            Some(key) if !self.dev.is_empty() && Sha256::digest(key) == Sha256::digest(&self.dev) => Person { id: DEV, name: "Разработчик".to_owned() },
+            _ => self.bot.person(init, unix()).ok_or_else(|| say(StatusCode::UNAUTHORIZED, "Открой остров в Telegram"))?,
+        };
         let now = unix();
         let mut last = self.last.lock().map_err(|_| say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"))?;
         if last.len() > 50_000 {
@@ -201,7 +208,8 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         Err(refusal) => return refusal,
     };
     let viewer = format!("tg:{}", person.id);
-    let admin = app.admins.contains(&person.id);
+    let dev = person.id == DEV;
+    let admin = dev || app.admins.contains(&person.id);
     match what.as_str() {
         "me" => {
             let (stars, orders) = app.book.earned();
@@ -230,7 +238,8 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 Ok(found) => found,
                 Err(refusal) => return refusal,
             };
-            let gift = what == "gift";
+            // On a preview nothing is paid: an order is carried out as an admin's gift is.
+            let gift = what == "gift" || dev;
             if gift && !admin {
                 return say(StatusCode::FORBIDDEN, "Только для админов");
             }
@@ -240,7 +249,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту");
             }
             if gift {
-                return done(json!({"ok": true}));
+                return done(json!({"ok": true, "link": "dev"}));
             }
             let (label, note) = power.words();
             let invoice = json!({"title": label, "description": note, "payload": id, "currency": "XTR", "prices": [{"label": label, "amount": power.stars()}]});

@@ -49,17 +49,17 @@ fn let_in(door: &TcpListener) -> Option<TcpStream> {
     None
 }
 
-/// What the music should know of the world just now.
-fn mood_of(line: &Timeline) -> Mood {
+/// What the music should know of the world just now, heard from where the camera is: a fire far off is silent.
+fn mood_of(line: &Timeline, camera: Option<(island_core::Vec2, f32)>) -> Mood {
     let sky = &line.sky;
-    let burning: usize = line.fields.values().map(|field| field.fire.len()).sum();
+    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0));
     Mood {
         harmony: line.mood / 100.0,
         stage: line.stage,
         night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
         rain: sky.rain,
         snow: sky.snow,
-        fire: (burning as f32 / 50.0).min(1.0),
+        fire,
         season: sky.season,
     }
 }
@@ -187,14 +187,15 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
                 scene.strike();
                 music.sting(Sting::Boom);
             }
-            music.set(mood_of(&line));
+            let camera = line.camera(head);
+            music.set(mood_of(&line, camera));
             music.render(&mut samples);
             if to_sound.send(pcm(&samples)).is_err() {
                 eprintln!("video: the sound stopped");
                 break;
             }
             words.pass(step);
-            if let Some((at, zoom)) = line.camera(head) {
+            if let Some((at, zoom)) = camera {
                 let view = View::of(at, zoom, SIZE.0, SIZE.1);
                 let drawn = scene.draw(&mut frame, &line, head, step, view, &art, 3);
                 hud::draw(&mut frame, &line, &art, &words, &drawn.labels, &mut pen);
