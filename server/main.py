@@ -327,6 +327,8 @@ def now_json():
 
 
 files = {}
+# The page's own files under a number that changes with them: a new version is asked for at once, an old one is kept for ever.
+BUILD = str(int(hashlib.sha256(b"".join(p.read_bytes() for p in sorted((ROOT / "web" / "assets").glob("*")))).hexdigest()[:12], 16))
 
 
 def file_of(path):
@@ -338,13 +340,15 @@ def file_of(path):
         m = re.fullmatch(r"/(assets|art|live|map)/((?:\d+/)?[A-Za-z0-9_][A-Za-z0-9_.-]*)", path)
         if not m or ".part" in path:
             return None
-        p = kinds[m.group(1)] / m.group(2)
+        p = kinds[m.group(1)] / (m.group(2).rpartition("/")[2] if m.group(1) == "assets" else m.group(2))
     if p in files:
         return files[p]
     try:
         raw = p.read_bytes()
     except OSError:
         return None
+    if path == "/":
+        raw = raw.replace(b'"/assets/', f'"/assets/{BUILD}/'.encode())
     kind = TYPES.get(p.suffix, "application/octet-stream")
     got = (raw, gzip.compress(raw, 6) if not kind.startswith("image/") or p.suffix == ".svg" else None, kind)
     if len(files) > 400:
@@ -387,7 +391,7 @@ class Web(BaseHTTPRequestHandler):
         got = file_of(path)
         if not got:
             return self.answer(404, b"{}", cache="no-store")
-        for ever in ("/live/", "/map/"):
+        for ever in ("/live/", "/map/", f"/assets/{BUILD}/"):
             if path.startswith(ever):
                 return self.answer(200, got[0], got[2], "public, max-age=31536000, immutable", got[1])
         self.answer(200, got[0], got[2], "no-cache" if path == "/" else "public, max-age=300", got[1])
