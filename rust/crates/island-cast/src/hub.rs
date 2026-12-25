@@ -1,0 +1,136 @@
+//! What the parts of the server share: the stretches of the feed just written, the world's state for a page, and
+//! the way to ask the world for something.
+
+use island_core::feed::{Beat, Patch};
+use island_core::{Kind, Sector};
+use island_world::Power;
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::oneshot;
+
+/// Stretches kept for viewers: two minutes of the world.
+pub const KEPT: usize = 60;
+
+/// Two seconds of the world as viewers fetch it, and as the video draws it.
+pub struct Stretch {
+    pub n: u64,
+    pub beat: Beat,
+    pub patches: Vec<(Sector, Patch)>,
+    pub beat_json: Vec<u8>,
+    pub patch_json: HashMap<Sector, Vec<u8>>,
+}
+
+/// What a viewer may ask of the world. Each is answered: done or not, and why not.
+pub enum Ask {
+    Cast { power: Power, kind: Option<Kind>, by: String, reply: oneshot::Sender<Result<(), String>> },
+    Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
+    Cheer { viewer: String, kind: Kind },
+    Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Item {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub note: &'static str,
+    pub stars: u32,
+    pub good: bool,
+    pub of_a_kind: bool,
+}
+
+/// The world for a page that has just opened or wants its numbers: made anew every second.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Now {
+    pub at: f64,
+    pub seq: u64,
+    pub first: u64,
+    pub seed: u64,
+    pub number: u32,
+    pub counts: [u32; 5],
+    pub mood: f32,
+    pub stage: u8,
+    pub season: u8,
+    pub year: u32,
+    /// A vote that is open: seconds left, and each choice's name and votes. Else seconds until the next.
+    pub vote: Option<(f32, Vec<(String, usize)>)>,
+    pub next_vote: f32,
+    pub menu: Vec<Item>,
+    pub sectors: usize,
+}
+
+pub struct Hub {
+    pub stretches: RwLock<VecDeque<Arc<Stretch>>>,
+    pub now: RwLock<Now>,
+    pub ask: Mutex<mpsc::Sender<Ask>>,
+    /// When video was last wanted by someone watching it here, in seconds since 1970.
+    pub tv_wanted: AtomicU64,
+    /// Whether video is being made just now.
+    pub tv_on: AtomicU64,
+    /// Where else the video goes: stream addresses, as the admins set them.
+    pub targets: RwLock<Vec<String>>,
+    /// Who is watching, by a number their page made up, and when each was last heard.
+    pub watching: Mutex<HashMap<String, u64>>,
+}
+
+#[must_use]
+pub fn unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Hub {
+    #[must_use]
+    pub fn new(ask: mpsc::Sender<Ask>) -> Self {
+        Self {
+            stretches: RwLock::new(VecDeque::new()),
+            now: RwLock::new(Now::default()),
+            ask: Mutex::new(ask),
+            tv_wanted: AtomicU64::new(0),
+            tv_on: AtomicU64::new(0),
+            targets: RwLock::new(Vec::new()),
+            watching: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn send(&self, ask: Ask) -> bool {
+        self.ask.lock().is_ok_and(|sender| sender.send(ask).is_ok())
+    }
+
+    #[must_use]
+    pub fn stretch(&self, n: u64) -> Option<Arc<Stretch>> {
+        self.stretches.read().ok()?.iter().find(|s| s.n == n).cloned()
+    }
+
+    #[must_use]
+    pub fn after(&self, n: u64) -> Vec<Arc<Stretch>> {
+        self.stretches.read().map(|all| all.iter().filter(|s| s.n > n).cloned().collect()).unwrap_or_default()
+    }
+
+    pub fn push(&self, stretch: Stretch) {
+        if let Ok(mut all) = self.stretches.write() {
+            all.push_back(Arc::new(stretch));
+            while all.len() > KEPT {
+                all.pop_front();
+            }
+        }
+    }
+
+    /// Whether anyone wants video: a stream address is set, or someone watched it here in the last 90 seconds.
+    #[must_use]
+    pub fn tv_wanted(&self) -> bool {
+        self.targets.read().is_ok_and(|t| !t.is_empty()) || unix().saturating_sub(self.tv_wanted.load(Ordering::Relaxed)) < 90
+    }
+
+    /// One more sign of life from a page; how many pages are open now.
+    pub fn here(&self, page: &str) -> usize {
+        let now = unix();
+        let Ok(mut watching) = self.watching.lock() else { return 0 };
+        if !page.is_empty() && watching.len() < 200_000 {
+            watching.insert(page.chars().take(24).collect(), now);
+        }
+        watching.retain(|_, at| now.saturating_sub(*at) < 45);
+        watching.len()
+    }
+}

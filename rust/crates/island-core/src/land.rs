@@ -1,0 +1,270 @@
+//! The land. It has no edge: any place has ground, the same from the seed on every machine. Sea and lakes are
+//! where the noise runs low, so the land comes as shores, islands and inland water of its own accord. Life is
+//! kept by sectors, squares of `SECTOR_CELLS` cells of grass a side.
+
+use crate::noise::fbm;
+use crate::rng::{at, unit};
+use glam::Vec2;
+use serde::{Deserialize, Serialize};
+
+/// A cell of grass, in world units, and a sector of them.
+pub const CELL: f32 = 96.0;
+pub const SECTOR_CELLS: i32 = 32;
+pub const SECTOR: f32 = CELL * SECTOR_CELLS as f32;
+
+pub type Sector = (i32, i32);
+/// A cell by its column and row in the whole world.
+pub type Cell = (i32, i32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ground {
+    Sea,
+    Sand,
+    Meadow,
+    Forest,
+    Dry,
+    Swamp,
+    Lake,
+}
+
+impl Ground {
+    #[must_use]
+    pub const fn water(self) -> bool {
+        matches!(self, Self::Sea | Self::Lake)
+    }
+
+    /// How well grass grows on it, of a meadow's.
+    #[must_use]
+    pub const fn fertility(self) -> f32 {
+        match self {
+            Self::Meadow => 1.0,
+            Self::Swamp => 0.7,
+            Self::Forest => 0.6,
+            Self::Dry => 0.25,
+            Self::Sand => 0.05,
+            Self::Sea | Self::Lake => 0.0,
+        }
+    }
+}
+
+/// What the noise says of a place, before it is called a ground.
+#[derive(Debug, Clone, Copy)]
+pub struct Fields {
+    /// Above 0 is land.
+    pub height: f32,
+    pub lake: f32,
+    pub wet: f32,
+    pub dry: f32,
+}
+
+impl Fields {
+    /// How far inside a lake the place is with the lakes at `level`: above 0 is water.
+    #[must_use]
+    pub fn lake_depth(&self, level: f32) -> f32 {
+        if self.height > 0.03 { LAKE + LAKE_SWING * level - self.lake } else { -1.0 }
+    }
+
+    /// The ground with the lakes at `level`: 0 as usual, towards -1 in a drought, 1 after rains.
+    #[must_use]
+    pub fn ground(&self, level: f32) -> Ground {
+        if self.height <= 0.0 {
+            Ground::Sea
+        } else if self.height > 0.03 && self.lake < LAKE + LAKE_SWING * level {
+            Ground::Lake
+        } else if self.height < 0.014 {
+            Ground::Sand
+        } else if self.wet > 0.6 {
+            Ground::Forest
+        } else if self.lake < LAKE + 0.07 && self.wet > 0.42 {
+            Ground::Swamp
+        } else if self.dry > 0.62 {
+            Ground::Dry
+        } else {
+            Ground::Meadow
+        }
+    }
+}
+
+const LAKE: f32 = 0.27;
+const LAKE_SWING: f32 = 0.05;
+
+/// A tree, a bush, a stone: where its foot stands, which picture of the scenery sheet, how large.
+#[derive(Debug, Clone, Copy)]
+pub struct Prop {
+    pub at: Vec2,
+    pub picture: u8,
+    pub scale: f32,
+}
+
+/// The pictures of the scenery sheet by group (`visuals.json` `props`), and each group's size.
+const TREES_LARGE: (&[u8], f32) = (&[0, 1, 2], 1.4);
+const TREES_SMALL: (&[u8], f32) = (&[3, 4], 1.05);
+const BUSHES: (&[u8], f32) = (&[5, 6, 7, 8, 9], 0.42);
+const FLOWERS: (&[u8], f32) = (&[10, 11, 12, 13, 14], 0.34);
+const DRY: (&[u8], f32) = (&[15, 16, 17], 0.38);
+const REEDS: (&[u8], f32) = (&[18, 19, 20, 21], 0.34);
+const STONES: (&[u8], f32) = (&[22, 23], 0.3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Land {
+    pub seed: u64,
+}
+
+impl Land {
+    #[must_use]
+    pub fn fields(&self, p: Vec2) -> Fields {
+        let s = self.seed;
+        let broad = fbm(s, p.x / 5200.0, p.y / 5200.0, 3);
+        let fine = fbm(s ^ 0x51, p.x / 1300.0, p.y / 1300.0, 2);
+        Fields {
+            height: broad * 0.8 + fine * 0.2 - 0.445,
+            lake: fbm(s ^ 0xA7, p.x / 900.0, p.y / 900.0, 2),
+            wet: fbm(s ^ 0x3D, p.x / 2100.0, p.y / 2100.0, 3),
+            dry: fbm(s ^ 0xE9, p.x / 2600.0, p.y / 2600.0, 3),
+        }
+    }
+
+    #[must_use]
+    pub fn ground(&self, p: Vec2, level: f32) -> Ground {
+        self.fields(p).ground(level)
+    }
+
+    #[must_use]
+    pub fn sector_of(p: Vec2) -> Sector {
+        ((p.x / SECTOR).floor() as i32, (p.y / SECTOR).floor() as i32)
+    }
+
+    #[must_use]
+    pub fn cell_of(p: Vec2) -> Cell {
+        ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32)
+    }
+
+    #[must_use]
+    pub fn middle_of(cell: Cell) -> Vec2 {
+        Vec2::new((cell.0 as f32 + 0.5) * CELL, (cell.1 as f32 + 0.5) * CELL)
+    }
+
+    #[must_use]
+    pub const fn sector_of_cell(cell: Cell) -> Sector {
+        (cell.0.div_euclid(SECTOR_CELLS), cell.1.div_euclid(SECTOR_CELLS))
+    }
+
+    /// The ground of each cell of a sector at its middle, row by row, with the lakes as usual.
+    #[must_use]
+    pub fn cells(&self, sector: Sector) -> Vec<Ground> {
+        let mut out = Vec::with_capacity((SECTOR_CELLS * SECTOR_CELLS) as usize);
+        for row in 0..SECTOR_CELLS {
+            for column in 0..SECTOR_CELLS {
+                let cell = (sector.0 * SECTOR_CELLS + column, sector.1 * SECTOR_CELLS + row);
+                out.push(self.ground(Self::middle_of(cell), 0.0));
+            }
+        }
+        out
+    }
+
+    /// How much of a sector is land, of 1.
+    #[must_use]
+    pub fn land_share(&self, sector: Sector) -> f32 {
+        let cells = self.cells(sector);
+        cells.iter().filter(|g| !g.water()).count() as f32 / cells.len() as f32
+    }
+
+    /// Where life begins: the nearest sector to the world's middle that is nearly all land with a lake in it.
+    #[must_use]
+    pub fn home(&self) -> Sector {
+        let mut best = ((0, 0), f32::MIN);
+        for ring in 0..12_i32 {
+            for y in -ring..=ring {
+                for x in -ring..=ring {
+                    if x.abs().max(y.abs()) != ring {
+                        continue;
+                    }
+                    let cells = self.cells((x, y));
+                    let land = cells.iter().filter(|g| !g.water()).count() as f32 / cells.len() as f32;
+                    let lakes = cells.iter().filter(|g| **g == Ground::Lake).count();
+                    let worth = land + if lakes >= 4 { 0.5 } else { 0.0 } - ring as f32 * 0.02;
+                    if worth > best.1 {
+                        best = ((x, y), worth);
+                    }
+                }
+            }
+            if best.1 > 1.25 {
+                break;
+            }
+        }
+        best.0
+    }
+
+    /// The scenery of a sector, the same each time: trees in the forest, flowers in the meadow, reeds, stones.
+    #[must_use]
+    pub fn props(&self, sector: Sector) -> Vec<Prop> {
+        let mut out = Vec::new();
+        for row in 0..SECTOR_CELLS {
+            for column in 0..SECTOR_CELLS {
+                let cell = (sector.0 * SECTOR_CELLS + column, sector.1 * SECTOR_CELLS + row);
+                let hash = at(self.seed ^ 0x77, cell.0, cell.1);
+                let (roll, pick) = (unit(hash), (hash >> 8) as usize);
+                let at_place = Vec2::new(
+                    (cell.0 as f32 + 0.15 + 0.7 * unit(hash.rotate_left(13))) * CELL,
+                    (cell.1 as f32 + 0.15 + 0.7 * unit(hash.rotate_left(29))) * CELL,
+                );
+                let group = match self.ground(at_place, 0.6) {
+                    Ground::Forest if roll < 0.13 => TREES_LARGE,
+                    Ground::Forest if roll < 0.3 => TREES_SMALL,
+                    Ground::Forest if roll < 0.4 => BUSHES,
+                    Ground::Meadow if roll < 0.07 => FLOWERS,
+                    Ground::Meadow if roll > 0.985 => TREES_SMALL,
+                    Ground::Dry if roll < 0.05 => DRY,
+                    Ground::Dry if roll > 0.96 => STONES,
+                    Ground::Swamp if roll < 0.12 => REEDS,
+                    _ => continue,
+                };
+                out.push(Prop { at: at_place, picture: group.0[pick % group.0.len()], scale: group.1 });
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_land_goes_on_and_is_mostly_dry_with_water_in_it() {
+        for seed in [1, 2, 3, 99] {
+            let land = Land { seed };
+            let mut counts = [0_usize; 3];
+            for x in -40..40 {
+                for y in -40..40 {
+                    let ground = land.ground(Vec2::new(x as f32 * 700.0 + 13.0, y as f32 * 700.0 - 7.0), 0.0);
+                    counts[match ground {
+                        Ground::Sea => 0,
+                        Ground::Lake => 1,
+                        _ => 2,
+                    }] += 1;
+                }
+            }
+            let share = |n: usize| n as f32 / 6400.0;
+            assert!((0.45..0.9).contains(&share(counts[2])), "seed {seed}: land {}", share(counts[2]));
+            assert!(share(counts[0]) > 0.05, "seed {seed}: no sea");
+            assert!((0.01..0.2).contains(&share(counts[1])), "seed {seed}: lakes {}", share(counts[1]));
+        }
+    }
+
+    #[test]
+    fn home_is_good_land_and_a_drought_shrinks_the_lakes() {
+        let land = Land { seed: 5 };
+        let home = land.home();
+        assert_eq!(home, land.home());
+        assert!(land.land_share(home) > 0.8);
+        let lakes = |level: f32| {
+            (0..4000).filter(|i| land.ground(Vec2::new((i % 80) as f32 * 150.0, (i / 80) as f32 * 150.0), level) == Ground::Lake).count()
+        };
+        assert!(lakes(-1.0) < lakes(0.0) && lakes(0.0) < lakes(1.0));
+        assert_eq!(Land::sector_of(Vec2::new(-1.0, 3072.0)), (-1, 1));
+        assert_eq!(Land::sector_of_cell((-1, 32)), (-1, 1));
+        let props = land.props(home);
+        assert!(!props.is_empty() && props.len() == land.props(home).len());
+    }
+}

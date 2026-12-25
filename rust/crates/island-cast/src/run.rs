@@ -1,0 +1,260 @@
+//! The world kept running, on a thread of its own: ten ticks a second of the clock on the wall, a look every
+//! other tick, a stretch of the feed every two seconds, a save every minute; what viewers ask carried out between
+//! ticks; and when a world ends, a pause, and the next one.
+
+use crate::hub::{Ask, Hub, Item, Now, Stretch};
+use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
+use island_core::{Kind, Land, Sector, SECTOR_CELLS};
+use island_world::animal::Doing;
+use island_world::director::Director;
+use island_world::sky::{Sky as Weather, Spell};
+use island_world::{tell, Event, Power, World, DT, TICKS};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Ticks between looks, and looks in a stretch.
+const LOOK_EVERY: u64 = 2;
+const LOOKS: usize = 10;
+/// How long a dead world is shown before the next begins, in seconds.
+const MOURNING: f32 = 25.0;
+
+fn save_path(data: &Path) -> PathBuf {
+    data.join("world.bin")
+}
+
+fn save(world: &World, data: &Path) {
+    let part = data.join("world.bin.part");
+    if std::fs::write(&part, world.save()).is_ok() {
+        let _ = std::fs::rename(part, save_path(data));
+    }
+}
+
+fn menu() -> Vec<Item> {
+    Power::ALL.iter().map(|p| Item { id: p.id(), label: p.words().0, note: p.words().1, stars: p.stars(), good: p.good(), of_a_kind: p.of_a_kind() }).collect()
+}
+
+fn sky_of(world: &World) -> Sky {
+    let (season, through) = Weather::season(world.time);
+    let day = Weather::daylight(world.time);
+    let tint = [[1.0, 1.0, 1.0], [1.04, 1.01, 0.92], [1.03, 0.95, 0.85], [0.9, 0.95, 1.08]][usize::from(season)];
+    let light = [0, 1, 2].map(|c| (([0.34, 0.4, 0.68][c] + (1.0 - [0.34, 0.4, 0.68][c]) * day) * tint[c] * 100.0_f32).round() / 100.0);
+    let weather = world.sky.weather();
+    let on = |spell: Spell| if weather == spell { 1.0 } else { 0.0 };
+    Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0 }
+}
+
+/// What is gathered between two stretches.
+#[derive(Default)]
+struct Gathered {
+    shots: Vec<Shot>,
+    looks: BTreeMap<Sector, Vec<Vec<i32>>>,
+    who: BTreeMap<Sector, BTreeMap<u32, Card>>,
+    said: Vec<Said>,
+    flashes: Vec<(f32, f32, f32)>,
+}
+
+impl Gathered {
+    fn look(&mut self, world: &World, director: &Director) {
+        let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
+        let index = self.shots.len();
+        self.shots.push(Shot { at, x: director.at.x.round(), y: director.at.y.round(), zoom: (director.zoom * 1000.0).round() / 1000.0, cut: director.cut });
+        for a in &world.animals {
+            let sector = Land::sector_of(a.at);
+            let looks = self.looks.entry(sector).or_default();
+            looks.resize(index + 1, Vec::new());
+            let still = a.velocity.length_squared() < 16.0;
+            let doing = match a.doing {
+                Doing::Graze | Doing::Eat | Doing::Drink if still => EATING,
+                Doing::Flee | Doing::Hunt => HURRYING,
+                Doing::Rest => RESTING,
+                _ => STANDING,
+            };
+            looks[index].extend([a.id as i32, a.at.x.round() as i32, a.at.y.round() as i32, doing]);
+            self.who.entry(sector).or_default().entry(a.id).or_insert_with(|| Card {
+                kind: a.kind as u8,
+                size: (a.size() * 100.0) as u16,
+                name: a.name().to_owned(),
+                ward: a.ward.as_ref().map_or_else(String::new, |w| w.1.clone()),
+                coat: a.genes.coat.map(|c| (c * 100.0).clamp(40.0, 160.0) as u8),
+                sick: a.sick_until > world.time,
+            });
+        }
+    }
+
+    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director) {
+        let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
+        for event in events {
+            if let Some((text, tone)) = tell::tell(event, world) {
+                self.said.push(Said::News { at, text, tone: tone.to_owned() });
+            }
+            if let Event::Cast { power: Power::Meteor, at: place, .. } = event {
+                self.flashes.push((at, place.x, place.y));
+            }
+        }
+        if let Some((text, seconds)) = director.caption.take() {
+            self.said.push(Said::Caption { at, text, seconds });
+        }
+    }
+
+    /// The stretch gathered, and nothing left of it here.
+    fn stretch(&mut self, n: u64, world: &World, director: &Director) -> Stretch {
+        let cells = SECTOR_CELLS;
+        let within = |cell: (i32, i32)| [cell.0.rem_euclid(cells) as u8, cell.1.rem_euclid(cells) as u8];
+        let mut patches: BTreeMap<Sector, Patch> = BTreeMap::new();
+        for (sector, mut looks) in std::mem::take(&mut self.looks) {
+            looks.resize(self.shots.len(), Vec::new());
+            patches.entry(sector).or_default().looks = looks;
+        }
+        for (sector, who) in std::mem::take(&mut self.who) {
+            patches.entry(sector).or_default().who = who;
+        }
+        for body in &world.bodies {
+            let eaten = ((1.0 - body.meat / body.whole.max(1.0)) * 3.0).clamp(0.0, 2.0) as i32;
+            patches.entry(Land::sector_of(body.at)).or_default().bodies.extend([body.at.x as i32, body.at.y as i32, body.kind as i32, eaten]);
+        }
+        for cell in world.fires.keys() {
+            patches.entry(Land::sector_of_cell(*cell)).or_default().fire.extend(within(*cell));
+        }
+        for cell in world.scorched.keys() {
+            patches.entry(Land::sector_of_cell(*cell)).or_default().scorched.extend(within(*cell));
+        }
+        for (sector, patch) in &mut patches {
+            patch.looks.resize(self.shots.len(), Vec::new());
+            if let Some(grass) = world.grass.get(sector) {
+                patch.grass = grass.iter().map(|g| char::from_digit((g * 15.0).round().clamp(0.0, 15.0) as u32, 16).unwrap_or('0')).collect();
+            }
+        }
+        let beat = Beat {
+            n,
+            long: self.shots.len() as f32 * LOOK_EVERY as f32 * DT,
+            seed: world.land.seed,
+            number: world.number,
+            shots: std::mem::take(&mut self.shots),
+            sky: sky_of(world),
+            said: std::mem::take(&mut self.said),
+            follow: director.follow,
+            mood: world.mood.round(),
+            open: world.open.iter().copied().collect(),
+            alive: patches.keys().copied().collect(),
+            counts: world.counts(),
+            stage: world.stage as u8,
+            flashes: std::mem::take(&mut self.flashes),
+        };
+        let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
+        Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
+    }
+}
+
+fn now_of(world: &World, seq: u64, first: u64) -> Now {
+    let vote = world.crowd.vote.as_ref().map(|v| ((v.closes - world.time).max(0.0) as f32, v.choices.iter().zip(v.tally()).map(|(p, n)| (p.words().0.to_owned(), n)).collect()));
+    Now {
+        at: crate::hub::unix() as f64,
+        seq,
+        first,
+        seed: world.land.seed,
+        number: world.number,
+        counts: world.counts(),
+        mood: world.mood.round(),
+        stage: world.stage as u8,
+        season: Weather::season(world.time).0,
+        year: Weather::year(world.time),
+        vote,
+        next_vote: (world.crowd.next_vote - world.time).max(0.0) as f32,
+        menu: menu(),
+        sectors: world.open.len(),
+    }
+}
+
+fn answer(world: &mut World, director: &Director, ask: Ask) {
+    match ask {
+        Ask::Cast { power, kind, by, reply } => {
+            let done = if world.ended { Err("ended".to_owned()) } else { world.cast(power, kind, &by, director.focus()).map_err(|refused| format!("{refused:?}")) };
+            let _ = reply.send(done);
+        }
+        Ask::Vote { viewer, choice, reply } => {
+            let _ = reply.send(world.vote(&viewer, choice));
+        }
+        Ask::Cheer { viewer, kind } => world.cheer(&viewer, kind),
+        Ask::Adopt { viewer, shown, id, reply } => {
+            let _ = reply.send(world.adopt(&viewer, &shown, id));
+        }
+    }
+}
+
+/// One stretch of a world as it stands, pushed to the hub: for a picture made without a server running.
+pub fn snapshot(hub: &Hub, world: &mut World, director: &mut Director) {
+    let mut gathered = Gathered::default();
+    for _ in 0..LOOKS {
+        for _ in 0..LOOK_EVERY {
+            world.step();
+            let events = std::mem::take(&mut world.events);
+            director.update(world, &events, DT);
+        }
+        gathered.look(world, director);
+    }
+    hub.push(gathered.stretch(1, world, director));
+}
+
+fn seed_now() -> u64 {
+    crate::hub::unix() ^ 0x1514_AD00
+}
+
+/// Runs the world for good. Never returns.
+pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
+    let mut world = std::fs::read(save_path(data)).ok().and_then(|bytes| World::load(&bytes)).unwrap_or_else(|| World::new(seed_now(), 1));
+    let mut director = Director::new(&world);
+    let mut gathered = Gathered::default();
+    // Stretch numbers grow over restarts too, so nothing kept anywhere answers with an older world's.
+    let mut n = crate::hub::unix() / 2;
+    let first = n + 1;
+    let mut next = Instant::now();
+    let mut ended_for = 0.0;
+    let mut kinds: BTreeSet<Kind> = BTreeSet::new();
+    println!("world №{} seed {} · {} animals · {} sectors", world.number, world.land.seed, world.animals.len(), world.open.len());
+    loop {
+        next += Duration::from_millis(1000 / TICKS);
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else if now - next > Duration::from_millis(500) {
+            next = now;   // too far behind to catch up: the world is a little late, not in a hurry
+        }
+        while let Ok(ask) = asks.try_recv() {
+            answer(&mut world, &director, ask);
+        }
+        world.step();
+        let events = std::mem::take(&mut world.events);
+        director.update(&world, &events, DT);
+        gathered.hear(&world, &events, &mut director);
+        if world.ended {
+            ended_for += DT;
+            world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent
+        }
+        if world.tick.is_multiple_of(LOOK_EVERY) {
+            gathered.look(&world, &director);
+        }
+        if gathered.shots.len() >= LOOKS {
+            n += 1;
+            hub.push(gathered.stretch(n, &world, &director));
+        }
+        if world.tick.is_multiple_of(TICKS) {
+            if let Ok(mut state) = hub.now.write() {
+                *state = now_of(&world, n, first);
+            }
+            kinds.extend(Kind::ALL.iter().filter(|k| world.count(**k) > 0));
+        }
+        if world.tick.is_multiple_of(TICKS * 60) && !world.ended {
+            save(&world, data);
+        }
+        if ended_for >= MOURNING {
+            println!("world №{} ended in year {} · good {} ill {}", world.number, Weather::year(world.time), world.tally.good, world.tally.bad);
+            world = World::new(seed_now(), world.number + 1);
+            director = Director::new(&world);
+            ended_for = 0.0;
+            save(&world, data);
+        }
+    }
+}

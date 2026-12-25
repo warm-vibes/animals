@@ -1,0 +1,190 @@
+// The page about the viewer. The world, its pictures and its music are the Rust in island_web (WASM); this
+// fetches the feed for it, puts its frames on the canvas, plays its sound, and is the buttons.
+import init, { Viewer } from './island_web.js'
+
+const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData ? window.Telegram.WebApp : null
+const $ = id => document.getElementById(id)
+const canvas = $('world'), g = canvas.getContext('2d', { alpha: false })
+const wasm = await init()
+const viewer = new Viewer()
+const SEASON = ['Весна', 'Лето', 'Осень', 'Зима']
+const pause = ms => new Promise(r => setTimeout(r, ms))
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
+
+// ---------------------------------------------------------------- the game's pictures, handed to the viewer
+const ART = ['herbivore', 'predator', 'wolf', 'hare', 'scavenger'].flatMap(k => [`${k}_atlas`, `${k}_carcass_atlas`]).concat(['shadow', 'props_atlas'])
+await Promise.all(ART.map(async name => {
+  const picture = new Image(); picture.src = `/art/${name}.png`; await picture.decode()
+  const c = document.createElement('canvas'); c.width = picture.naturalWidth; c.height = picture.naturalHeight
+  const x = c.getContext('2d'); x.drawImage(picture, 0, 0)
+  viewer.picture(name, c.width, c.height, x.getImageData(0, 0, c.width, c.height).data)
+}))
+
+// ---------------------------------------------------------------- the feed
+let state = null, next = 0, misses = 0
+async function readNow() {
+  try { state = await (await fetch('/now')).json(); showState() } catch (e) { $('live').classList.add('off') }
+}
+async function feed() {
+  for (;;) {
+    try {
+      if (!next) { if (!state || !state.live) { await pause(1000); continue }; next = Math.max(state.seq - 2, state.first || 0) }
+      if (viewer.ahead() > 9 && !document.hidden) { await pause(300); continue }
+      const beat = await fetch(`/live/${next}/beat.json`); if (!beat.ok) throw new Error(beat.status)
+      const wanted = viewer.beat(await beat.text())
+      await Promise.all(wanted.split(' ').filter(Boolean).map(async name => {
+        const r = await fetch(`/live/${next}/${name}.json`); if (!r.ok) return
+        const [x, y] = name.split('_').map(Number); viewer.patch(x, y, await r.text())
+      }))
+      viewer.lay(); next++; misses = 0
+    } catch (e) {
+      if (++misses > 5) { next = 0; misses = 0; await readNow() }
+      await pause(misses < 3 ? 350 : 900)
+    }
+  }
+}
+
+// ---------------------------------------------------------------- the picture
+// Drawn at up to twice the page's pixels, less on a device that cannot keep up.
+let scale = Math.min(2, window.devicePixelRatio || 1), last = performance.now(), slow = 0, frames = 0, labels = []
+function size() { canvas.width = Math.round(innerWidth * scale); canvas.height = Math.round(innerHeight * scale); viewer.resize(canvas.width, canvas.height) }
+addEventListener('resize', size); size()
+function draw(t) {
+  requestAnimationFrame(draw)
+  const dt = Math.min(.1, (t - last) / 1000); last = t
+  const begun = performance.now()
+  const told = viewer.draw(dt, state && state.live === false ? .3 : 1)
+  if (!told) return
+  const view = new Uint8ClampedArray(wasm.memory.buffer, viewer.pixels(), viewer.pixels_len())
+  g.putImageData(new ImageData(view, canvas.width, canvas.height), 0, 0)
+  slow = slow * .95 + (performance.now() - begun) * .05
+  if (++frames % 120 === 0 && slow > 13 && scale > 1) { scale = Math.max(1, scale - .5); size() }
+  const now = JSON.parse(told)
+  $('back').hidden = !now.free
+  while (labels.length < now.labels.length) { const s = document.createElement('span'); $('labels').append(s); labels.push(s) }
+  labels.forEach((s, i) => { const l = now.labels[i]; s.hidden = !l; if (!l) return
+    s.style.left = `${l.x / scale}px`; s.style.top = `${l.y / scale - 4}px`; s.className = l.ward ? 'ward' : ''
+    if (s.dataset.t !== l.name + l.ward) { s.dataset.t = l.name + l.ward; s.textContent = l.name; if (l.ward) { const w = document.createElement('small'); w.textContent = l.ward; s.prepend(w) } } })
+  for (const [kind, text, extra] of now.said) say(kind, text, extra)
+  $('wait').classList.add('gone')
+}
+
+// ---------------------------------------------------------------- the music: made in the viewer, a fifth of a second at a time
+let audio = null, soundAt = 0
+function sound() {
+  if (!audio || audio.state !== 'running') return
+  while (soundAt < audio.currentTime + .6) {
+    const n = 8820, mixed = viewer.sound(n), buffer = audio.createBuffer(2, n, 44100), l = buffer.getChannelData(0), r = buffer.getChannelData(1)
+    for (let i = 0; i < n; i++) { l[i] = mixed[i * 2]; r[i] = mixed[i * 2 + 1] }
+    const source = audio.createBufferSource(); source.buffer = buffer; source.connect(audio.destination)
+    soundAt = Math.max(soundAt, audio.currentTime + .05); source.start(soundAt); soundAt += n / 44100
+  }
+}
+$('sound').onclick = async () => {
+  if (!audio) { audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 }); setInterval(sound, 150) }
+  if (audio.state === 'running') await audio.suspend(); else await audio.resume()
+  $('sound').textContent = audio.state === 'running' ? '🔊' : '🔇'
+}
+
+// ---------------------------------------------------------------- what is said over the picture
+let capTimer, banTimer
+function say(kind, text, extra) {
+  if (kind === 'cap') { const c = $('caption'); c.textContent = text; c.hidden = !text || !$('card').hidden; clearTimeout(capTimer); capTimer = setTimeout(() => c.hidden = true, 1000 * Math.max(4, +extra)); return }
+  const b = $('banner'); b.hidden = true; void b.offsetWidth; b.textContent = text; b.className = 'banner ' + extra; b.hidden = false
+  clearTimeout(banTimer); banTimer = setTimeout(() => b.hidden = true, 6000)
+  if (tg && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
+}
+function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 3400) }
+
+let team = -1, voted = -1, voteKey = '', built = false, me = {}
+function showState() {
+  $('live').classList.toggle('off', !state.live)
+  if (!built && state.menu.length) { built = true
+    $('counts').replaceChildren(...state.kinds.map((k, n) => { const b = document.createElement('button'), i = document.createElement('i'), c = document.createElement('span')
+      i.style.backgroundImage = `url(/art/${k.art}_atlas.png)`; b.append(i, c); b.setAttribute('aria-label', k.many); b.onclick = () => cheer(n, k); return b }))
+    for (const it of state.menu) { const b = document.createElement('button'); b.innerHTML = '<span></span><span class="stars"></span>'
+      b.children[0].textContent = it.label; b.children[1].textContent = `${it.stars} ⭐`; b.onclick = () => openItem(it); $(it.good ? 'good' : 'ill').append(b) } }
+  ;[...$('counts').children].forEach((b, n) => { const c = state.counts[n]; b.children[1].textContent = c; b.classList.toggle('low', c < 6); b.classList.toggle('mine', team === n) })
+  const mood = $('mood'); mood.className = 'mood' + (state.stage === 1 ? ' gold' : state.stage === 2 ? ' hell' : '')
+  mood.children[0].style.width = `${state.mood}%`; mood.children[1].textContent = state.stage === 1 ? 'ЗОЛОТОЙ ВЕК' : state.stage === 2 ? 'АД' : `гармония ${state.mood}%`
+  $('sky').textContent = `${SEASON[state.season]}, год ${state.year} · мир №${state.number}` + (state.watching > 1 ? ` · смотрят ${state.watching}` : '')
+  const box = $('vote'), v = state.vote, key = v ? v[1].map(c => c[0]).join() : ''
+  if (key !== voteKey) { voteKey = key; voted = -1; box.replaceChildren(...(v ? v[1] : []).map(([name], n) => { const b = document.createElement('button')
+    b.append(name, document.createElement('b')); b.onclick = async () => { if (await ask('vote', { choice: n })) { voted = n; showState() } }; return b })) }
+  if (v) [...box.children].forEach((b, n) => { b.lastChild.textContent = v[1][n][1] || ''; b.classList.toggle('mine', voted === n) })
+  else box.textContent = `Голосование за погоду через ${clock(state.next_vote)}`
+}
+
+// ---------------------------------------------------------------- what a viewer may do
+async function post(what, body) {
+  try { const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init: tg ? tg.initData : '', ...body }) }); return await r.json() }
+  catch (e) { return { error: 'Нет связи, попробуй ещё раз' } }
+}
+function needTelegram() { if (tg) return false; location.href = `https://t.me/${(state && state.bot) || 'animals_reserve_bot'}?start=site`; return true }
+async function ask(what, body) {
+  if (needTelegram()) return false
+  const r = await post(what, body); if (r.error) { toast(r.error); return false }
+  tg.HapticFeedback.selectionChanged(); return true
+}
+async function cheer(n, k) { if (await ask('cheer', { kind: n })) { team = n; showState(); toast(`Ты болеешь: ${k.many}. Самым дружным раз в 5 минут достаётся выводок`) } }
+function openItem(it) {
+  const sheet = $('sheet'), box = document.createElement('div'); let kind = -1
+  box.innerHTML = '<h2></h2><p></p>'; box.children[0].textContent = it.label; box.children[1].textContent = it.note
+  const go = document.createElement('button'); go.className = 'go' + (it.good ? '' : ' ill'); go.textContent = tg ? `${it.good ? 'Сделать' : 'Устроить'} за ${it.stars} ⭐` : 'Открыть в Telegram'
+  const free = document.createElement('button'); free.className = 'go'; free.textContent = 'Бесплатно (админ)'
+  if (it.of_a_kind) { const kinds = document.createElement('div'); kinds.className = 'kinds'
+    state.kinds.forEach((k, n) => { const b = document.createElement('button'), i = document.createElement('i')
+      i.style.backgroundImage = `url(/art/${k.art}_atlas.png)`; b.append(i, k.many); b.disabled = it.id !== 'ark' && !state.counts[n]
+      b.onclick = () => { kind = n; for (const o of kinds.children) o.classList.toggle('on', o === b); go.disabled = free.disabled = false }; kinds.append(b) })
+    box.append(kinds); go.disabled = !!tg; free.disabled = true }
+  const body = () => ({ power: it.id, ...(kind >= 0 ? { kind } : {}) })
+  go.onclick = async () => {
+    if (needTelegram()) return
+    go.disabled = true; const r = await post('invoice', body()); go.disabled = false
+    if (r.error) return toast(r.error)
+    tg.openInvoice(r.link, st => { if (st === 'paid') { sheet.hidden = true; toast('Принято. Смотри на остров') } else if (st === 'failed') toast('Оплата не прошла, звёзды на месте') })
+  }
+  free.onclick = async () => { const r = await post('gift', body()); if (r.error) return toast(r.error); sheet.hidden = true }
+  box.append(go); if (me.admin) box.append(free)
+  sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
+}
+// Admins: where the video goes, and what the world has earned.
+async function openStreams() {
+  const sheet = $('sheet'), box = document.createElement('div'), now = await post('streams', {})
+  box.innerHTML = '<h2>Эфир</h2><p></p><textarea placeholder="rtmp://a.rtmp.youtube.com/live2/КЛЮЧ&#10;rtmps://live.twitch.tv/app/КЛЮЧ"></textarea>'
+  box.children[1].textContent = `Заработано: ${me.earned ? me.earned.stars : 0} ⭐ за ${me.earned ? me.earned.orders : 0} вмешательств. Сейчас видео идёт на: ${(now.targets || []).join(', ') || 'никуда'}. Вставь адреса трансляции с ключом, по одному в строке: видео пойдёт туда сразу. Пустое поле выключает.`
+  const save = document.createElement('button'); save.className = 'go'; save.textContent = 'Сохранить'
+  save.onclick = async () => { const r = await post('streams', { targets: box.querySelector('textarea').value.split('\n').map(s => s.trim()).filter(Boolean) }); if (r.error) return toast(r.error); sheet.hidden = true; toast(`Видео идёт на: ${r.targets.join(', ') || 'никуда'}`) }
+  box.append(save); sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
+}
+
+// A drag moves the viewer's own camera, a pinch or the wheel draws it nearer; a tap picks an animal.
+const fingers = new Map(); let moved = 0, spread = 0
+canvas.addEventListener('pointerdown', e => { fingers.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; spread = 0; canvas.setPointerCapture(e.pointerId) })
+canvas.addEventListener('pointermove', e => {
+  const was = fingers.get(e.pointerId); if (!was) return
+  fingers.set(e.pointerId, [e.clientX, e.clientY])
+  if (fingers.size === 2) { const [a, b] = [...fingers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (spread) viewer.roam(0, 0, d / spread); spread = d; moved = 99; return }
+  const dx = e.clientX - was[0], dy = e.clientY - was[1]; moved += Math.abs(dx) + Math.abs(dy)
+  if (moved > 8) viewer.roam(dx * scale, dy * scale, 1)
+})
+const lift = e => { fingers.delete(e.pointerId); if (moved <= 8 && e.type === 'pointerup') tap(e) }
+canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift)
+canvas.addEventListener('wheel', e => { e.preventDefault(); viewer.roam(0, 0, e.deltaY < 0 ? 1.1 : .9) }, { passive: false })
+$('back').onclick = () => viewer.follow()
+function tap(e) {
+  const found = viewer.tap(e.clientX * scale, e.clientY * scale), card = $('card'); card.hidden = !found; if (!found) return
+  const a = JSON.parse(found), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
+  $('caption').hidden = true; box.textContent = a.name; small.textContent = a.kind + (a.ward ? `, опекает ${a.ward}` : ''); box.append(small); card.replaceChildren(box)
+  if (!a.ward) { b.textContent = 'Опекать'; b.onclick = async () => { if (await ask('adopt', { id: a.id })) { card.hidden = true; toast(`${a.name} теперь под твоей опекой`) } }; card.append(b) }
+  clearTimeout(card.t); card.t = setTimeout(() => card.hidden = true, 9000)
+}
+
+if (tg) {
+  tg.ready(); tg.expand(); try { tg.disableVerticalSwipes(); tg.setHeaderColor('#1f3d63'); tg.setBackgroundColor('#1f3d63') } catch (e) { /* an older Telegram */ }
+  post('me', {}).then(r => { me = r; if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
+}
+const myId = Math.random().toString(36).slice(2) + Date.now().toString(36)
+const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', body: JSON.stringify({ id: myId }) }).catch(() => {}) }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
+readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)

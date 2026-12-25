@@ -1,0 +1,326 @@
+//! What viewers may do to the world, for good or ill. A good power mends and adds; an ill one burns, starves and
+//! sickens. Nothing guards the world from them: enough ill and it ends.
+
+use crate::animal::{Cause, Genes};
+use crate::sky::Force;
+use crate::{Event, World};
+use island_core::{Kind, Vec2};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Power {
+    Rain,
+    Bloom,
+    Heal,
+    Litter,
+    Ark,
+    NewLand,
+    Drought,
+    Frost,
+    Plague,
+    Wolves,
+    Fire,
+    Meteor,
+}
+
+/// Why a power could not be carried out; whoever paid for it is owed it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// It needs a kind and none, or one that it cannot be for, was named.
+    NoKind,
+    /// None of that kind is left to bear young or to sicken.
+    NoneLeft,
+    NoLand,
+    /// The world has ended.
+    Ended,
+}
+
+impl Power {
+    pub const ALL: [Self; 12] = [
+        Self::Rain, Self::Bloom, Self::Heal, Self::Litter, Self::Ark, Self::NewLand,
+        Self::Drought, Self::Frost, Self::Plague, Self::Wolves, Self::Fire, Self::Meteor,
+    ];
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Rain => "rain",
+            Self::Bloom => "bloom",
+            Self::Heal => "heal",
+            Self::Litter => "litter",
+            Self::Ark => "ark",
+            Self::NewLand => "land",
+            Self::Drought => "drought",
+            Self::Frost => "frost",
+            Self::Plague => "plague",
+            Self::Wolves => "wolves",
+            Self::Fire => "fire",
+            Self::Meteor => "meteor",
+        }
+    }
+
+    #[must_use]
+    pub fn of(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    #[must_use]
+    pub const fn good(self) -> bool {
+        matches!(self, Self::Rain | Self::Bloom | Self::Heal | Self::Litter | Self::Ark | Self::NewLand)
+    }
+
+    #[must_use]
+    pub const fn of_a_kind(self) -> bool {
+        matches!(self, Self::Litter | Self::Ark | Self::Plague)
+    }
+
+    /// Its price in Telegram Stars.
+    #[must_use]
+    pub const fn stars(self) -> u32 {
+        match self {
+            Self::Rain | Self::Bloom => 25,
+            Self::Heal | Self::Litter | Self::Drought | Self::Frost => 50,
+            Self::Plague => 75,
+            Self::Wolves | Self::Fire => 100,
+            Self::Ark => 150,
+            Self::NewLand => 200,
+            Self::Meteor => 250,
+        }
+    }
+
+    /// Its name and what it does, for a button.
+    #[must_use]
+    pub const fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Rain => ("Ливень", "Озёра полнеют, пожары гаснут, трава идёт в рост"),
+            Self::Bloom => ("Буйная трава", "Полторы минуты трава растёт вчетверо быстрее"),
+            Self::Heal => ("Исцеление", "Все сыты, напоены и здоровы. Мор уходит"),
+            Self::Litter => ("Выводок", "У десяти самок вида прямо сейчас рождаются детёныши"),
+            Self::Ark => ("Ковчег", "Шесть зверей вида приходят на остров, даже если вид вымер"),
+            Self::NewLand => ("Новые земли", "Туман отступает: мир становится больше"),
+            Self::Drought => ("Сушь", "Две минуты озёра мелеют, трава сохнет, пожары злее"),
+            Self::Frost => ("Стужа", "Минуту все голодают втрое быстрее"),
+            Self::Plague => ("Мор", "Болезнь у вида: слабеют, заражают своих"),
+            Self::Wolves => ("Стая волков", "Пять голодных волков выходят к самому большому стаду"),
+            Self::Fire => ("Пожар", "Огонь там, куда смотрит камера. Дальше как повезёт"),
+            Self::Meteor => ("Метеорит", "Удар в центр кадра: воронка, огонь, никого живого рядом"),
+        }
+    }
+}
+
+impl World {
+    /// Carries a power out for `by`, about `at` (where the camera looks) when it has a place.
+    pub fn cast(&mut self, power: Power, kind: Option<Kind>, by: &str, at: Vec2) -> Result<(), Refused> {
+        if self.ended {
+            return Err(Refused::Ended);
+        }
+        let kind = if power.of_a_kind() { Some(kind.ok_or(Refused::NoKind)?) } else { None };
+        let time = self.time;
+        let mut place = at;
+        match power {
+            Power::Rain => {
+                self.sky.bring(Force::Rain, time + 45.0);
+                self.sky.forces.retain(|(f, _)| *f != Force::Drought);
+                self.sky.level = (self.sky.level + 0.5).min(1.0);
+            }
+            Power::Bloom => {
+                self.sky.bring(Force::Bloom, time + 90.0);
+                for grass in self.grass.values_mut() {
+                    for sward in grass.iter_mut().filter(|s| **s > 0.03) {
+                        *sward = (*sward + 0.12).min(1.0);
+                    }
+                }
+            }
+            Power::Heal => {
+                for a in &mut self.animals {
+                    (a.hunger, a.thirst, a.health, a.sick_until) = (a.hunger.min(15.0), a.thirst.min(15.0), 100.0, 0.0);
+                    a.immune_until = time + 300.0;
+                }
+            }
+            Power::Litter => {
+                let kind = kind.ok_or(Refused::NoKind)?;
+                let mut mothers: Vec<(u32, f32, Vec2)> =
+                    self.animals.iter().filter(|a| a.kind == kind && a.female && a.grown()).map(|a| (a.id, a.at.distance_squared(at), a.at)).collect();
+                if mothers.is_empty() {
+                    return Err(Refused::NoneLeft);
+                }
+                mothers.sort_by(|a, b| a.1.total_cmp(&b.1));
+                place = mothers[0].2;
+                for (id, ..) in mothers.into_iter().take(10) {
+                    let young = 1 + self.rng.below(kind.life().litter.1.min(3));
+                    self.births.push((id, young));
+                }
+            }
+            Power::Ark => {
+                let kind = kind.ok_or(Refused::NoKind)?;
+                place = self.nearest_land(at, 600.0).unwrap_or_else(|| self.anywhere());
+                self.settle(kind, 6, Some(place));
+            }
+            Power::NewLand => {
+                let sector = self.frontier().ok_or(Refused::NoLand)?;
+                self.open_sector(sector);
+                place = Vec2::new(sector.0 as f32 + 0.5, sector.1 as f32 + 0.5) * island_core::SECTOR;
+                self.events.push(Event::NewLand { sector, by: Some(by.to_owned()) });
+            }
+            Power::Drought => self.sky.bring(Force::Drought, time + 120.0),
+            Power::Frost => self.sky.bring(Force::Frost, time + 60.0),
+            Power::Plague => {
+                let kind = kind.ok_or(Refused::NoKind)?;
+                let mut any = false;
+                let mut nearest = f32::MAX;
+                for a in self.animals.iter_mut().filter(|a| a.kind == kind) {
+                    if !any || self.rng.chance(0.3) {
+                        (a.sick_until, a.immune_until) = (time + 60.0, time + 400.0);
+                        any = true;
+                        if a.at.distance_squared(at) < nearest {
+                            (nearest, place) = (a.at.distance_squared(at), a.at);
+                        }
+                    }
+                }
+                if !any {
+                    return Err(Refused::NoneLeft);
+                }
+            }
+            Power::Wolves => {
+                let herd = self.scratch.groups.values().filter(|g| g.0 == Kind::Deer).max_by_key(|g| g.2).map(|g| g.1);
+                let wanted = herd.unwrap_or(at);
+                place = self.nearest_land(wanted, 600.0).unwrap_or_else(|| self.anywhere());
+                let group = self.next_group + 1;
+                self.next_group = group;
+                for n in 0..5 {
+                    let spot = self.land_near(place, 90.0);
+                    let genes = Genes::first(&mut self.rng);
+                    let id = self.spawn(Kind::Wolf, spot, 400.0, group, genes, n % 2 == 0);
+                    if let Some(wolf) = self.animals.iter_mut().find(|a| a.id == id) {
+                        wolf.hunger = 70.0;
+                    }
+                }
+            }
+            Power::Fire => {
+                if !self.ignite(at) {
+                    return Err(Refused::NoLand);
+                }
+            }
+            Power::Meteor => {
+                // It must fall on something: open land within its reach.
+                self.nearest_land(at, 300.0).ok_or(Refused::NoLand)?;
+                for a in &mut self.animals {
+                    if a.at.distance(at) < 270.0 && a.health > 0.0 {
+                        (a.health, a.cause) = (0.0, Cause::Meteor);
+                    }
+                }
+                for ring in 0..10 {
+                    let around = Vec2::from_angle(ring as f32 * 0.63) * 300.0;
+                    self.ignite(at + around);
+                }
+                self.ignite(at);
+            }
+        }
+        if by == crate::NATURE || by == crate::VOTE {
+            // No viewer's doing: not counted for or against them.
+        } else if power.good() {
+            self.tally.good += 1;
+        } else {
+            self.tally.bad += 1;
+        }
+        self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });
+        // Who lives has changed: the counts and herds are taken again, for the next to ask.
+        self.look();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Stage, DT, YEAR};
+
+    fn run(world: &mut World, seconds: f32) {
+        for _ in 0..(seconds / DT) as u32 {
+            world.step();
+        }
+    }
+
+    fn middle(world: &World) -> Vec2 {
+        world.animals.iter().find(|a| a.kind == Kind::Deer).map_or(Vec2::ZERO, |a| a.at)
+    }
+
+    #[test]
+    fn good_powers_add_and_mend() {
+        let mut world = World::new(21, 1);
+        let at = middle(&world);
+        let deer = world.animals.iter().filter(|a| a.kind == Kind::Deer).count();
+        world.cast(Power::Litter, Some(Kind::Deer), "Вася", at).expect("deer to bear");
+        world.step();
+        assert!(world.animals.iter().filter(|a| a.kind == Kind::Deer).count() >= deer + 10);
+        assert_eq!(world.cast(Power::Litter, None, "Вася", at), Err(Refused::NoKind));
+        let open = world.open.len();
+        world.cast(Power::NewLand, None, "Вася", at).expect("land beside");
+        assert_eq!(world.open.len(), open + 1);
+        world.animals.retain(|a| a.kind != Kind::Wolf);
+        assert_eq!(world.cast(Power::Litter, Some(Kind::Wolf), "Вася", at), Err(Refused::NoneLeft));
+        world.cast(Power::Ark, Some(Kind::Wolf), "Вася", at).expect("an ark");
+        assert_eq!(world.animals.iter().filter(|a| a.kind == Kind::Wolf).count(), 6);
+        assert_eq!(world.tally.good, 3);
+        assert_eq!(Power::of("meteor"), Some(Power::Meteor));
+        assert!(Power::ALL.iter().all(|p| Power::of(p.id()) == Some(*p) && p.stars() > 0));
+    }
+
+    #[test]
+    fn fire_burns_until_rain_and_a_meteor_kills_what_is_under_it() {
+        let mut world = World::new(22, 1);
+        world.time = f64::from(crate::SEASON) * 1.2;
+        let at = middle(&world);
+        world.cast(Power::Fire, None, "Петя", at).expect("land to burn");
+        run(&mut world, 25.0);
+        assert!(world.fires.len() + world.scorched.len() > 4, "{} {}", world.fires.len(), world.scorched.len());
+        world.cast(Power::Rain, None, "Маша", at).expect("rain");
+        run(&mut world, 12.0);
+        assert!(world.fires.is_empty(), "{} still burn", world.fires.len());
+        let at = middle(&world);
+        let near = world.animals.iter().filter(|a| a.at.distance(at) < 250.0).count();
+        let before = world.animals.len();
+        world.cast(Power::Meteor, None, "Петя", at).expect("a meteor");
+        world.step();
+        assert!(near > 0 && world.animals.len() <= before - near);
+    }
+
+    #[test]
+    fn enough_ill_brings_hell_and_then_the_end() {
+        let mut world = World::new(23, 1);
+        let mut hell = false;
+        for round in 0..60 {
+            let at = middle(&world);
+            for power in [Power::Meteor, Power::Fire, Power::Drought, Power::Frost] {
+                let _ = world.cast(power, None, "Хаос", at);
+            }
+            for kind in Kind::ALL {
+                let _ = world.cast(Power::Plague, Some(kind), "Хаос", at);
+            }
+            run(&mut world, 40.0);
+            hell |= world.stage == Stage::Hell;
+            if world.ended {
+                assert!(hell && round > 0);
+                assert!(world.events.contains(&Event::End));
+                return;
+            }
+        }
+        panic!("the world outlived an hour of ill: {:?}, mood {}", world.counts(), world.mood);
+    }
+
+    #[test]
+    fn a_tended_world_reaches_a_golden_age() {
+        let mut world = World::new(24, 1);
+        let mut golden = false;
+        for _ in 0..(3.0 * YEAR / 30.0) as u32 {
+            let at = middle(&world);
+            world.cast(Power::Bloom, None, "Добро", at).expect("bloom");
+            for kind in Kind::ALL {
+                let _ = world.cast(Power::Litter, Some(kind), "Добро", at);
+            }
+            run(&mut world, 30.0);
+            golden |= world.stage == Stage::Golden;
+        }
+        assert!(golden, "mood {} counts {:?}", world.mood, world.counts());
+    }
+}

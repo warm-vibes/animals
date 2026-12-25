@@ -1,0 +1,101 @@
+//! The words on video, for viewers who watch on a platform and cannot tap: each kind's number, the world's mood,
+//! the season, the news, what the camera shows, and where to take part.
+
+use crate::frame::{Frame, Picture};
+use crate::scene::{Art, Label};
+use crate::text::Pen;
+use crate::timeline::Timeline;
+use island_core::Kind;
+
+const SEASONS: [&str; 4] = ["Весна", "Лето", "Осень", "Зима"];
+
+/// What stands over the picture just now.
+#[derive(Debug, Default)]
+pub struct Words {
+    /// The news, its tone, and the seconds it has left.
+    pub news: Option<(String, String, f32)>,
+    pub caption: Option<(String, f32)>,
+    /// Where viewers go to take part, and that address as a square code.
+    pub invite: String,
+    pub code: Option<Picture>,
+}
+
+impl Words {
+    pub fn pass(&mut self, seconds: f32) {
+        self.news = self.news.take().map(|(text, tone, left)| (text, tone, left - seconds)).filter(|n| n.2 > 0.0);
+        self.caption = self.caption.take().map(|(text, left)| (text, left - seconds)).filter(|c| c.1 > 0.0);
+    }
+}
+
+pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen) {
+    let (w, h) = (frame.w as i32, frame.h as i32);
+    let s = (frame.w.min(frame.h) as f32 / 720.0).max(0.6);
+    let px = |v: f32| (v * s) as i32;
+    let size = |v: f32| (v * s) as u32;
+    for label in labels {
+        let colour = if label.ward.is_empty() { [255; 4] } else { [255, 214, 96, 255] };
+        pen.middle(frame, &label.name, label.at.x, label.at.y - 4.0 * s, size(22.0), colour, 2);
+        if !label.ward.is_empty() {
+            pen.middle(frame, &label.ward, label.at.x, label.at.y - 30.0 * s, size(17.0), [255; 4], 2);
+        }
+    }
+    // The kinds and their numbers, a row at the top.
+    let slot = px(118.0);
+    let row = slot * 5;
+    let left = (w - row) / 2;
+    frame.rect(left - px(10.0), px(12.0), row + px(20.0), px(56.0), [20, 16, 10, 190]);
+    for kind in Kind::ALL {
+        let x = left + slot * kind.index() as i32;
+        let side = 44.0 * s;
+        frame.draw(&art.animals[kind.index()], [0, 0, 32, 32], [x as f32, 18.0 * s, side, side], 255);
+        let few = line.counts[kind.index()] < 6;
+        let ink = if few { [255, 150, 130, 255] } else { [255; 4] };
+        pen.write(frame, &line.counts[kind.index()].to_string(), x as f32 + 50.0 * s, 52.0 * s, size(28.0), ink);
+    }
+    // Harmony: a bar from hell's red to gold.
+    let (bar, top) = (px(420.0), px(78.0));
+    let from = (w - bar) / 2;
+    frame.rect(from - 2, top - 2, bar + 4, px(14.0) + 4, [20, 16, 10, 200]);
+    let share = (line.mood / 100.0).clamp(0.0, 1.0);
+    let colour = if share > 0.8 {
+        [250, 200, 70, 255]
+    } else if share < 0.3 {
+        [214, 60, 44, 255]
+    } else {
+        [110, 180, 80, 255]
+    };
+    frame.rect(from, top, (bar as f32 * share) as i32, px(14.0), colour);
+    let state = match line.stage {
+        1 => "ЗОЛОТОЙ ВЕК",
+        2 => "АД",
+        _ => "гармония",
+    };
+    let season = SEASONS[usize::from(line.sky.season.min(3))];
+    let about = format!("{state} {:.0}%  ·  {season}, год {}  ·  мир №{}", line.mood, line.sky.year, line.number);
+    pen.middle(frame, &about, w as f32 / 2.0, top as f32 + 40.0 * s, size(20.0), [255; 4], 2);
+    if let Some((text, tone, _)) = &words.news {
+        let (back, ink) = match tone.as_str() {
+            "good" => ([226, 244, 200, 240], [28, 60, 20, 255]),
+            "bad" => ([70, 16, 12, 240], [255, 220, 200, 255]),
+            "gold" => ([250, 206, 90, 245], [60, 36, 4, 255]),
+            "hell" => ([120, 10, 6, 245], [255, 236, 190, 255]),
+            _ => ([233, 216, 166, 240], [51, 33, 15, 255]),
+        };
+        let wide = pen.width(text, size(34.0)) as i32 + px(48.0);
+        frame.rect((w - wide) / 2, px(150.0), wide, px(58.0), back);
+        pen.middle(frame, text, w as f32 / 2.0, 190.0 * s, size(34.0), ink, 0);
+    }
+    if let Some((text, _)) = &words.caption {
+        pen.middle(frame, text, w as f32 / 2.0, h as f32 - 84.0 * s, size(26.0), [255; 4], 2);
+    }
+    // Where to take part: the address, and its code for a phone's camera.
+    if let Some(picture) = &words.code {
+        let code = (picture.w as f32 * 4.0 * s) as i32;
+        frame.rect(w - code - px(22.0), h - code - px(22.0), code + px(12.0), code + px(12.0), [255; 4]);
+        frame.draw(picture, [0, 0, picture.w, picture.h], [(w - code - px(16.0)) as f32, (h - code - px(16.0)) as f32, code as f32, code as f32], 255);
+    }
+    if !words.invite.is_empty() {
+        pen.middle(frame, "Спаси остров или сожги его:", w as f32 / 2.0, h as f32 - 44.0 * s, size(20.0), [255, 226, 150, 255], 2);
+        pen.middle(frame, &words.invite, w as f32 / 2.0, h as f32 - 16.0 * s, size(24.0), [255; 4], 2);
+    }
+}

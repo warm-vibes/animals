@@ -1,0 +1,16 @@
+[package]
+name = "island-draw"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+## Words on the picture, for video: a viewer's browser writes its own.
+text = ["dep:fontdue"]
+
+[dependencies]
+fontdue = { version = "0.9", optional = true }
+island-core = { path = "../island-core" }

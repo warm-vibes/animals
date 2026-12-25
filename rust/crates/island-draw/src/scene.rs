@@ -1,0 +1,264 @@
+//! Everything at one moment between two looks: the ground, the bodies, the shadows, then animals, trees and fire
+//! in the order of their feet, the sky over them.
+
+use crate::frame::{Frame, Picture};
+use crate::ground::{Ground, Paint};
+use crate::timeline::{curve, Spot, Timeline};
+use crate::weather;
+use island_core::feed::{EATING, HURRYING, RESTING};
+use island_core::land::Prop;
+use island_core::rng::{mix, unit};
+use island_core::{Kind, Land, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
+use std::collections::HashMap;
+
+/// World units in a pixel of the game's art, and the side of an animal's frame in its sheet.
+const ART: f32 = 3.0;
+const SIDE: usize = 32;
+/// Farther than this between two looks an animal did not walk.
+const LEAP: f32 = 300.0;
+/// A picture of the scenery sheet: its size, and how many stand in a row.
+const PROP: (usize, usize, usize) = (52, 66, 8);
+
+/// The game's own pictures: each kind's sheet and its body's, the shadow, the scenery.
+pub struct Art {
+    pub animals: Vec<Picture>,
+    pub bodies: Vec<Picture>,
+    pub shadow: Picture,
+    pub props: Picture,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    pub left: f32,
+    pub top: f32,
+    /// Pixels in a world unit.
+    pub k: f32,
+}
+
+impl View {
+    /// The view of a camera at `at`, `zoom` near, on a screen this large: about 780 world units across an
+    /// upright one, 1600 across one lying down.
+    #[must_use]
+    pub fn of(at: Vec2, zoom: f32, w: usize, h: usize) -> Self {
+        let across = if w > h { 1600.0 } else { 780.0 };
+        let k = w as f32 / across * zoom;
+        Self { left: at.x - w as f32 / 2.0 / k, top: at.y - h as f32 * 0.47 / k, k }
+    }
+
+    #[must_use]
+    pub fn place(&self, world: Vec2) -> Vec2 {
+        Vec2::new((world.x - self.left) * self.k, (world.y - self.top) * self.k)
+    }
+
+    #[must_use]
+    pub fn world(&self, screen: Vec2) -> Vec2 {
+        Vec2::new(screen.x / self.k + self.left, screen.y / self.k + self.top)
+    }
+}
+
+/// A name to write over an animal, and where; `ward` is who cares for it.
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub id: u32,
+    pub at: Vec2,
+    pub name: String,
+    pub ward: String,
+}
+
+/// What was drawn, for whoever writes names and answers a tap.
+#[derive(Debug, Default)]
+pub struct Drawn {
+    pub labels: Vec<Label>,
+    /// Each animal on the screen: its number, the middle of its picture and its half side.
+    pub animals: Vec<(u32, Vec2, f32)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Gait {
+    at: Vec2,
+    face: usize,
+    gone: f32,
+    phase: f32,
+    fresh: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Moving {
+    Stand,
+    Walk,
+    Run,
+    Eat,
+}
+
+enum Thing {
+    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3] },
+    Prop(Prop),
+    Fire(Vec2, u64),
+}
+
+pub struct Scene {
+    pub ground: Ground,
+    gaits: HashMap<u32, Gait>,
+    props: HashMap<Sector, Vec<Prop>>,
+    flash: f32,
+    clock: f32,
+}
+
+impl Scene {
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self { ground: Ground::new(seed), gaits: HashMap::new(), props: HashMap::new(), flash: 0.0, clock: 0.0 }
+    }
+
+    /// A blow from the sky: the picture goes white and comes back.
+    pub const fn strike(&mut self) {
+        self.flash = 1.0;
+    }
+
+    /// Draws the moment `head` of the timeline; `seconds` have passed since the last frame. At most `tiles` of
+    /// the ground are painted anew.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, frame: &mut Frame, line: &Timeline, head: f32, seconds: f32, view: View, art: &Art, tiles: usize) -> Drawn {
+        if self.ground.seed() != line.seed {
+            *self = Self::new(line.seed);
+        }
+        self.clock += seconds;
+        self.flash = (self.flash - seconds * 1.6).max(0.0);
+        let paint = Paint { fields: &line.fields, open: &line.open, sky: &line.sky, revision: line.revision };
+        self.ground.draw(frame, view, &paint, tiles);
+        let (right, bottom) = (view.left + frame.w as f32 / view.k, view.top + frame.h as f32 / view.k);
+        let inside = |p: Vec2, by: f32| p.x > view.left - by && p.x < right + by && p.y > view.top - by && p.y < bottom + by;
+        let mut things: Vec<(f32, Thing)> = Vec::new();
+        let land = Land { seed: line.seed };
+        for sx in (view.left / SECTOR).floor() as i32..=(right / SECTOR).floor() as i32 {
+            for sy in (view.top / SECTOR).floor() as i32..=((bottom + 400.0) / SECTOR).floor() as i32 {
+                let sector = (sx, sy);
+                if !line.open.contains(&sector) {
+                    continue;
+                }
+                for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0)) {
+                    things.push((prop.at.y, Thing::Prop(*prop)));
+                }
+                let Some(field) = line.fields.get(&sector) else { continue };
+                for body in field.bodies.as_chunks::<4>().0 {
+                    let (Some(kind), Ok(stage)) = (Kind::of(body[2] as usize), usize::try_from(body[3])) else { continue };
+                    let side = SIDE as f32 * kind.life().scale * ART * view.k;
+                    let at = view.place(Vec2::new(body[0] as f32, body[1] as f32));
+                    frame.draw(&art.bodies[kind.index()], [stage.min(2) * SIDE, 0, SIDE, SIDE], [at.x - side / 2.0, at.y - side / 2.0, side, side], 255);
+                }
+                for &(column, row) in &field.fire {
+                    let corner = Vec2::new((sx * SECTOR_CELLS + i32::from(column)) as f32, (sy * SECTOR_CELLS + i32::from(row)) as f32) * CELL;
+                    for tongue in 0..5_u64 {
+                        let seed = mix((u64::from(column) << 20) ^ (u64::from(row) << 8) ^ tongue ^ ((sx as u64) << 40) ^ ((sy as u64) << 52));
+                        let at = corner + Vec2::new(unit(seed), unit(seed.rotate_left(17))) * CELL;
+                        things.push((at.y, Thing::Fire(at, seed)));
+                    }
+                }
+            }
+        }
+        let mut drawn = Drawn::default();
+        for (id, at, moving) in self.animals(line, head, seconds) {
+            let Some(card) = line.who.get(&id) else { continue };
+            let Some(kind) = Kind::of(usize::from(card.kind)) else { continue };
+            if !inside(at, 120.0) {
+                continue;
+            }
+            let life = kind.life();
+            let gait = self.gaits[&id];
+            let stepping = |frames: usize| (gait.gone / life.stride * frames as f32) as usize % frames;
+            let (row, column) = match moving {
+                Moving::Run => (8, stepping(6)),
+                Moving::Walk => (4, stepping(life.walk_frames)),
+                Moving::Eat => (12, gait.phase as usize % 4),
+                Moving::Stand => (0, gait.phase as usize % 4),
+            };
+            let tint = if card.sick { [150, 256, 150] } else { card.coat.map(|c| u32::from(c) * 256 / 100) };
+            let size = f32::from(card.size) / 100.0;
+            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint }));
+            if !card.ward.is_empty() || line.follow == Some(id) {
+                let above = SIDE as f32 * life.scale * ART * size * 0.5;
+                drawn.labels.push(Label { id, at: view.place(at - Vec2::new(0.0, above)), name: card.name.clone(), ward: card.ward.clone() });
+            }
+        }
+        things.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, thing) in &things {
+            if let Thing::Animal { at, kind, size, .. } = thing {
+                let scale = Kind::ALL[*kind].life().scale * ART * size * view.k;
+                let foot = view.place(*at + Vec2::new(0.0, 9.0 * ART * Kind::ALL[*kind].life().scale));
+                frame.draw(&art.shadow, [0, 0, art.shadow.w, art.shadow.h], [foot.x - 9.6 * scale, foot.y - 4.8 * scale, 19.2 * scale, 9.6 * scale], 128);
+            }
+        }
+        for (_, thing) in things {
+            match thing {
+                Thing::Animal { id, at, row, column, kind, size, tint } => {
+                    let side = SIDE as f32 * Kind::ALL[kind].life().scale * ART * size * view.k;
+                    let middle = view.place(at);
+                    frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [middle.x - side / 2.0, middle.y - side / 2.0, side, side], 255, tint);
+                    drawn.animals.push((id, middle, side / 2.0));
+                }
+                Thing::Prop(prop) => {
+                    let (w, h) = (PROP.0 as f32 * prop.scale * ART * view.k, PROP.1 as f32 * prop.scale * ART * view.k);
+                    let foot = view.place(prop.at);
+                    let picture = usize::from(prop.picture);
+                    frame.draw(&art.props, [picture % PROP.2 * PROP.0, picture / PROP.2 * PROP.1, PROP.0, PROP.1], [foot.x - w / 2.0, foot.y - h, w, h], 255);
+                }
+                Thing::Fire(at, seed) => self.flame(frame, view.place(at), view.k, seed),
+            }
+        }
+        weather::over(frame, &line.sky, line.stage, self.clock, self.flash);
+        drawn
+    }
+
+    /// One tongue of flame: red at the foot, yellow at the tip, never still; and smoke going up from it.
+    fn flame(&self, frame: &mut Frame, foot: Vec2, k: f32, seed: u64) {
+        let beat = (self.clock * 7.0 + unit(seed) * 9.0).rem_euclid(2.0);
+        let tall = (16.0 + 22.0 * (beat - 1.0).abs() + 14.0 * unit(seed.rotate_left(9))) * k * ART * 0.5;
+        let wide = (10.0 + 6.0 * unit(seed.rotate_left(31))) * k * ART * 0.5;
+        let (x, y) = (foot.x as i32, foot.y as i32);
+        frame.rect(x - wide as i32, y - (tall * 0.45) as i32, (wide * 2.0) as i32, (tall * 0.45) as i32, [214, 62, 24, 235]);
+        frame.rect(x - (wide * 0.65) as i32, y - (tall * 0.78) as i32, (wide * 1.3) as i32, (tall * 0.5) as i32, [246, 138, 28, 240]);
+        frame.rect(x - (wide * 0.3) as i32, y - tall as i32, (wide * 0.6) as i32, (tall * 0.42) as i32, [255, 226, 96, 245]);
+        let up = (self.clock * 0.6 + unit(seed.rotate_left(45))).rem_euclid(1.0);
+        let puff = (wide * (0.8 + up)) as i32;
+        frame.rect(x - puff / 2 + (up * 30.0 * k) as i32, y - (tall + up * 150.0 * k) as i32, puff, puff, [70, 66, 64, (110.0 * (1.0 - up)) as u8]);
+    }
+
+    /// Where each animal is at `head`, and how it moves: eased between looks, its legs by the ground it covers.
+    fn animals(&mut self, line: &Timeline, head: f32, seconds: f32) -> Vec<(u32, Vec2, Moving)> {
+        let Some(([p, a, b, n], t)) = line.about(head) else { return Vec::new() };
+        let gap = (b.at - a.at).max(0.01);
+        let mut out = Vec::with_capacity(b.animals.len());
+        for (&id, &to) in &b.animals {
+            let from = *a.animals.get(&id).unwrap_or(&to);
+            let before = *p.animals.get(&id).unwrap_or(&from);
+            let after = *n.animals.get(&id).unwrap_or(&to);
+            let step = to.at - from.at;
+            let leap = step.x.abs() + step.y.abs() > LEAP;
+            let along = |f: fn(&Spot) -> f32| if leap { f(&to) } else { curve(f(&before), f(&from), f(&to), f(&after), t) };
+            let at = Vec2::new(along(|s| s.at.x), along(|s| s.at.y));
+            let speed = if leap { 0.0 } else { step.length() / gap };
+            let gait = self.gaits.entry(id).or_insert(Gait { at, face: 0, gone: id as f32 * 9.7, phase: id as f32 * 0.37, fresh: true });
+            gait.gone += gait.at.distance(at).min(60.0);
+            gait.phase += seconds * if to.doing == RESTING { 1.5 } else { 4.0 };
+            (gait.at, gait.fresh) = (at, true);
+            if speed > 3.0 {
+                // The wider way wins by a margin, so an animal on a diagonal does not flicker.
+                if step.x.abs() > step.y.abs() * 1.25 {
+                    gait.face = if step.x > 0.0 { 3 } else { 2 };
+                } else if step.y.abs() > step.x.abs() * 1.25 {
+                    gait.face = usize::from(step.y < 0.0);
+                }
+            }
+            let moving = match (speed >= 8.0, to.doing) {
+                (true, HURRYING) => Moving::Run,
+                (true, _) if speed >= 100.0 => Moving::Run,
+                (true, _) => Moving::Walk,
+                (false, EATING) => Moving::Eat,
+                (false, _) => Moving::Stand,
+            };
+            out.push((id, at, moving));
+        }
+        self.gaits.retain(|_, gait| std::mem::take(&mut gait.fresh));
+        out
+    }
+}

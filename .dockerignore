@@ -6,3 +6,4 @@ docs
 stream-data
 .env*
 compose.override.yml
+rust/target

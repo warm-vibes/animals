@@ -1,0 +1,200 @@
+//! Pixels: RGBA, 8 bits a channel, scaled without smoothing as pixel art is.
+
+/// A picture to draw from, with the span of each row that has anything in it.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<[u8; 4]>,
+    spans: Vec<(usize, usize)>,
+}
+
+impl Picture {
+    /// From RGBA bytes; None when they are not `w * h` pixels.
+    pub fn new(w: usize, h: usize, rgba: &[u8]) -> Option<Self> {
+        let (px, rest) = rgba.as_chunks::<4>();
+        if !rest.is_empty() || px.len() != w * h || w == 0 {
+            return None;
+        }
+        let spans = px
+            .chunks_exact(w)
+            .map(|row| {
+                let first = row.iter().position(|p| p[3] > 0).unwrap_or(w);
+                let last = row.iter().rposition(|p| p[3] > 0).map_or(0, |i| i + 1);
+                (first, last)
+            })
+            .collect();
+        Some(Self { w, h, px: px.to_vec(), spans })
+    }
+}
+
+/// Part of a picture: left, top, width, height.
+pub type Part = [usize; 4];
+
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<[u8; 4]>,
+}
+
+fn over(under: &mut [u8; 4], p: [u8; 4], alpha: u32) {
+    let a = u32::from(p[3]) * alpha / 255;
+    if a >= 255 {
+        *under = p;
+        return;
+    }
+    for c in 0..3 {
+        under[c] = ((u32::from(p[c]) * a + u32::from(under[c]) * (255 - a) + 127) / 255) as u8;
+    }
+}
+
+impl Frame {
+    pub fn new(w: usize, h: usize) -> Self {
+        Self { w, h, px: vec![[0, 0, 0, 255]; w * h] }
+    }
+
+    pub fn fill(&mut self, color: [u8; 4]) {
+        self.px.fill(color);
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.px.as_flattened()
+    }
+
+    /// `part` of `picture` stretched over the box from (x, y) to (x + w, y + h), nearest pixel, clipped.
+    /// `alpha` 255 as it is. A row that repeats the one above, as a stretched one does, is not read again.
+    pub fn draw(&mut self, picture: &Picture, part: Part, at: [f32; 4], alpha: u32) {
+        self.draw_tinted(picture, part, at, alpha, [256; 3]);
+    }
+
+    /// As `draw`, each colour of the picture multiplied by `tint` over 256: an animal's own coat.
+    pub fn draw_tinted(&mut self, picture: &Picture, part: Part, at: [f32; 4], alpha: u32, tint: [u32; 3]) {
+        let [x, y, w, h] = at;
+        let [px, py, pw, ph] = part;
+        if w < 0.5 || h < 0.5 || pw == 0 || ph == 0 || px + pw > picture.w || py + ph > picture.h {
+            return;
+        }
+        let clip = |from: f32, size: f32, end: usize| {
+            ((from.round().max(0.0) as usize).min(end), ((from + size).round().max(0.0) as usize).min(end))
+        };
+        let (x0, x1) = clip(x, w, self.w);
+        let (y0, y1) = clip(y, h, self.h);
+        if x0 >= x1 {
+            return;
+        }
+        let (step_x, step_y) = (pw as f32 / w, ph as f32 / h);
+        let columns: Vec<usize> =
+            (x0..x1).map(|i| px + (((i as f32 + 0.5 - x) * step_x).max(0.0) as usize).min(pw - 1)).collect();
+        for row in y0..y1 {
+            let from = py + (((row as f32 + 0.5 - y) * step_y).max(0.0) as usize).min(ph - 1);
+            let (first, last) = picture.spans[from];
+            if first >= last {
+                continue;
+            }
+            let source = &picture.px[from * picture.w..(from + 1) * picture.w];
+            let line = &mut self.px[row * self.w + x0..row * self.w + x1];
+            for (under, &column) in line.iter_mut().zip(&columns) {
+                let mut p = source[column];
+                if p[3] > 0 {
+                    if tint != [256; 3] {
+                        for c in 0..3 {
+                            p[c] = (u32::from(p[c]) * tint[c] / 256).min(255) as u8;
+                        }
+                    }
+                    over(under, p, alpha);
+                }
+            }
+        }
+    }
+
+    /// A square of ground `side` pixels a side, which has no holes: whole rows at once, stretched by `scale`.
+    pub fn lay(&mut self, px: &[[u8; 4]], side: usize, at: [f32; 3]) {
+        let [x, y, scale] = at;
+        let x0 = x.round().max(0.0) as usize;
+        let x1 = ((x + side as f32 * scale).round().max(0.0) as usize).min(self.w);
+        let y0 = y.round().max(0.0) as usize;
+        let y1 = ((y + side as f32 * scale).round().max(0.0) as usize).min(self.h);
+        if x0 >= x1 || px.len() != side * side {
+            return;
+        }
+        let near = |i: usize, from: f32| (((i as f32 + 0.5 - from) / scale).max(0.0) as usize).min(side - 1);
+        let columns: Vec<usize> = (x0..x1).map(|i| near(i, x)).collect();
+        let mut before = usize::MAX;
+        for row in y0..y1 {
+            let from = near(row, y);
+            let start = row * self.w;
+            if from == before {
+                self.px.copy_within(start - self.w + x0..start - self.w + x1, start + x0);
+                continue;
+            }
+            before = from;
+            let source = &px[from * side..(from + 1) * side];
+            for (under, &column) in self.px[start + x0..start + x1].iter_mut().zip(&columns) {
+                *under = source[column];
+            }
+        }
+    }
+
+    /// The light of the hour over everything.
+    pub fn tint(&mut self, light: [f32; 3]) {
+        let by = light.map(|c| (c.clamp(0.0, 1.0) * 256.0) as u32);
+        if by == [256; 3] {
+            return;
+        }
+        for p in &mut self.px {
+            for c in 0..3 {
+                p[c] = ((u32::from(p[c]) * by[c]) >> 8) as u8;
+            }
+        }
+    }
+
+    /// A box of one colour, its alpha counted.
+    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
+        let bound = |v: i32, end: usize| (v.max(0) as usize).min(end);
+        let (x0, x1) = (bound(x, self.w), bound(x + w, self.w));
+        for row in bound(y, self.h)..bound(y + h, self.h) {
+            for p in &mut self.px[row * self.w + x0..row * self.w + x1] {
+                over(p, color, 255);
+            }
+        }
+    }
+
+    /// One pixel under a mask's share of a colour.
+    pub fn dot(&mut self, x: i32, y: i32, color: [u8; 4], share: u8) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            over(&mut self.px[y as usize * self.w + x as usize], color, u32::from(share));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_stretched_clipped_and_its_holes_show_what_is_under() {
+        let art = Picture::new(2, 1, &[255, 0, 0, 255, 0, 0, 0, 0]).expect("two pixels");
+        let mut frame = Frame::new(4, 2);
+        frame.draw(&art, [0, 0, 2, 1], [-2.0, 0.0, 4.0, 2.0], 255);
+        assert_eq!(frame.px[0], [0, 0, 0, 255], "the hole, and the red clipped away");
+        frame.draw(&art, [0, 0, 2, 1], [0.0, 0.0, 4.0, 2.0], 255);
+        assert_eq!(frame.px[..4], [[255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]]);
+        assert_eq!(frame.px[4], [255, 0, 0, 255]);
+        assert!(Picture::new(2, 2, &[0; 4]).is_none());
+    }
+
+    #[test]
+    fn ground_fills_rows_alike_and_a_coat_tints() {
+        let tile = [[1, 1, 1, 255], [2, 2, 2, 255], [3, 3, 3, 255], [4, 4, 4, 255]];
+        let mut frame = Frame::new(4, 5);
+        frame.lay(&tile, 2, [0.0, 0.0, 2.0]);
+        assert_eq!(frame.px[0..4], frame.px[4..8]);
+        assert_eq!(frame.px[3], [2, 2, 2, 255]);
+        assert_eq!(frame.px[8], [3, 3, 3, 255]);
+        assert_eq!(frame.px[16], [0, 0, 0, 255], "nothing past its end");
+        let red = Picture::new(1, 1, &[200, 100, 50, 255]).expect("a pixel");
+        frame.draw_tinted(&red, [0, 0, 1, 1], [0.0, 4.0, 1.0, 1.0], 255, [128, 256, 512]);
+        assert_eq!(frame.px[16], [100, 100, 100, 255]);
+    }
+}
