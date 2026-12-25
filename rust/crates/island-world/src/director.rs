@@ -4,7 +4,7 @@
 use crate::animal::Doing;
 use crate::tell::capital;
 use crate::{Event, Power, World};
-use island_core::{Kind, Rng, Vec2, SECTOR};
+use island_core::{Kind, Land, Rng, Vec2};
 
 /// Farther than this the camera does not glide: it cuts.
 const CUT: f32 = 2400.0;
@@ -59,9 +59,8 @@ impl Director {
                     let of = kind.map_or_else(String::new, |k| format!(": {}", k.life().many));
                     self.caption = Some((format!("{}{of} · {by}", power.words().0), 9.0));
                 }
-                Event::NewLand { sector, .. } => {
-                    let middle = Vec2::new(sector.0 as f32 + 0.5, sector.1 as f32 + 0.5) * SECTOR;
-                    self.hold = Some((middle, 0.34, time + 12.0));
+                Event::NewLand { hex, .. } => {
+                    self.hold = Some((Land::hex_middle(*hex), 0.4, time + 12.0));
                     self.follow = None;
                 }
                 Event::Chase { hunter, .. } if self.hold.is_none() && (self.weight < 2 || time - self.since > 12.0) => {

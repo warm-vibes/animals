@@ -2,7 +2,7 @@
 //! has life in it (`Patch`) and one for the whole world (`Beat`): the camera, the sky, the news. None of them
 //! ever changes once written, so anything between a server and its viewers may keep them.
 
-use crate::Sector;
+use crate::{Hex, Land, Sector};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -93,7 +93,7 @@ pub struct Beat {
     pub follow: Option<u32>,
     /// Harmony, 0 hell to 100 a golden age.
     pub mood: f32,
-    /// The sectors that are open; the rest lie under mist.
+    /// The sectors with open land in them. A page from before the hexes shows each of them whole.
     pub open: Vec<Sector>,
     /// Which of them have a patch this stretch.
     pub alive: Vec<Sector>,
@@ -107,4 +107,28 @@ pub struct Beat {
     /// Told every third stretch; untold, the last telling holds.
     #[serde(default)]
     pub herds: Option<Vec<[i32; 4]>>,
+    /// The hexes that are open; the rest lie under mist. None from a server from before them.
+    #[serde(default)]
+    pub hexes: Vec<Hex>,
+}
+
+impl Beat {
+    /// The open hexes, or those that stand for the open sectors of a server that tells of no hexes.
+    #[must_use]
+    pub fn open_hexes(&self) -> Vec<Hex> {
+        if self.hexes.is_empty() { self.open.iter().flat_map(|sector| Land::hexes_in(*sector)).collect() } else { self.hexes.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sectors_of_a_beat_from_before_the_hexes_stand_for_them() {
+        let beat = Beat { open: vec![(0, 0), (-1, 2)], hexes: vec![(3, -1)], ..Beat::default() };
+        assert_eq!(beat.open_hexes(), vec![(3, -1)]);
+        let old = Beat { hexes: Vec::new(), ..beat };
+        assert_eq!(old.open_hexes(), [Land::hexes_in((0, 0)), Land::hexes_in((-1, 2))].concat());
+    }
 }

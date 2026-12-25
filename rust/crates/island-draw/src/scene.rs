@@ -2,7 +2,7 @@
 //! in the order of their feet, the sky over them.
 
 use crate::frame::{Frame, Picture};
-use crate::ground::{Ground, Paint};
+use crate::ground::{Ground, Paint, LIFT};
 use crate::timeline::{curve, Spot, Timeline};
 use crate::weather;
 use island_core::feed::{EATING, HURRYING, RESTING};
@@ -133,10 +133,12 @@ impl Scene {
         self.clock += seconds;
         self.flash = (self.flash - seconds * 1.6).max(0.0);
         let far = view.k < FAR;
-        let paint = Paint { fields: &line.fields, open: &line.open, sky: &line.sky, revision: line.revision };
+        let paint = Paint { fields: &line.fields, open: &line.hexes, sky: &line.sky, revision: line.revision, head };
         self.ground.draw(frame, view, &paint, tiles);
         let (right, bottom) = (view.left + frame.w as f32 / view.k, view.top + frame.h as f32 / view.k);
         let inside = |p: Vec2, by: f32| p.x > view.left - by && p.x < right + by && p.y > view.top - by && p.y < bottom + by;
+        // Trees stand out of the mist as it lifts.
+        let clear = |p: Vec2| line.hexes.get(&Land::hex_of(p)).is_some_and(|opened| head >= opened + LIFT * 0.4);
         let mut things: Vec<(f32, Thing)> = Vec::new();
         let land = Land { seed: line.seed };
         for sx in (view.left / SECTOR).floor() as i32..=(right / SECTOR).floor() as i32 {
@@ -146,7 +148,7 @@ impl Scene {
                     continue;
                 }
                 if view.k >= BARE {
-                    for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0)) {
+                    for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0) && clear(p.at)) {
                         things.push((prop.at.y, Thing::Prop(*prop)));
                     }
                 }

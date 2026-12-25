@@ -3,7 +3,7 @@
 //! canvas, and makes the sound the page plays. A viewer may follow the world's camera or go where they like.
 
 use island_core::feed::{Beat, Patch, Said};
-use island_core::{Kind, Land, Sector, Vec2, SECTOR};
+use island_core::{Kind, Land, Sector, Vec2, HEX, HEX_INNER};
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
 use island_sound::{Mood, Music, Sting};
@@ -270,10 +270,10 @@ impl Viewer {
         self.free = Some((if self.in_reach(to) { to } else { at }, to_zoom));
     }
 
-    /// Not far into the mist: a sector open, or one beside an open one.
+    /// Not far into the mist: a hex open, or one beside an open one.
     fn in_reach(&self, at: Vec2) -> bool {
-        let (open, (sx, sy)) = (&self.line.open, Land::sector_of(at));
-        open.is_empty() || (-1..=1).any(|a| (-1..=1).any(|b| open.contains(&(sx + a, sy + b))))
+        let (open, hex) = (&self.line.hexes, Land::hex_of(at));
+        open.is_empty() || open.contains_key(&hex) || Land::hexes_beside(hex).iter().any(|next| open.contains_key(next))
     }
 
     /// The sectors a camera sees, with a margin.
@@ -292,17 +292,17 @@ impl Viewer {
     fn widest(&self) -> f32 {
         let (w, h) = (self.frame.w as f32, self.frame.h as f32);
         let across = if w > h { 1600.0 } else { 780.0 };
-        let (_, sectors) = self.spread();
-        let fit = (across / (sectors.x * SECTOR * 1.12)).min(across * h / (w * sectors.y * SECTOR * 1.12));
+        let (_, size) = self.spread();
+        let fit = (across / (size.x * 1.12)).min(across * h / (w * size.y * 1.12));
         fit.clamp(0.012, 0.2)
     }
 
-    /// The middle of the open land, and how many sectors it is across and down.
+    /// The middle of the open land, and how far it is across and down, in world units.
     fn spread(&self) -> (Vec2, Vec2) {
-        let open = &self.line.open;
-        let ends = |f: fn(&Sector) -> i32| (open.iter().map(f).min().unwrap_or(0), open.iter().map(f).max().unwrap_or(0));
-        let ((left, right), (top, bottom)) = (ends(|s| s.0), ends(|s| s.1));
-        (Vec2::new((left + right + 1) as f32, (top + bottom + 1) as f32) * SECTOR / 2.0, Vec2::new((right - left + 1) as f32, (bottom - top + 1) as f32))
+        let mut middles = self.line.hexes.keys().map(|hex| Land::hex_middle(*hex));
+        let first = middles.next().unwrap_or_default();
+        let (least, most) = middles.fold((first, first), |(least, most), middle| (least.min(middle), most.max(middle)));
+        ((least + most) / 2.0, most - least + 2.0 * Vec2::new(HEX_INNER, HEX))
     }
 
     fn fly(&mut self, to: Vec2, zoom: f32) {

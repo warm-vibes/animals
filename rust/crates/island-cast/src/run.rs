@@ -152,6 +152,7 @@ impl Gathered {
             stage: world.stage as u8,
             flashes: std::mem::take(&mut self.flashes),
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
+            hexes: world.hexes.iter().copied().collect(),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
@@ -267,7 +268,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
     let mut next = Instant::now();
     let mut ended_for = 0.0;
     let mut kinds: BTreeSet<Kind> = BTreeSet::new();
-    println!("world №{} seed {} · {} animals · {} sectors", world.number, world.land.seed, world.animals.len(), world.open.len());
+    println!("world №{} seed {} · {} animals · {} hexes", world.number, world.land.seed, world.animals.len(), world.hexes.len());
     loop {
         next += Duration::from_millis(1000 / TICKS);
         let now = Instant::now();

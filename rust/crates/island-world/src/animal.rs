@@ -562,7 +562,7 @@ impl World {
         }
         let next = a.at + a.velocity * DT;
         // On land it goes where land is; in water that rose about it, wherever is open, towards the shore.
-        if self.walkable(next) || (!self.walkable(a.at) && self.open.contains(&Land::sector_of(next))) {
+        if self.walkable(next) || (!self.walkable(a.at) && self.is_open(next)) {
             a.at = next;
             if settled {
                 a.goal = next;
