@@ -123,8 +123,33 @@ impl Bot {
     /// One call of the Bot API: its result, or Telegram's words for why not. Never the address, which has the
     /// token in it.
     pub async fn call(&self, method: &str, body: Value, wait: u64) -> Result<Value, String> {
-        let url = format!("{}/bot{}/{method}", self.api, self.token);
-        let sent = self.http.post(url).json(&body).timeout(Duration::from_secs(wait)).send().await.map_err(|e| if e.is_timeout() { "timeout" } else { "network" }.to_owned())?;
+        self.answer(self.ask(method).json(&body), wait).await
+    }
+
+    /// A call with a file in it: a picture, under the name `photo`. The body's other fields go beside it.
+    pub async fn upload(&self, method: &str, body: &Value, picture: Vec<u8>, wait: u64) -> Result<Value, String> {
+        // Between two parts stands a line that is in none of them: the picture's own hash, which no picture has
+        // written in it.
+        let line = format!("island-{}", hex::encode(&<Sha256 as sha2::Digest>::digest(&picture)[..16]));
+        let mut form = Vec::with_capacity(picture.len() + 2048);
+        for (field, value) in body.as_object().into_iter().flatten() {
+            let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+            form.extend(format!("--{line}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").bytes());
+        }
+        form.extend(format!("--{line}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n").bytes());
+        form.extend(picture);
+        form.extend(format!("\r\n--{line}--\r\n").bytes());
+        self.answer(self.ask(method).header("Content-Type", format!("multipart/form-data; boundary={line}")).body(form), wait).await
+    }
+
+    fn ask(&self, method: &str) -> reqwest::RequestBuilder {
+        self.http.post(format!("{}/bot{}/{method}", self.api, self.token))
+    }
+
+    /// Sends a call and reads what came back. "timeout" is a call that may have been carried out; one that never
+    /// reached Telegram is "network", however long it took to find that out.
+    async fn answer(&self, call: reqwest::RequestBuilder, wait: u64) -> Result<Value, String> {
+        let sent = call.timeout(Duration::from_secs(wait)).send().await.map_err(|e| if e.is_timeout() && !e.is_connect() { "timeout" } else { "network" }.to_owned())?;
         let answer: Value = sent.json().await.map_err(|_| "not json".to_owned())?;
         if answer["ok"] == json!(true) {
             Ok(answer["result"].clone())

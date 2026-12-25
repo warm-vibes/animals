@@ -15,6 +15,7 @@ use crate::hub::{unix, Ask, Hub};
 use crate::pay::{Book, Order};
 use crate::people::{Seen, Step};
 use crate::prices;
+use crate::{herald, push};
 use crate::tg::{came_by, Bot, Person};
 use axum::extract::{DefaultBodyLimit, Path as Route, State};
 use axum::http::{header, StatusCode, Uri};
@@ -27,10 +28,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
@@ -49,10 +53,10 @@ const TARGETS: usize = 6;
 const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 6] = ["assets/app.js", "assets/door.js", "assets/desk.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
+const PAGE: [&str; 7] = ["assets/app.js", "assets/door.js", "assets/desk.js", "assets/letters.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
-const ASKS: [&str; 8] = ["me", "vote", "cheer", "adopt", "invoice", "gift", "streams", "desk"];
+const ASKS: [&str; 10] = ["me", "mine", "push", "vote", "cheer", "adopt", "invoice", "gift", "streams", "desk"];
 
 /// An invoice a viewer asked for and has not paid yet: its order's number, and when it was asked for.
 struct Bill {
@@ -481,13 +485,37 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
     let viewer = format!("tg:{}", person.id);
     let dev = person.id == DEV;
     let admin = dev || app.admins.contains(&person.id);
+    if !dev && what != "me" {
+        // Whoever is on the island is not written to about it.
+        app.book.here(person.id);
+    }
     match what {
         "me" => {
             // The page asks this once, as it opens: the one place where a viewer is written down as come.
             let code = if dev { None } else { app.book.seen(&Seen { uid: person.id, name: &person.name, start: person.start.as_deref(), writes: person.writes, tz: body["tz"].as_i64(), opened: true }) };
             let (stars, orders) = app.book.earned();
             let streams = app.hub.targets.read().map(|t| t.len()).unwrap_or(0);
-            done(json!({"admin": admin, "name": person.name, "code": code, "earned": if admin { json!({"stars": stars, "orders": orders}) } else { Value::Null }, "streams": if admin { json!(streams) } else { Value::Null }}))
+            // Whether the page is to ask, at a strong moment of their own animal, if the bot may write to them.
+            let ask = !dev && push::on(&app.book) && app.book.letters(person.id) == (false, false);
+            done(json!({"letters": {"ask": ask}, "admin": admin, "name": person.name, "code": code, "earned": if admin { json!({"stars": stars, "orders": orders}) } else { Value::Null }, "streams": if admin { json!(streams) } else { Value::Null }}))
+        }
+        // Said now and then by a page that is open: its viewer is here. And what has just happened to their animal.
+        "mine" => {
+            let moment = app.hub.wards.lock().ok().and_then(|wards| wards.moment(person.id, unix()).map(str::to_owned));
+            done(json!({"moment": moment}))
+        }
+        "push" => {
+            let Some(on) = body["on"].as_bool() else { return say(StatusCode::BAD_REQUEST, "Да или нет?") };
+            if !dev {
+                if !app.book.hush(person.id, !on) {
+                    return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту");
+                }
+                if on {
+                    // The page says that Telegram let the bot write. Were it not so, the first letter finds it out.
+                    app.book.may_write(person.id, true);
+                }
+            }
+            done(json!({"on": on}))
         }
         "vote" => {
             let (reply, answer) = oneshot::channel();
@@ -610,12 +638,61 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                     *now = channel;
                 }
             }
+            if let Err(refusal) = newspaper(&app, &body).await {
+                return refusal;
+            }
             let (places, all) = app.book.funnel();
             let powers = Power::ALL.map(|power| json!({"id": power.id(), "label": power.words().0, "stars": app.hub.price(power), "own": power.stars()}));
-            done(json!({"prices": powers, "chat": app.hub.channel(), "chat_on": app.hub.chat_on.load(Ordering::Relaxed), "places": places, "all": all}))
+            done(json!({"prices": powers, "chat": app.hub.channel(), "chat_on": app.hub.chat_on.load(Ordering::Relaxed), "places": places, "all": all, "herald": herald_of(&app.book), "push": push_of(&app.book)}))
         }
         _ => missing(),
     }
+}
+
+/// How the channel is, for the admins: which it is, whether the island posts there, what stands in the way, and
+/// how many posts it made in a week.
+fn herald_of(book: &Book) -> Value {
+    let channel = herald::channel(book);
+    let posts = book.lately(crate::outbox::MOMENT, unix().saturating_sub(7 * 86_400)).map_or(0, |posts| posts.len());
+    json!({"on": herald::on(book), "channel": channel.as_ref().map(|channel| if channel.title.is_empty() { channel.id.to_string() } else { channel.title.clone() }), "trouble": herald::trouble(book), "posts": posts})
+}
+
+/// How the evening letters are: whether they go out, how many viewers they could go to, how many went in a day.
+fn push_of(book: &Book) -> Value {
+    let (may, sent) = book.reach();
+    json!({"on": push::on(book), "may": may, "sent": sent})
+}
+
+/// An admin's word on the channel and on the evening letters: which channel, and each of the two on or off.
+async fn newspaper(app: &App, body: &Value) -> Result<(), Response> {
+    let minute = || say(StatusCode::SERVICE_UNAVAILABLE, "Минуту");
+    if let Some(given) = body["channel"].as_str() {
+        let name = given.trim().trim_start_matches("https://").trim_start_matches("t.me/").trim_start_matches('@');
+        let kept = if name.is_empty() {
+            herald::unhook(&app.book)
+        } else {
+            let chat = if name.parse::<i64>().is_ok() { name.to_owned() } else { format!("@{name}") };
+            let found = app.bot.call("getChat", json!({"chat_id": chat}), 10).await.ok().filter(|found| found["type"] == "channel");
+            let Some((id, title)) = found.and_then(|found| Some((found["id"].as_i64()?, found["title"].as_str().unwrap_or_default().to_owned()))) else {
+                return Err(say(StatusCode::BAD_REQUEST, "Telegram не показывает боту такой канал. Сделай бота его админом и попробуй ещё раз"));
+            };
+            herald::hook(&app.book, id, &title)
+        };
+        if !kept {
+            return Err(minute());
+        }
+    }
+    if let Some(on) = body["herald"].as_bool()
+        && !herald::switch(&app.book, on)
+    {
+        return Err(minute());
+    }
+    if let Some(on) = body["push"].as_bool()
+        && !push::switch(&app.book, on)
+    {
+        return Err(minute());
+    }
+    Ok(())
 }
 
 /// Whether an address may be streamed to: `rtmp://` or `rtmps://` and then only what such an address is written
@@ -661,14 +738,31 @@ pub fn routes(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// The preview picture, drawn again every ten minutes from the world as it is. Never returns.
-pub fn keep_preview(app: &Arc<App>, game: &Path) {
+/// The preview picture, drawn again every ten minutes from the world as it is; and between, one at a time, the
+/// cards asked for the channel's posts. Never returns.
+pub fn keep_preview(app: &Arc<App>, game: &Path, cards: &Receiver<herald::Card>) {
     let (Ok(pictures), Ok(mut pen)) = (art::load(game), art::pen()) else {
         eprintln!("web: no preview picture: the game's pictures or the font could not be read");
         return;
     };
+    let next = || Instant::now() + Duration::from_secs(if app.preview.read().is_ok_and(|p| p.is_empty()) { 8 } else { 600 });
+    let mut due = next();
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(if app.preview.read().is_ok_and(|p| p.is_empty()) { 8 } else { 600 }));
+        match cards.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            Ok(card) => {
+                // A picture for a post is not worth the server, which a fall of this thread would stop: the post
+                // then goes without one.
+                let drawn = catch_unwind(AssertUnwindSafe(|| art::card(&pictures, &mut pen, art::latest(&app.hub), card.spot, &card.title, &card.note).map(|frame| art::encode(&frame, false))));
+                if let Ok(Some(png)) = drawn {
+                    let _ = card.reply.send(png);
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            // A server that only follows posts nothing.
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(due.saturating_duration_since(Instant::now())),
+        }
+        due = next();
         let line = art::timeline(&app.hub);
         if line.looks.len() < 2 {
             continue;
@@ -1122,6 +1216,43 @@ mod tests {
         assert_eq!(invoice["prices"][0]["amount"], json!(30));
         assert_eq!(app.book.unpaid(invoice["payload"].as_str().unwrap_or_default()).map(|order| order.stars), Some(30), "raised since, the price of an invoice is the one it was made at");
         assert_eq!(how_far().1, [1, 1, 1, 0]);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[tokio::test]
+    async fn the_channel_and_the_letters_are_the_admins_to_turn_on() {
+        let game = laid("herald");
+        // Telegram knows one channel; whatever else is asked for is not there.
+        let telegram = crate::pay::tests::Telegram::new(|_, body| if body["chat_id"] == "@island_live" { Ok(json!({"id": -1001, "type": "channel", "title": "Остров"})) } else { Err("Bad Request: chat not found".to_owned()) }).await;
+        let mut app = served(&game);
+        (app.bot, app.dev) = (telegram.bot.clone(), "a-long-preview-key".to_owned());
+        let app = Arc::new(app);
+        let init = crate::tg::tests::signed_from("123:abc", 10, unix(), r#"{"id":42,"first_name":"Аня"}"#, None);
+        let ask = async |init: &str, what: &str, body: Value| {
+            app.last.lock().expect("the asks").clear();
+            let mut body = body;
+            body["init"] = json!(init);
+            let (status, _, told) = answer(&app, post(&format!("/api/{what}"), true, &body.to_string())).await;
+            (status, serde_json::from_slice::<Value>(&told).unwrap_or_default())
+        };
+        let admin = "dev:a-long-preview-key";
+        let (_, told) = ask(admin, "desk", json!({})).await;
+        assert_eq!((&told["herald"], &told["push"]), (&json!({"on": false, "channel": null, "trouble": "", "posts": 0}), &json!({"on": false, "may": 0, "sent": 0})), "dark until an admin says so");
+        assert_eq!(ask(&init, "me", json!({})).await.1["letters"], json!({"ask": false}), "and no one is asked for letters that are not sent");
+        assert_eq!(ask(admin, "desk", json!({"channel": "@other"})).await.0, StatusCode::BAD_REQUEST);
+        let (_, told) = ask(admin, "desk", json!({"channel": "https://t.me/island_live", "herald": true, "push": true})).await;
+        assert_eq!((&told["herald"]["on"], &told["herald"]["channel"], &told["push"]["on"]), (&json!(true), &json!("Остров"), &json!(true)));
+        assert_eq!(ask(&init, "desk", json!({"push": false})).await.0, StatusCode::NOT_FOUND, "a viewer's word changes nothing");
+        // Now a viewer who has not let the bot write is asked at a moment of their animal's, until they said yes or no.
+        assert_eq!(ask(&init, "me", json!({})).await.1["letters"], json!({"ask": true}));
+        assert_eq!(ask(&init, "mine", json!({})).await, (StatusCode::OK, json!({"moment": null})));
+        assert_eq!(ask(&init, "push", json!({"on": true})).await, (StatusCode::OK, json!({"on": true})));
+        assert_eq!((app.book.letters(42), ask(&init, "me", json!({})).await.1["letters"].clone()), ((true, false), json!({"ask": false})));
+        assert_eq!(ask(&init, "push", json!({"on": false})).await.0, StatusCode::OK);
+        assert_eq!(app.book.letters(42), (true, true));
+        assert_eq!(ask(&init, "push", json!({})).await.0, StatusCode::BAD_REQUEST);
+        let (_, told) = ask(admin, "desk", json!({"channel": "", "herald": false, "push": false})).await;
+        assert_eq!((&told["herald"]["on"], &told["herald"]["channel"], &told["push"]["on"]), (&json!(false), &Value::Null, &json!(false)));
         let _ = std::fs::remove_dir_all(&game);
     }
 

@@ -9,7 +9,7 @@ use island_world::Power;
 /// So many cells burning is a fire worth calling for help with; fewer go out by themselves.
 const FIRE: usize = 12;
 /// Fewer of a kind than this is its last few: the same number at which its count turns red.
-const FEW: u32 = 6;
+pub const FEW: u32 = 6;
 /// A sickness is told of when this share of all has it.
 const SICK: f32 = 0.2;
 

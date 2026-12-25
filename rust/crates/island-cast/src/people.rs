@@ -105,6 +105,12 @@ impl Book {
         self.with(|db| db.execute(&format!("UPDATE people SET {column}=?1 WHERE uid=?2 AND {column} IS NULL"), params![unix() as f64, uid]));
     }
 
+    /// A viewer is here just now, whatever they do. Written once in ten minutes: a page that is open says it far
+    /// oftener, and the book is the payments' too.
+    pub fn here(&self, uid: i64) {
+        self.with(|db| db.execute("UPDATE people SET last=?1 WHERE uid=?2 AND last < ?1 - 600", params![unix() as f64, uid]));
+    }
+
     /// Whether the bot may write to a viewer, when Telegram says it changed: they stopped the bot, or let it on.
     pub fn may_write(&self, uid: i64, may: bool) {
         self.with(|db| db.execute("UPDATE people SET writes=?1 WHERE uid=?2", params![may, uid]));

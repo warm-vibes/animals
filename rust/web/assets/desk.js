@@ -1,8 +1,8 @@
-// The admins' desk under the «Эфир» sheet: what each power costs, the Twitch channel whose chat votes, and how far
-// the week's newcomers have come. `post` asks the server, `toast` says a line to the admin.
+// The admins' desk under the «Эфир» sheet: what each power costs, the Twitch channel whose chat votes, the
+// Telegram channel the island posts to, the evening letters, and how far the week's newcomers have come. `post` asks the server, `toast` says a line to the admin.
 
 const make = (tag, text = '', name = '') => { const e = document.createElement(tag); e.textContent = text; e.className = name; return e }
-const PLACES = { '': 'Сами', tv: 'Видео', web: 'Сайт', r: 'Друзья' }
+const PLACES = { ch_pin: 'Закреп', '': 'Сами', tv: 'Видео', web: 'Сайт', r: 'Друзья' }
 const place = src => PLACES[src] || (src.startsWith('ch_') ? `Пост ${src.slice(3)}` : src)
 
 export async function openDesk(box, post, toast) {
@@ -35,6 +35,21 @@ export async function openDesk(box, post, toast) {
   channel.placeholder = 'имя канала'; channel.value = now.chat; channel.autocapitalize = 'none'; channel.autocomplete = 'off'
   join.onclick = async () => { const r = await post('desk', { chat: channel.value }); if (r.error) return toast(r.error); channel.value = r.chat; told.textContent = how(r); toast(r.chat ? 'Канал записан' : 'Чат выключен') }
 
+  // The channel and the evening letters. Each switch acts at once and by itself.
+  const tick = (what, text, sent) => {
+    const line = make('label', '', 'check'), box = make('input'); box.type = 'checkbox'; box.checked = now[what].on; line.append(box, make('span', text))
+    box.onchange = async () => { const r = await post('desk', { [what]: box.checked }); if (r.error) { box.checked = !box.checked; return toast(r.error) } box.checked = r[what].on; sent(r); toast(r[what].on ? 'Включено' : 'Выключено') }
+    return line
+  }
+  const where = r => r.herald.trouble ? `Канал не принимает посты: ${r.herald.trouble}. Дай боту право публиковать и закреплять, потом включи посты снова`
+    : r.herald.channel ? `Канал «${r.herald.channel}». Постов за неделю: ${r.herald.posts}` : 'Сделай бота админом канала, и он появится здесь сам. Или впиши его имя'
+  const reach = r => `Можно написать: ${r.push.may}. Отправлено за сутки: ${r.push.sent}`
+  const paper = make('p', where(now)), name = make('input'), tie = make('button', 'Сохранить', 'go'), letters = make('p', reach(now))
+  name.placeholder = '@канал'; name.autocapitalize = 'none'; name.autocomplete = 'off'
+  tie.onclick = async () => { if (!name.value.trim()) return toast('Впиши имя канала'); const r = await post('desk', { channel: name.value }); if (r.error) return toast(r.error); name.value = ''; paper.textContent = where(r); toast('Канал записан') }
+  const posts = tick('herald', 'Посты в канал: до пяти событий острова в день и закреп', r => { paper.textContent = where(r) })
+  const evenings = tick('push', 'Вечернее письмо зрителю о его звере, не чаще раза в день', r => { letters.textContent = reach(r) })
+
   // The people.
   const table = make('table', '', 'people'), row = (cells, tag) => { const tr = make('tr'); tr.append(...cells.map(c => make(tag, c))); table.append(tr) }
   const steps = f => [f.opened, f.acted, f.billed, f.paid, f.stars]
@@ -42,5 +57,5 @@ export async function openDesk(box, post, toast) {
   for (const f of now.places) row([place(f.src), ...steps(f)], 'td')
   row(['Все', ...steps(now.all)], 'th')
 
-  box.append(make('h2', 'Цены'), list, more, save, make('h2', 'Чат Twitch'), told, channel, join, make('h2', 'Новые за неделю'), table)
+  box.append(make('h2', 'Цены'), list, more, save, make('h2', 'Чат Twitch'), told, channel, join, make('h2', 'Канал'), paper, posts, name, tie, make('h2', 'Письма'), letters, evenings, make('h2', 'Новые за неделю'), table)
 }

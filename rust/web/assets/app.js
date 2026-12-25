@@ -3,6 +3,7 @@
 import init, { Viewer } from './island_web.js'
 import { openDoor, wanted } from './door.js'
 import { openDesk } from './desk.js'
+import { startLetters } from './letters.js'
 
 // A private preview may be tried with no Telegram: its address ends with #dev=<its key>, kept for the next visit.
 let devKey = (location.hash.match(/dev=([\w-]+)/) || [])[1] || ''
@@ -287,7 +288,7 @@ function tap(e) {
 
 if (tg) {
   tg.ready(); tg.expand(); try { tg.disableVerticalSwipes(); tg.setHeaderColor('#1f3d63'); tg.setBackgroundColor('#1f3d63') } catch (e) { /* an older Telegram */ }
-  post('me', { tz: -new Date().getTimezoneOffset() }).then(r => { me = r; arrive(wanted(tg)); if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
+  post('me', { tz: -new Date().getTimezoneOffset() }).then(r => { me = r; arrive(wanted(tg)); if (!r.error) startLetters(tg, post, toast, !!(r.letters && r.letters.ask)); if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
 }
 const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
 const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId }) }).catch(() => {}) }

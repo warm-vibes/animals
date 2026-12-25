@@ -5,7 +5,8 @@
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
 //! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`;
-//! `TWITCH_CHANNEL`, the channel whose chat votes, until the admins name one in the «Эфир» sheet.
+//! `TWITCH_CHANNEL`, the channel whose chat votes, and `CHANNEL_ID`, the Telegram channel the bot posts to, each
+//! until the admins name one in the «Эфир» sheet.
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
@@ -16,13 +17,17 @@ mod art;
 mod call;
 mod chat;
 mod follow;
+mod herald;
 mod hub;
+mod outbox;
 mod pay;
 mod people;
 mod prices;
+mod push;
 mod run;
 mod tg;
 mod video;
+mod wards;
 mod web;
 
 use hub::Hub;
@@ -138,7 +143,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         // An empty name in the book is an admin's word too: they turned the chat off.
         *channel = book.get("chat").or_else(|| chat::channel_of(&var("TWITCH_CHANNEL", ""))).unwrap_or_default();
     }
+    if follow.is_empty() {
+        herald::hook_env(&book, &var("CHANNEL_ID", ""));
+        if let Ok(mut wards) = hub.wards.lock() {
+            *wards = wards::Wards::from(book.tales());
+        }
+    }
     let told: Vec<i64> = admins.iter().copied().collect();
+    let (cards, asked_for) = mpsc::sync_channel(4);
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
     app.dev = dev;
     if !app.dev.is_empty() {
@@ -169,7 +181,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (app, game, fallen) = (app.clone(), game.clone(), fallen.clone());
         std::thread::Builder::new().name("preview".into()).spawn(move || {
             let _side = Side("preview", fallen);
-            web::keep_preview(&app, &game);
+            web::keep_preview(&app, &game, &asked_for);
         })?;
     }
     let port: u16 = var("PORT", "3000").parse()?;
@@ -178,7 +190,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (mut speaking, mut settling) = if follow.is_empty() {
             // Votes from a chat are no part of what must not fall: without them the rest goes on.
             tokio::spawn(chat::run(hub.clone()));
-            (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin)), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
+            // Nor are the letters and the channel's posts.
+            tokio::spawn(push::run(hub.clone(), book.clone()));
+            if !bot.off() {
+                tokio::spawn(herald::run(herald::Herald::new(hub.clone(), book.clone(), cards, &data)));
+                tokio::spawn(outbox::run(hub.clone(), outbox::Carrier::new(book.clone(), bot.clone(), &origin, &data)));
+            }
+            (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin, told.clone())), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
         } else {
             (tokio::spawn(std::future::pending::<()>()), tokio::spawn(follow::run(hub.clone(), book, follow)))
         };

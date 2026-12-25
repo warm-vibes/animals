@@ -327,6 +327,9 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         let events = std::mem::take(&mut world.events);
         director.update(&world, &events, DT);
         gathered.hear(&world, &events, &mut director);
+        if let Ok(mut wards) = hub.wards.lock() {
+            wards.note(&world, &events, crate::hub::unix());
+        }
         if world.ended {
             ended_for += DT;
             world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent

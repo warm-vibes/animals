@@ -2,6 +2,7 @@
 //! the way to ask the world for something.
 
 use crate::prices::{price, Prices};
+use crate::wards::Wards;
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector};
 use island_world::Power;
@@ -90,6 +91,8 @@ pub struct Hub {
     pub chat_on: AtomicBool,
     /// Who is watching, by a number their page made up, and when each was last heard.
     pub watching: Mutex<HashMap<String, u64>>,
+    /// What became of each viewer's own animal, as the world's thread notes it.
+    pub wards: Mutex<Wards>,
     /// The server has been told to stop: the world saves itself and ends its thread.
     pub stop: AtomicBool,
 }
@@ -115,6 +118,7 @@ impl Hub {
             chat: RwLock::new(String::new()),
             chat_on: AtomicBool::new(false),
             watching: Mutex::new(HashMap::new()),
+            wards: Mutex::new(Wards::default()),
             stop: AtomicBool::new(false),
         }
     }
