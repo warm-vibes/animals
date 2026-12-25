@@ -85,6 +85,8 @@ pub struct App {
     build: String,
     /// The picture for a link's preview, drawn from the world now and then.
     pub preview: RwLock<Vec<u8>>,
+    /// The same as a JPEG, eight times lighter: what a page shows while the island wakes.
+    waking: RwLock<Vec<u8>>,
     /// When each viewer last asked for each of the things there are to ask for.
     last: Mutex<HashMap<(i64, &'static str), u64>>,
     /// The invoices each viewer holds unpaid.
@@ -196,6 +198,7 @@ impl App {
             index,
             build,
             preview: RwLock::new(Vec::new()),
+            waking: RwLock::new(Vec::new()),
             last: Mutex::new(HashMap::new()),
             bills: Mutex::new(HashMap::new()),
             swept: AtomicU64::new(0),
@@ -392,8 +395,11 @@ async fn now(State(app): State<Arc<App>>) -> Response {
 
 async fn health(State(app): State<Arc<App>>) -> Response {
     let age = app.hub.now.read().map_or(f64::MAX, |now| unix() as f64 - now.at);
-    let ok = age < 60.0;
-    (if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, Json(json!({"ok": ok, "world_age": age.min(1e6)}))).into_response()
+    let video = unix().saturating_sub(app.hub.tv_at.load(Ordering::Relaxed)) as f64;
+    // A server that only follows the feed is well while it makes the video that is wanted: the world being away
+    // is not its fault, and to start it again for that would break the stream it is there to hold.
+    let ok = if app.hub.follower.load(Ordering::Relaxed) { !app.hub.tv_wanted() || video < 60.0 } else { age < 60.0 };
+    (if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, Json(json!({"ok": ok, "world_age": age.min(1e6), "video_age": video.min(1e6)}))).into_response()
 }
 
 /// What a name under `/tv/` is: the list (true), a piece of video (false), or nothing the video is made of.
@@ -438,6 +444,11 @@ async fn qr(State(app): State<Arc<App>>, Route(name): Route<String>, uri: Uri) -
 async fn preview(State(app): State<Arc<App>>) -> Response {
     let picture = app.preview.read().map(|p| p.clone()).unwrap_or_default();
     if picture.is_empty() { missing() } else { bytes(picture, "image/png", "public, max-age=600") }
+}
+
+async fn waking(State(app): State<Arc<App>>) -> Response {
+    let picture = app.waking.read().map(|p| p.clone()).unwrap_or_default();
+    if picture.is_empty() { missing() } else { bytes(picture, "image/jpeg", "public, max-age=600") }
 }
 
 /// A page's sign of life. Taken only as JSON said to be JSON: a page of another site cannot have its visitors'
@@ -639,6 +650,7 @@ pub fn routes(app: Arc<App>) -> Router {
         .route("/tv/{name}", get(tv))
         .route("/qr/{name}", get(qr))
         .route("/og.png", get(preview))
+        .route("/og.jpg", get(waking))
         .route("/api/health", get(health))
         .route("/api/here", post(here))
         .route("/api/{what}", post(ask))
@@ -664,6 +676,9 @@ pub fn keep_preview(app: &Arc<App>, game: &Path) {
         let frame = art::emblem(&pictures, &mut pen, 1200, 630, ["ОСТРОВ", "спаси его или сожги дотла"], &art::note(&line));
         if let Ok(mut preview) = app.preview.write() {
             *preview = art::encode(&frame, false);
+        }
+        if let Ok(mut waking) = app.waking.write() {
+            *waking = art::encode(&frame, true);
         }
     }
 }
