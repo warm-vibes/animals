@@ -2,7 +2,7 @@
 //! the ground, the sky and the news as last told.
 
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky};
-use island_core::{Sector, Vec2, CELL, SECTOR_CELLS};
+use island_core::{Hex, Sector, Vec2, CELL, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +51,8 @@ pub struct Timeline {
     pub stage: u8,
     pub counts: [u32; 5],
     pub open: HashSet<Sector>,
+    /// The open hexes, and when on this clock the mist begins to lift off each; long ago for the first told of.
+    pub hexes: HashMap<Hex, f32>,
     pub seed: u64,
     pub number: u32,
     pub follow: Option<u32>,
@@ -79,6 +81,10 @@ impl Timeline {
         self.sky = beat.sky.clone();
         self.breeds.clone_from(&beat.breeds);
         self.open = beat.open.iter().copied().collect();
+        // A hex opens somewhere within the stretch. Its mist lifts from the stretch's end, when a camera sent to it
+        // is there and the ground under it has been painted.
+        let opened = if self.hexes.is_empty() { f32::NEG_INFINITY } else { from + beat.long };
+        self.hexes = beat.open_hexes().into_iter().map(|hex| (hex, self.hexes.get(&hex).copied().unwrap_or(opened))).collect();
         for (index, shot) in beat.shots.iter().enumerate() {
             let mut animals = HashMap::new();
             for (_, patch) in patches {
@@ -260,7 +266,18 @@ mod tests {
         let (at, _) = line.camera(0.5).expect("a camera");
         assert!((at.x - 50.0).abs() < 12.0, "{at}");
         assert!(line.lay(&beat(6, false), &[]), "another world begins anew");
+        assert!(line.hexes.is_empty());
         assert_eq!((line.laid, line.looks.len()), (2.0, 2));
+    }
+
+    #[test]
+    fn the_mist_lifts_off_a_new_hex_and_off_none_known_before() {
+        let mut line = Timeline::default();
+        let told = |hexes: &[Hex]| Beat { hexes: hexes.to_vec(), ..beat(5, false) };
+        line.lay(&told(&[(0, 0), (1, 0)]), &[]);
+        line.lay(&told(&[(0, 0), (1, 0), (0, 1)]), &[]);
+        line.lay(&told(&[(0, 0), (1, 0), (0, 1)]), &[]);
+        assert_eq!(line.hexes, HashMap::from([((0, 0), f32::NEG_INFINITY), ((1, 0), f32::NEG_INFINITY), ((0, 1), 4.0)]));
     }
 
     #[test]

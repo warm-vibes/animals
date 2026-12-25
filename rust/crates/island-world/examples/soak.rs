@@ -89,7 +89,7 @@ fn main() {
                 ended = year;
             }
             if seed == 1 {
-                println!("  year {year:>2}: {:?} mood {:.0} sectors {} {:?}", world.counts(), world.mood, world.open.len(), world.stage);
+                println!("  year {year:>2}: {:?} mood {:.0} hexes {} {:?}", world.counts(), world.mood, world.hexes.len(), world.stage);
             }
         }
         if seed == 1 {
@@ -101,8 +101,8 @@ fn main() {
         let room: Vec<u32> = Kind::ALL.iter().map(|k| world.room(*k) as u32).collect();
         let ticks = years as f32 * YEAR / DT;
         println!(
-            "seed {seed}: now {:?} low {low:?} room {room:?} mood now {:.0} least {:.0} mean {:.0} years calm/gold/hell {stages:?} ended {ended} sectors {} kills {} · thirst {thirst}, beside water {beside_water} · came back {back:?} · {:.1}% stand on another · most {most} animals at {most_cost:.0} µs a tick · {:.0} µs a tick over all",
-            world.counts(), world.mood, moods.iter().copied().fold(100.0, f32::min), moods.iter().sum::<f32>() / moods.len() as f32, world.open.len(), world.tally.kills,
+            "seed {seed}: now {:?} low {low:?} room {room:?} mood now {:.0} least {:.0} mean {:.0} years calm/gold/hell {stages:?} ended {ended} hexes {} kills {} · thirst {thirst}, beside water {beside_water} · came back {back:?} · {:.1}% stand on another · most {most} animals at {most_cost:.0} µs a tick · {:.0} µs a tick over all",
+            world.counts(), world.mood, moods.iter().copied().fold(100.0, f32::min), moods.iter().sum::<f32>() / moods.len() as f32, world.hexes.len(), world.tally.kills,
             heaps / looks.max(1) as f32,
             begun.elapsed().as_secs_f32() * 1e6 / ticks
         );
