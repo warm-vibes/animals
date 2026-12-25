@@ -1,27 +1,32 @@
 # The island as a service, all of it Rust: the world, its feed, the page's viewer (WASM), the bot, the music and
 # the video (`rust/`). The Godot game beside it is played from its editor as before; this takes only its pictures.
 FROM rust:1-slim-trixie AS build
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
-    && rustup target add wasm32-unknown-unknown
+RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 # Two compilers at a time: the build shares its server with the live world and its neighbours.
 ARG JOBS=2
 ENV CARGO_BUILD_JOBS=$JOBS
-# The tool that fits the viewer's bindings, at the version the lock file names: built once, kept while it stays.
-COPY rust/Cargo.lock ./
-RUN cargo install wasm-bindgen-cli --locked --version "$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')"
-COPY rust/ ./
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
+# The tool that fits the viewer's bindings, built once for its version and kept while that stays.
+ARG WASM_BINDGEN=0.2.131
+RUN --mount=type=cache,id=island-registry,target=/usr/local/cargo/registry \
+    cargo install wasm-bindgen-cli --locked --version "$WASM_BINDGEN"
+# Only what cargo reads: a change to the page alone compiles nothing.
+COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/crates crates
+RUN locked="$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')"; \
+    [ "$locked" = "$WASM_BINDGEN" ] || { echo "Cargo.lock has wasm-bindgen $locked, the Dockerfile's WASM_BINDGEN is $WASM_BINDGEN: make them the same" >&2; exit 1; }
+RUN --mount=type=cache,id=island-registry,target=/usr/local/cargo/registry --mount=type=cache,id=island-target,target=/src/target \
     cargo build --release --locked -p island-cast \
     && cargo build --release --locked -p island-web --target wasm32-unknown-unknown \
-    && wasm-bindgen --target web --no-typescript --out-dir web/assets target/wasm32-unknown-unknown/release/island_web.wasm \
+    && wasm-bindgen --target web --no-typescript --out-dir /out target/wasm32-unknown-unknown/release/island_web.wasm \
     && cp target/release/island-cast /island-cast
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-dejavu-core tini \
     && rm -rf /var/lib/apt/lists/* && useradd -r -u 10001 -m island && mkdir -p /data && chown island /data && chmod 1777 /data
 COPY --from=build /island-cast /usr/local/bin/island-cast
-COPY --from=build /src/web /game/rust/web
+COPY rust/web /game/rust/web
+COPY --from=build /out/ /game/rust/web/assets/
 COPY assets/sprites /game/assets/sprites
 COPY assets/tiles/props_atlas.png /game/assets/tiles/props_atlas.png
 ENV DATA_DIR=/data GAME_DIR=/game PORT=3000
