@@ -8,8 +8,9 @@ use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RE
 use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::Doing;
 use island_world::director::Director;
+use island_world::herald::Herald;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{tell, Event, Power, World, DT, TICKS};
+use island_world::{Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -97,12 +98,13 @@ impl Gathered {
         }
     }
 
-    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director) {
+    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director, herald: &mut Herald) {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
+        herald.hear(world, events);
+        if let Some(line) = herald.say(DT) {
+            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8 });
+        }
         for event in events {
-            if let Some((text, tone)) = tell::tell(event, world) {
-                self.said.push(Said::News { at, text, tone: tone.to_owned() });
-            }
             if let Event::Cast { power: Power::Meteor, at: place, .. } = event {
                 self.flashes.push((at, place.x, place.y));
             }
@@ -272,6 +274,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }),
     };
     let mut director = Director::new(&world);
+    let mut herald = Herald::default();
     let mut gathered = Gathered::default();
     // Stretch numbers grow over restarts too, so nothing kept anywhere answers with an older world's.
     let mut n = crate::hub::unix() / 2;
@@ -301,7 +304,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         world.step();
         let events = std::mem::take(&mut world.events);
         director.update(&world, &events, DT);
-        gathered.hear(&world, &events, &mut director);
+        gathered.hear(&world, &events, &mut director, &mut herald);
         if world.ended {
             ended_for += DT;
             world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent

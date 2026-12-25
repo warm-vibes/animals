@@ -2,9 +2,11 @@
 //! seed, then each seed's end: every kind's number now and at its least, the most animals at once, deaths by
 //! thirst and how many of them fell beside water, how close the animals stand, and what a tick cost. Under it the
 //! world's saga: marks born and borne, breeds, legends, each sort of drama a year, and how long a watcher waits.
+//! And whether anything runs away over the years: at ten times spread over them each kind's number, the share of it
+//! that is marked and its mean speed and size, and the deer that wolves have killed since the time before.
 
 use island_core::{Kind, Mark};
-use island_world::animal::Cause;
+use island_world::animal::{Animal, Cause};
 use island_world::saga::Told;
 use island_world::{Event, World, DT, YEAR};
 use std::collections::BTreeMap;
@@ -14,6 +16,17 @@ use std::time::Instant;
 fn heaped(world: &World, near: f32) -> f32 {
     let close = world.animals.iter().filter(|a| world.animals.iter().any(|b| b.id != a.id && b.kind == a.kind && b.at.distance(a.at) < near)).count();
     100.0 * close as f32 / world.animals.len().max(1) as f32
+}
+
+/// Each kind's number, how many of a hundred of it are marked, and its mean speed and size, in hundredths.
+fn drift(world: &World) -> String {
+    let one = |kind: Kind| {
+        let all: Vec<&Animal> = world.animals.iter().filter(|a| a.kind == kind).collect();
+        let mean = |of: fn(&Animal) -> f32| all.iter().map(|a| of(a)).sum::<f32>() * 100.0 / all.len().max(1) as f32;
+        let marked = mean(|a| f32::from(u8::from(a.genes.mark != Mark::Plain)));
+        format!("{kind:?} {} marked {marked:.0}% speed {:.0} size {:.0}", all.len(), mean(|a| a.genes.speed), mean(|a| a.genes.size))
+    };
+    Kind::ALL.map(one).join(" · ")
 }
 
 fn main() {
@@ -32,6 +45,8 @@ fn main() {
         let (mut heaps, mut looks) = (0.0, 0);
         let (mut sorts, mut arose, mut lines) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
         // When the last new mark and the last drama were, and the longest anyone waited for the next.
+        // Who hunts whom: each animal's kind by its number, kept past its death.
+        let (mut wolves, mut deer_killed) = (std::collections::BTreeSet::new(), 0_u32);
         let (mut mark_at, mut drama_at, mut mark_wait, mut drama_wait) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
         for year in 1..=years {
             let year_begun = Instant::now();
@@ -40,7 +55,14 @@ fn main() {
                 world.step();
                 for event in std::mem::take(&mut world.events) {
                     match event {
-                        Event::Died { kind, cause, at, .. } => {
+                        Event::Chase { hunter, prey, .. } => {
+                            if world.animals.iter().any(|a| a.id == hunter && a.kind == Kind::Wolf) {
+                                wolves.insert(prey);
+                            }
+                        }
+                        Event::Died { id, kind, cause, at, .. } => {
+                            // Foxes take fawns too: a deer a wolf had chased is counted as the wolves'.
+                            deer_killed += u32::from(wolves.remove(&id) && kind == Kind::Deer && cause == Cause::Killed);
                             *deaths.entry((kind, format!("{cause:?}"))).or_insert(0_u32) += 1;
                             if cause == Cause::Thirst {
                                 thirst += 1;
@@ -85,10 +107,14 @@ fn main() {
             }
             moods.push(world.mood);
             stages[world.stage as usize] += 1;
+            if year % (years / 10).max(1) == 0 {
+                println!("  seed {seed} year {year}: {} · deer killed by wolves {deer_killed}", drift(&world));
+                deer_killed = 0;
+            }
             if world.ended && ended == 0 {
                 ended = year;
             }
-            if seed == 1 {
+            if seed == 1 && years <= 20 {
                 println!("  year {year:>2}: {:?} mood {:.0} hexes {} {:?}", world.counts(), world.mood, world.hexes.len(), world.stage);
             }
         }

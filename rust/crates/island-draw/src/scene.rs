@@ -99,7 +99,7 @@ enum Moving {
 }
 
 enum Thing {
-    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3], aura: [u8; 3], fresh: bool },
+    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3], aura: [u8; 3], fresh: bool, trail: usize },
     Prop(Prop),
     Fire(Vec2, u64),
 }
@@ -187,8 +187,15 @@ impl Scene {
                 Moving::Stand => (0, gait.phase as usize % 4),
             };
             let tint = if card.sick { [150, 256, 150] } else { Mark::of(card.mark).tint(kind).unwrap_or_else(|| card.coat.map(|c| u32::from(c) * 256 / 100)) };
+            // The swift leave their own likeness behind them as they go, two of it at a run.
+            let trail = match moving {
+                _ if card.mark != Mark::Swift as u8 => 0,
+                Moving::Run => 2,
+                Moving::Walk => 1,
+                Moving::Eat | Moving::Stand => 0,
+            };
             let size = f32::from(card.size) / 100.0;
-            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint, aura: card.aura, fresh: card.fresh }));
+            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint, aura: card.aura, fresh: card.fresh, trail }));
             if !card.ward.is_empty() || card.noted || line.follow == Some(id) {
                 let above = SIDE as f32 * life.scale * ART * size * 0.5;
                 drawn.labels.push(Label { id, at: view.place(at - Vec2::new(0.0, above)), name: card.name.clone(), ward: card.ward.clone() });
@@ -207,9 +214,15 @@ impl Scene {
         }
         for (_, thing) in things {
             match thing {
-                Thing::Animal { id, at, row, column, kind, size, tint, fresh, .. } => {
+                Thing::Animal { id, at, row, column, kind, size, tint, fresh, trail, .. } => {
                     let side = SIDE as f32 * Kind::ALL[kind].life().scale * ART * size * view.k;
                     let middle = view.place(at);
+                    for back in (1..=trail).rev() {
+                        // The sheet's rows go by fours, one a way: down, up, left, right.
+                        let ahead = [Vec2::Y, Vec2::NEG_Y, Vec2::NEG_X, Vec2::X][row % 4];
+                        let left = middle - ahead * (side * 0.16 * back as f32);
+                        frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [left.x - side / 2.0, left.y - side / 2.0, side, side], 130 / back as u32, tint);
+                    }
                     frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [middle.x - side / 2.0, middle.y - side / 2.0, side, side], 255, tint);
                     drawn.animals.push((id, middle, side / 2.0));
                     if fresh {
@@ -353,8 +366,9 @@ mod tests {
     use super::*;
     use island_core::feed::{Beat, Card, Patch, Shot};
 
-    /// One deer in the middle of the picture, as its card says, drawn over plain art of one colour.
-    fn a_picture(card: Card) -> Frame {
+    /// One deer in the middle of the picture, as its card says, drawn over plain art of one colour; `gone` is how
+    /// far it runs to the right between the two looks.
+    fn a_picture(card: Card, gone: i32) -> Frame {
         let flat = |w: usize, h: usize, p: [u8; 4]| Picture::new(w, h, &p.repeat(w * h)).expect("a picture");
         let art = Art {
             animals: (0..5).map(|_| flat(224, 640, [100, 63, 52, 255])).collect(),
@@ -365,8 +379,8 @@ mod tests {
         let seed = 7;
         let at = Vec2::new(500.0, 500.0);
         let shot = |s: f32| Shot { at: s, x: at.x, y: at.y, zoom: 1.0, cut: false };
-        let look = vec![9, at.x as i32, at.y as i32, 0];
-        let mut patch = Patch { looks: vec![look.clone(), look], grass: "8".repeat((SECTOR_CELLS * SECTOR_CELLS) as usize), ..Patch::default() };
+        let look = |x: i32| vec![9, at.x as i32 + x, at.y as i32, 0];
+        let mut patch = Patch { looks: vec![look(-gone / 2), look(gone / 2)], grass: "8".repeat((SECTOR_CELLS * SECTOR_CELLS) as usize), ..Patch::default() };
         patch.who.insert(9, card);
         let beat = Beat { long: 2.0, seed, number: 1, shots: vec![shot(0.0), shot(1.0)], open: vec![(0, 0)], alive: vec![(0, 0)], ..Beat::default() };
         let mut line = Timeline::default();
@@ -379,15 +393,31 @@ mod tests {
 
     #[test]
     fn a_mark_is_seen_at_a_glance() {
-        let card = |mark: Mark, aura: [u8; 3], fresh: bool, size: u16| Card { kind: 0, size, coat: [100; 3], mark: mark as u8, aura, fresh, ..Card::default() };
-        let plain = a_picture(card(Mark::Plain, [0; 3], false, 100));
+        let card = |mark: Mark, aura: [u8; 3], fresh: bool| Card { kind: 0, size: (100.0 * mark.size()) as u16, coat: [100; 3], mark: mark as u8, aura, fresh, ..Card::default() };
+        let plain = a_picture(card(Mark::Plain, [0; 3], false), 0);
         let middle = 94 * 200 + 100;
         let light = |frame: &Frame| frame.px[middle][..3].iter().map(|c| u32::from(*c)).sum::<u32>();
-        assert!(light(&a_picture(card(Mark::White, [0; 3], false, 100))) > 2 * light(&plain));
-        assert!(light(&a_picture(card(Mark::Black, [0; 3], false, 100))) < light(&plain) * 3 / 4);
-        let changed = |frame: &Frame| frame.px.iter().zip(&plain.px).filter(|(a, b)| a != b).count();
-        assert!(changed(&a_picture(card(Mark::Plain, [255, 206, 74], false, 100))) > 20, "a light under it");
-        assert!(changed(&a_picture(card(Mark::Plain, [0; 3], true, 100))) > 0, "stars over it");
-        assert!(changed(&a_picture(card(Mark::Giant, [0; 3], false, 145))) > 100, "half as large again");
+        assert!(light(&a_picture(card(Mark::White, [0; 3], false), 0)) > 2 * light(&plain));
+        assert!(light(&a_picture(card(Mark::Black, [0; 3], false), 0)) < light(&plain) * 3 / 4);
+        let changed = |frame: &Frame, from: &Frame| frame.px.iter().zip(&from.px).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12)).count();
+        // With no light under it, as when a breed is large, every mark still differs from the plain and from the rest.
+        let marks = Mark::RARE.map(|mark| a_picture(card(mark, [0; 3], false), 0));
+        for (n, one) in marks.iter().enumerate() {
+            assert!(changed(one, &plain) > 100, "{:?} looks plain", Mark::RARE[n]);
+            for (other, two) in marks.iter().enumerate().skip(n + 1) {
+                assert!(changed(one, two) > 100, "{:?} looks like {:?}", Mark::RARE[n], Mark::RARE[other]);
+            }
+        }
+        // Blue leads in the swift, and running it leaves its likeness behind it.
+        let [red, _, blue, _] = marks[5].px[middle];
+        assert!(blue > red + 30, "{:?}", marks[5].px[middle]);
+        let wide = |mark: Mark| {
+            let deer = a_picture(card(mark, [0; 3], false), 120);
+            let still = a_picture(card(mark, [0; 3], false), 4000);
+            deer.px[94 * 200..95 * 200].iter().zip(&still.px[94 * 200..95 * 200]).filter(|(a, b)| a != b).count()
+        };
+        assert!(wide(Mark::Swift) > wide(Mark::White) + 4, "{} and {}", wide(Mark::Swift), wide(Mark::White));
+        assert!(changed(&a_picture(card(Mark::Plain, [255, 206, 74], false), 0), &plain) > 20, "a light under it");
+        assert!(a_picture(card(Mark::Plain, [0; 3], true), 0).px != plain.px, "stars over it");
     }
 }

@@ -4,7 +4,7 @@
 
 use crate::art;
 use crate::hub::Hub;
-use island_core::feed::Said;
+use island_core::feed::{Said, HEARD};
 use island_draw::hud::{self, Words};
 use island_draw::{Frame, Scene, Timeline, View};
 use island_sound::{Mood, Music, Sting};
@@ -178,14 +178,16 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
                         }
                         words.caption = Some((text, seconds));
                     }
-                    Said::News { text, tone, .. } => {
-                        music.sting(match tone.as_str() {
-                            "good" => Sting::Good,
-                            "gold" => Sting::Gold,
-                            "hell" => Sting::Hell,
-                            "bad" => Sting::Ill,
-                            _ => Sting::Born,
-                        });
+                    Said::News { text, tone, ring, .. } => {
+                        if ring >= HEARD {
+                            music.sting(match tone.as_str() {
+                                "good" => Sting::Good,
+                                "gold" => Sting::Gold,
+                                "hell" => Sting::Hell,
+                                "bad" => Sting::Ill,
+                                _ => Sting::Born,
+                            });
+                        }
                         words.news = Some((text, tone, 6.0));
                     }
                 }

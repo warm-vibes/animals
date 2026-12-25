@@ -119,7 +119,8 @@ function say(kind, text, extra) {
   if (kind === 'cap') { const c = $('caption'); c.textContent = text; c.hidden = !text || !$('card').hidden; clearTimeout(capTimer); capTimer = setTimeout(() => c.hidden = true, 1000 * Math.max(4, +extra)); return }
   const b = $('banner'); b.hidden = true; void b.offsetWidth; b.textContent = text; b.className = 'banner ' + extra; b.hidden = false
   clearTimeout(banTimer); banTimer = setTimeout(() => b.hidden = true, 6000)
-  if (tg && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
+  // 'line' is the island's own story: it is shown, and no phone shakes for it every half a minute.
+  if (tg && kind !== 'line' && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
 }
 function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, Math.max(3400, text.length * 70)) }
 

@@ -2,7 +2,7 @@
 //! page fetches the feed and hands it here; this draws each frame into its own memory, which the page puts on a
 //! canvas, and makes the sound the page plays. A viewer may follow the world's camera or go where they like.
 
-use island_core::feed::{Beat, Patch, Said};
+use island_core::feed::{Beat, Patch, Said, FELT, HEARD};
 use island_core::{Kind, Land, Sector, Vec2, HEX, HEX_INNER};
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
@@ -26,7 +26,8 @@ struct Told {
     /// Seconds of the feed ahead of the picture.
     ahead: f32,
     labels: Vec<serde_json::Value>,
-    /// What is due to be said: `["cap", text, seconds]` or `["news", text, tone]`.
+    /// What is due to be said: `["cap", text, seconds]`, `["news", text, tone]`, or `["line", text, tone]` for news
+    /// no phone is shaken for.
     said: Vec<(String, String, String)>,
     /// The camera is the viewer's own.
     free: bool,
@@ -188,15 +189,17 @@ impl Viewer {
         for one in said {
             match one {
                 Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
-                Said::News { text, tone, .. } => {
-                    self.music.sting(match tone.as_str() {
-                        "good" => Sting::Good,
-                        "gold" => Sting::Gold,
-                        "hell" => Sting::Hell,
-                        "bad" => Sting::Ill,
-                        _ => Sting::Born,
-                    });
-                    told.said.push(("news".to_owned(), text, tone));
+                Said::News { text, tone, ring, .. } => {
+                    if ring >= HEARD {
+                        self.music.sting(match tone.as_str() {
+                            "good" => Sting::Good,
+                            "gold" => Sting::Gold,
+                            "hell" => Sting::Hell,
+                            "bad" => Sting::Ill,
+                            _ => Sting::Born,
+                        });
+                    }
+                    told.said.push((if ring >= FELT { "news" } else { "line" }.to_owned(), text, tone));
                 }
             }
         }

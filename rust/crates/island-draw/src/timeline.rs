@@ -117,7 +117,7 @@ impl Timeline {
         for said in &beat.said {
             self.said.push_back(match said.clone() {
                 Said::Caption { at, text, seconds } => Said::Caption { at: from + at, text, seconds },
-                Said::News { at, text, tone } => Said::News { at: from + at, text, tone },
+                Said::News { at, text, tone, ring } => Said::News { at: from + at, text, tone, ring },
             });
         }
         self.flashes.extend(beat.flashes.iter().map(|(at, x, y)| (from + at, Vec2::new(*x, *y))));
@@ -244,7 +244,7 @@ mod tests {
             seed,
             number: 1,
             shots: vec![shot(0.0, 0.0), shot(1.0, 100.0)],
-            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into() }],
+            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into(), ring: 2 }],
             flashes: vec![(0.5, 7.0, 8.0)],
             ..Beat::default()
         }
