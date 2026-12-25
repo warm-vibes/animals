@@ -2,9 +2,8 @@
 
 use crate::hub::Hub;
 use image::ImageReader;
-use island_draw::hud::{self, Words};
 use island_draw::text::Pen;
-use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
+use island_draw::{Art, Frame, Picture, Timeline};
 use island_core::Kind;
 use std::error::Error;
 use std::io::Cursor;
@@ -54,26 +53,66 @@ pub fn timeline(hub: &Hub) -> Timeline {
     line
 }
 
-/// The world as it is, with a title over it: for a link's preview, or square and close for a bot's face.
-pub fn poster(line: &Timeline, art: &Art, pen: &mut Pen, w: usize, h: usize, titles: [&str; 2]) -> Frame {
+/// The island's two fates side by side, with a title over them: a deer in a golden meadow, a wolf in the fire.
+/// For a link's preview, with a `note` of how the world is just now, or square for a bot's face.
+pub fn emblem(art: &Art, pen: &mut Pen, w: usize, h: usize, titles: [&str; 2], note: &str) -> Frame {
+    use island_core::noise::fbm;
     let mut frame = Frame::new(w, h);
-    let head = (line.laid - 0.3).max(0.0);
-    let (at, _) = line.camera(head).unwrap_or_default();
-    let mut scene = Scene::new(line.seed);
-    let view = View::of(at, if w == h { 1.9 } else { 1.15 }, w, h);
-    let drawn = scene.draw(&mut frame, line, head, 0.0, view, art, usize::MAX);
-    let s = h as f32 / 630.0;
-    if w == h {
-        frame.rect(0, (h as f32 * 0.64) as i32, w as i32, (h as f32 * 0.36) as i32, [16, 12, 8, 200]);
-        pen.middle(&mut frame, titles[0], w as f32 / 2.0, h as f32 * 0.8, (h as f32 * 0.17) as u32, [255, 226, 150, 255], 3);
-        pen.middle(&mut frame, titles[1], w as f32 / 2.0, h as f32 * 0.93, (h as f32 * 0.075) as u32, [255; 4], 2);
-    } else {
-        hud::draw(&mut frame, line, art, &Words::default(), &drawn.labels, pen);
-        frame.rect(0, (h as f32 * 0.58) as i32, w as i32, (h as f32 * 0.42) as i32, [16, 12, 8, 190]);
-        pen.middle(&mut frame, titles[0], w as f32 / 2.0, h as f32 * 0.76, (96.0 * s) as u32, [255, 226, 150, 255], 3);
-        pen.middle(&mut frame, titles[1], w as f32 / 2.0, h as f32 * 0.9, (44.0 * s) as u32, [255; 4], 2);
+    let (wf, hf) = (w as f32, h as f32);
+    let band = hf * 0.66;
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * t.clamp(0.0, 1.0));
+    for y in 0..h {
+        for x in 0..w {
+            let (xf, yf) = (x as f32, y as f32);
+            // The seam leans, and wavers as a flame's edge does.
+            let seam = wf * 0.5 + (band * 0.5 - yf) * 0.3 + (fbm(5, xf / hf * 9.0, yf / hf * 9.0, 3) - 0.5) * hf * 0.08;
+            let down = yf / band;
+            let grain = fbm(7, xf / hf * 40.0, yf / hf * 40.0, 2) - 0.5;
+            let color = if xf < seam {
+                let sky = mix([255.0, 232.0, 150.0], [150.0, 214.0, 96.0], down * 1.6);
+                let meadow = mix(sky, [58.0, 142.0, 60.0], (down - 0.45) * 2.4);
+                meadow.map(|c| c + grain * 26.0)
+            } else {
+                let rise = fbm(11, xf / hf * 7.0, yf / hf * 3.5, 4);
+                let heat = (down * 1.15 + rise * 0.9 - 0.75).clamp(0.0, 1.0);
+                let ember = mix([26.0, 6.0, 10.0], [196.0, 44.0, 14.0], heat * 1.8);
+                mix(ember, [255.0, 206.0, 70.0], (heat - 0.55) * 2.6).map(|c| c + grain * 18.0)
+            };
+            let glow = (1.0 - (xf - seam).abs() / (hf * 0.016)).clamp(0.0, 1.0);
+            let lit = mix(color, [255.0, 250.0, 220.0], glow);
+            frame.px[y * w + x] = [lit[0].clamp(0.0, 255.0) as u8, lit[1].clamp(0.0, 255.0) as u8, lit[2].clamp(0.0, 255.0) as u8, 255];
+        }
+    }
+    // Rows of an atlas: standing, by the way an animal faces; 2 looks left and 3 right.
+    let side = band * 0.74;
+    let foot = band * 0.9;
+    for (kind, row, x, tint) in [(Kind::Deer, 3, wf * 0.25, [256; 3]), (Kind::Wolf, 2, wf * 0.76, [300, 190, 170])] {
+        let shadow = [x - side * 0.36, foot - side * 0.24, side * 0.72, side * 0.2];
+        frame.draw(&art.shadow, [0, 0, art.shadow.w, art.shadow.h], shadow, 150);
+        frame.draw_tinted(&art.animals[kind.index()], [0, row * 32, 32, 32], [x - side / 2.0, foot - side * 0.86, side, side], 255, tint);
+    }
+    frame.rect(0, band as i32, w as i32, h as i32, [14, 9, 6, 236]);
+    frame.rect(0, band as i32, w as i32, (hf * 0.012).max(3.0) as i32, [255, 214, 110, 255]);
+    let noted = !note.is_empty();
+    let foot = if noted { 0.84 } else { 0.87 };
+    pen.middle(&mut frame, titles[0], wf / 2.0, hf * foot, (hf * 0.185) as u32, [255, 214, 110, 255], (hf * 0.008) as i32);
+    pen.middle(&mut frame, titles[1], wf / 2.0, hf * (foot + 0.085), (hf * 0.062) as u32, [255; 4], 2);
+    if noted {
+        pen.middle(&mut frame, note, wf / 2.0, hf * 0.975, (hf * 0.04) as u32, [255, 190, 120, 255], 1);
     }
     frame
+}
+
+/// How the world of a timeline is just now, in a line for the preview.
+#[must_use]
+pub fn note(line: &Timeline) -> String {
+    let alive: u32 = line.counts.iter().sum();
+    let stage = match line.stage {
+        1 => "золотой век",
+        2 => "ад на земле",
+        _ => "покой",
+    };
+    format!("сейчас: {stage} · живых {alive} · мир №{}", line.number)
 }
 
 /// A frame as a PNG, or as a JPEG.

@@ -23,6 +23,13 @@ const BEHIND: f32 = 3.0;
 /// Samples of sound to a frame of picture, a side.
 const SAMPLES: usize = (island_sound::RATE / RATE) as usize;
 
+/// Frames' worth of sound sent before the first frame: ffmpeg's first packet of sound is 4096 samples.
+const LEAD: usize = 4;
+
+fn pcm(samples: &[f32]) -> Vec<u8> {
+    samples.iter().flat_map(|s| ((s * 32_000.0) as i16).to_le_bytes()).collect()
+}
+
 /// The door ffmpeg comes to for the sound: opened here, and the caller it lets in within ten seconds.
 fn sound_door() -> std::io::Result<(TcpListener, u16)> {
     let door = TcpListener::bind(("127.0.0.1", 0))?;
@@ -69,9 +76,12 @@ fn ffmpeg(hls: &Path, targets: &[String], sound: u16) -> std::io::Result<Child> 
     let rate = RATE.to_string();
     let gop = (RATE * 2).to_string();
     Command::new("ffmpeg")
-        .args(["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"])
+        // The sound is the first input: ffmpeg opens its inputs in turn, and it would wait at the picture's pipe
+        // for a frame that is not written before it has come for the sound.
+        .args(["-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-thread_queue_size", "512"])
         .args(["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", &format!("tcp://127.0.0.1:{sound}")])
-        .args(["-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"])
+        .args(["-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"])
+        .args(["-map", "1:v", "-map", "0:a", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"])
         .args(["-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k", "-g", &gop, "-keyint_min", &gop, "-sc_threshold", "0", "-threads", "2"])
         .args(["-c:a", "aac", "-b:a", "128k", "-flags", "+global_header", "-f", "tee", &outs.join("|")])
         .stdin(Stdio::piped())
@@ -126,6 +136,12 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
         });
         let mut music = Music::new(crate::hub::unix());
         let mut samples = vec![0.0_f32; SAMPLES * 2];
+        // ffmpeg reads a tenth of a second of sound before it turns to the picture at all, so the music runs that
+        // far ahead of the frames from the start; a sting is heard a few hundredths of a second late for it.
+        for _ in 0..LEAD {
+            music.render(&mut samples);
+            let _ = to_sound.send(pcm(&samples));
+        }
         println!("video: on, {} platforms", targets.len());
         hub.tv_on.store(1, Ordering::Relaxed);
         let mut line = Timeline::default();
@@ -173,8 +189,7 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
             }
             music.set(mood_of(&line));
             music.render(&mut samples);
-            let block = samples.iter().flat_map(|s| ((s * 32_000.0) as i16).to_le_bytes()).collect();
-            if to_sound.send(block).is_err() {
+            if to_sound.send(pcm(&samples)).is_err() {
                 eprintln!("video: the sound stopped");
                 break;
             }

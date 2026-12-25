@@ -301,7 +301,7 @@ pub fn keep_preview(app: &Arc<App>, game: &Path) {
         if line.looks.len() < 2 {
             continue;
         }
-        let frame = art::poster(&line, &pictures, &mut pen, 1200, 630, ["ОСТРОВ", "спаси его или сожги дотла"]);
+        let frame = art::emblem(&pictures, &mut pen, 1200, 630, ["ОСТРОВ", "спаси его или сожги дотла"], &art::note(&line));
         if let Ok(mut preview) = app.preview.write() {
             *preview = art::encode(&frame, false);
         }

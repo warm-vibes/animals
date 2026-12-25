@@ -80,11 +80,25 @@ function sound() {
     soundAt = Math.max(soundAt, audio.currentTime + .05); source.start(soundAt); soundAt += n / 44100
   }
 }
-$('sound').onclick = async () => {
-  if (!audio) { audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 }); setInterval(sound, 150) }
-  if (audio.state === 'running') await audio.suspend(); else await audio.resume()
-  $('sound').textContent = audio.state === 'running' ? '🔊' : '🔇'
+// On unless the viewer has turned it off: it starts at once where the place allows (Telegram does), and
+// otherwise at the first touch of anything, which is as soon as a browser lets a page make a sound.
+let muted = false
+try { muted = localStorage.getItem('muted') === '1' } catch (_) {}
+function shown() { $('sound').textContent = muted || !audio || audio.state !== 'running' ? '🔇' : '🔊' }
+async function wake() {
+  if (muted) return
+  if (!audio) { audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 }); audio.onstatechange = shown; setInterval(sound, 150) }
+  if (audio.state !== 'running') try { await audio.resume() } catch (_) {}
+  shown()
 }
+$('sound').onclick = async event => {
+  event.stopPropagation()
+  if (audio && audio.state === 'running') { muted = true; await audio.suspend() } else { muted = false; await wake() }
+  try { localStorage.setItem('muted', muted ? '1' : '0') } catch (_) {}
+  shown()
+}
+for (const touch of ['pointerdown', 'keydown', 'touchend']) addEventListener(touch, wake, { capture: true, passive: true })
+wake()
 
 // ---------------------------------------------------------------- what is said over the picture
 let capTimer, banTimer

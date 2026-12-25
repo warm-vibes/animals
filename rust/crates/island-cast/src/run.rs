@@ -184,20 +184,6 @@ fn answer(world: &mut World, director: &Director, ask: Ask) {
     }
 }
 
-/// One stretch of a world as it stands, pushed to the hub: for a picture made without a server running.
-pub fn snapshot(hub: &Hub, world: &mut World, director: &mut Director) {
-    let mut gathered = Gathered::default();
-    for _ in 0..LOOKS {
-        for _ in 0..LOOK_EVERY {
-            world.step();
-            let events = std::mem::take(&mut world.events);
-            director.update(world, &events, DT);
-        }
-        gathered.look(world, director);
-    }
-    hub.push(gathered.stretch(1, world, director));
-}
-
 fn seed_now() -> u64 {
     crate::hub::unix() ^ 0x1514_AD00
 }

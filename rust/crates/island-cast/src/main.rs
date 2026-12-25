@@ -1,7 +1,7 @@
 //! The island on a server: one world for any number of viewers.
 //!
 //!     island-cast                 the server: the world, its feed, the page, the bot, video
-//!     island-cast poster <dir>    a preview picture and a bot's face from a world a minute old
+//!     island-cast poster <dir>    a preview picture and a bot's face
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
 //! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`.
@@ -25,24 +25,11 @@ fn var(name: &str, or: &str) -> String {
 }
 
 fn poster(game: &std::path::Path, out: &std::path::Path) -> Result<(), Box<dyn Error>> {
-    use island_world::{director::Director, World, DT};
-    let (asks, _) = mpsc::channel();
-    let hub = Hub::new(asks);
-    // A world a few minutes old, the camera where its director would have it, laid as a feed of one stretch.
-    let mut world = World::new(20_261_225, 1);
-    let mut director = Director::new(&world);
-    for _ in 0..1500 {
-        world.step();
-        let events = std::mem::take(&mut world.events);
-        director.update(&world, &events, DT);
-    }
-    run::snapshot(&hub, &mut world, &mut director);
-    let line = art::timeline(&hub);
     let (pictures, mut pen) = (art::load(game)?, art::pen()?);
     std::fs::create_dir_all(out)?;
-    let wide = art::poster(&line, &pictures, &mut pen, 1200, 630, ["ОСТРОВ", "спаси его или сожги дотла"]);
+    let wide = art::emblem(&pictures, &mut pen, 1200, 630, ["ОСТРОВ", "спаси его или сожги дотла"], "");
     std::fs::write(out.join("og.png"), art::encode(&wide, false))?;
-    let face = art::poster(&line, &pictures, &mut pen, 640, 640, ["ОСТРОВ", "спаси или сожги"]);
+    let face = art::emblem(&pictures, &mut pen, 640, 640, ["ОСТРОВ", "спаси или сожги"], "");
     std::fs::write(out.join("avatar.jpg"), art::encode(&face, true))?;
     Ok(())
 }
