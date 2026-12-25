@@ -89,5 +89,6 @@ a.go{display:grid;place-items:center;text-decoration:none}
 .copies button{text-align:left;padding:7px 10px;border-radius:9px;background:#fff6;overflow-wrap:anywhere;font-weight:700;font-variant-numeric:tabular-nums}
 .copies small{display:block;font-weight:500;color:var(--dim)}
 .copies span{user-select:text;-webkit-user-select:text}
-.lost{display:grid;grid-template-columns:1fr auto;gap:6px;margin:0 0 10px;font-size:13px;overflow-wrap:anywhere}.lost span{grid-column:1/-1}
+.copies input{width:100%}
+.lost{display:grid;grid-template-columns:1fr auto auto;gap:6px;margin:0 0 10px;font-size:13px;overflow-wrap:anywhere}.lost span,.lost .wide{grid-column:1/-1}.lost input{min-width:0}
 .lost button{background:var(--leaf);color:#fff;border-radius:9px;padding:0 12px;font-weight:700}

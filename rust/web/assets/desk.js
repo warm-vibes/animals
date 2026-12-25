@@ -44,7 +44,7 @@ export async function openDesk(box, post, toast) {
     return line
   }
   const where = r => r.herald.trouble ? `Канал не принимает посты: ${r.herald.trouble}. Дай боту право публиковать и закреплять, потом включи посты снова`
-    : r.herald.channel ? `Канал «${r.herald.channel}». Постов за неделю: ${r.herald.posts}` : 'Сделай бота админом канала, и он появится здесь сам. Или впиши его имя'
+    : r.herald.channel ? `Канал «${r.herald.channel}». Постов за неделю: ${r.herald.posts}${r.herald.loose ? `. Закреп вышел, но не закреплён: ${r.herald.loose}. Дай боту право закреплять сообщения, и он закрепит его сам` : ''}` : 'Сделай бота админом канала, и он появится здесь сам. Или впиши его имя'
   const reach = r => `Можно написать: ${r.push.may}. Отправлено за сутки: ${r.push.sent}`
   const paper = make('p', where(now)), name = make('input'), tie = make('button', 'Сохранить', 'go'), letters = make('p', reach(now))
   name.placeholder = '@канал'; name.autocapitalize = 'none'; name.autocomplete = 'off'

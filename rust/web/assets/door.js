@@ -15,9 +15,13 @@ export function openDoor(sheet, state, want) {
 }
 
 // What the link that opened the island here was carrying, as [what, …], and forgotten once read: in the Mini App's
-// own start word, or in the address when it was opened by the bot's button.
+// own start word, or in the address when it was opened by the bot's button. The start word is still there when the
+// page is loaded again; that it was read is remembered by this opening's own signature.
 export function wanted(tg) {
-  const query = new URLSearchParams(location.search), link = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || query.get('s') || ''
+  const query = new URLSearchParams(location.search), told = (tg && tg.initDataUnsafe) || {}
+  let start = told.start_param || ''
+  try { const once = `${start} ${told.hash || ''}`; if (start && sessionStorage.getItem('came') === once) start = ''; else if (start) sessionStorage.setItem('came', once) } catch (_) { /* no store: at worst it is read again */ }
+  const link = start || query.get('s') || ''
   if (query.has('s')) history.replaceState(null, '', location.pathname + location.hash)
   const at = link.indexOf('-')
   return at > 0 && /^[\w-]{1,64}$/.test(link) ? link.slice(at + 1).split('_') : []

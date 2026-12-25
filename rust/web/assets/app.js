@@ -4,7 +4,7 @@ import init, { Viewer } from './island_web.js'
 import { openDoor, wanted } from './door.js'
 import { openDesk } from './desk.js'
 import { startLetters } from './letters.js'
-import { openTon, takesTon } from './ton.js'
+import { openTon, resumeTon, takesTon } from './ton.js'
 
 // A private preview may be tried with no Telegram: its address ends with #dev=<its key>, kept for the next visit.
 let devKey = (location.hash.match(/dev=([\w-]+)/) || [])[1] || ''
@@ -176,15 +176,23 @@ async function post(what, body) {
 }
 // On the plain page an act opens the way into Telegram, and never leaves the page by itself; `want` goes along.
 function needTelegram(want) { if (tg) return false; openDoor($('sheet'), state, want); return true }
-// Come by a link that carried an act: it is done, or its sheet is opened.
+// Come by a link that carried an act: its sheet is opened, or a card with the one button that does it. Never done by
+// the link alone: anyone can make a link and spread it, and the one animal a viewer cares for is theirs to choose.
 async function arrive([what, a, b]) {
   if (!what) return
   if (!state) await readNow()
   if (!state) return
   const power = what === 'p' && state.menu.find(i => i.id === a)
   if (power) openItem(power, b)
-  else if (what === 'c' && state.kinds[a]) cheer(+a, state.kinds[a])
-  else if (what === 'a' && +a === state.number && await ask('adopt', { id: +b })) toast('Зверь теперь под твоей опекой')
+  else if (what === 'c' && state.kinds[a]) propose('Поболеем вместе?', state.kinds[a].many, 'Болеть', () => cheer(+a, state.kinds[a]))
+  else if (what === 'a' && +a === state.number) propose('Зверь ждёт тебя', 'опека бесплатна', 'Опекать', async () => { if (await ask('adopt', { id: +b })) toast('Зверь теперь под твоей опекой') })
+}
+function propose(text, note, word, act) {
+  const card = $('card'), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
+  $('caption').hidden = true; box.textContent = text; small.textContent = note; box.append(small)
+  b.textContent = word; b.onclick = () => { card.hidden = true; act() }
+  card.replaceChildren(box, b); card.hidden = false
+  clearTimeout(card.t); card.t = setTimeout(() => card.hidden = true, 30000)
 }
 async function ask(what, body, want) {
   if (needTelegram(want || what)) return false
@@ -296,6 +304,7 @@ if (tg) {
 const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
 const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId }) }).catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
+if (!tg) resumeTon($('sheet'), toast)
 // The video's code for those who pay in TON leads here.
 if (location.hash === '#ton') readNow().then(() => { if (!tg && takesTon(state)) toast('Выбери силу внизу и нажми «Криптой»') })
 readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)

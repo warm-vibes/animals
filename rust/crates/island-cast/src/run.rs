@@ -113,8 +113,8 @@ impl Gathered {
         }
     }
 
-    /// The stretch gathered, and nothing left of it here; `call` is what the video is to say to its viewers.
-    fn stretch(&mut self, n: u64, world: &World, director: &Director, call: Vec<String>) -> Stretch {
+    /// The stretch gathered, and nothing left of it here.
+    fn stretch(&mut self, n: u64, world: &World, director: &Director) -> Stretch {
         let cells = SECTOR_CELLS;
         let within = |cell: (i32, i32)| [cell.0.rem_euclid(cells) as u8, cell.1.rem_euclid(cells) as u8];
         let mut patches: BTreeMap<Sector, Patch> = BTreeMap::new();
@@ -155,7 +155,6 @@ impl Gathered {
             alive: patches.keys().copied().collect(),
             counts: world.counts(),
             stage: world.stage as u8,
-            call,
             flashes: std::mem::take(&mut self.flashes),
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
         };
@@ -339,11 +338,15 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if gathered.shots.len() >= LOOKS {
             n += 1;
-            hub.push(gathered.stretch(n, &world, &director, call_of(&world, hub)));
+            hub.push(gathered.stretch(n, &world, &director));
         }
         if world.tick.is_multiple_of(TICKS) {
             if let Ok(mut state) = hub.now.write() {
                 *state = now_of(&world, n, first, hub);
+            }
+            let call = call_of(&world, hub);
+            if let Ok(mut told) = hub.calls.write() {
+                *told = call;
             }
             kinds.extend(Kind::ALL.iter().filter(|k| world.count(**k) > 0));
         }
@@ -446,13 +449,6 @@ mod tests {
         assert_eq!(call_of(&world, &hub), ["Остров горит — потуши: 30 ⭐"], "and no word of a chat no one reads");
         hub.chat_on.store(true, Ordering::Relaxed);
         assert_eq!(call_of(&world, &hub)[1..], [call::chat(None)]);
-        // The feed carries it to a server that only makes the video, and to a page of before it does no harm.
-        let mut gathered = Gathered::default();
-        let made = gathered.stretch(5, &world, &Director::new(&world), call_of(&world, &hub));
-        let told: Beat = serde_json::from_slice(&made.beat_json).expect("a beat");
-        assert_eq!(told.call, call_of(&world, &hub));
-        hub.push(made);
-        assert_eq!(hub.call(), told.call);
     }
 
     #[test]

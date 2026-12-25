@@ -89,6 +89,9 @@ pub struct Hub {
     /// The Twitch channel whose chat votes, by its name; empty for none. And whether it is being read just now.
     pub chat: RwLock<String>,
     pub chat_on: AtomicBool,
+    /// What the video's viewers, who cannot tap, are called to do just now, then how to take part from a platform's
+    /// chat while one is read. Made anew every second, and by a server that follows asked of the one it follows.
+    pub calls: RwLock<Vec<String>>,
     /// Who is watching, by a number their page made up, and when each was last heard.
     pub watching: Mutex<HashMap<String, u64>>,
     /// What became of each viewer's own animal, as the world's thread notes it.
@@ -117,6 +120,7 @@ impl Hub {
             prices: RwLock::new(Prices::new()),
             chat: RwLock::new(String::new()),
             chat_on: AtomicBool::new(false),
+            calls: RwLock::new(Vec::new()),
             watching: Mutex::new(HashMap::new()),
             wards: Mutex::new(Wards::default()),
             stop: AtomicBool::new(false),
@@ -157,10 +161,10 @@ impl Hub {
         self.chat.read().map(|name| name.clone()).unwrap_or_default()
     }
 
-    /// What the video's viewers are called to do, as the newest of the feed tells it.
+    /// What the video says to its viewers just now.
     #[must_use]
     pub fn call(&self) -> Vec<String> {
-        self.stretches.read().ok().and_then(|all| all.back().map(|s| s.beat.call.clone())).unwrap_or_default()
+        self.calls.read().map(|calls| calls.clone()).unwrap_or_default()
     }
 
     /// Whether anyone wants video: a stream address is set, or someone watched it here in the last 90 seconds.

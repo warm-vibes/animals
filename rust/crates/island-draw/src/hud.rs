@@ -18,7 +18,7 @@ pub struct Words {
     /// Where viewers go to take part, and that address as a square code.
     pub invite: String,
     pub code: Option<Picture>,
-    /// What to do there, and how to take part from a platform's chat: the feed's `call`.
+    /// What to do there, and how to take part from a platform's chat: the server's `/call`.
     pub call: Vec<String>,
 }
 

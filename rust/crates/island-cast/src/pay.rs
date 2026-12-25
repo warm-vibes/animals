@@ -107,9 +107,20 @@ impl Book {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(BOOK_BUSY)?;
+        // Writes go into a log beside the book (`orders.db-wal`), put on the disk once for each and not several times,
+        // and whoever reads does not wait for them. The way a book is written stays with its file. Should another
+        // process hold it just now it is written the older way, as rightly and only slower, until the next start.
+        match db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) if mode == "wal" => {}
+            other => eprintln!("orders: the book has no log beside it this time: {other:?}"),
+        }
+        // Each write waits for the disk, for they are people's money; `lightly` is for those that are not.
+        db.execute_batch("PRAGMA synchronous=FULL")?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, uid INTEGER, name TEXT, power TEXT, species TEXT, stars INTEGER,
                  state TEXT, gift INTEGER DEFAULT 0, charge TEXT, made REAL, paid REAL, settled REAL, reason TEXT);
+             -- Asked for by their state every second: those paid, those to give back, the large ones done of late.
+             CREATE INDEX IF NOT EXISTS orders_state ON orders (state, settled);
              CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
              CREATE TABLE IF NOT EXISTS payments (charge TEXT PRIMARY KEY, order_id TEXT, uid INTEGER, stars INTEGER, at REAL);
              -- Payments an earlier server wrote with their orders only: Telegram may yet tell of one again.
@@ -140,6 +151,18 @@ impl Book {
     pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
         let db = self.db.lock().ok()?;
         f(&db).map_err(|e| eprintln!("orders: {e}")).ok()
+    }
+
+    /// Writes for which the disk is not waited: who was here, how far they came, what became of an evening letter.
+    /// There are many of them at once when a post brings a crowd, and payments use the same book. A server that
+    /// falls loses none of them, a machine that loses power may lose the last. Nothing of money goes this way.
+    pub(crate) fn lightly<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+        self.with(|db| {
+            db.execute_batch("PRAGMA synchronous=NORMAL")?;
+            let done = f(db);
+            db.execute_batch("PRAGMA synchronous=FULL")?;
+            done
+        })
     }
 
     /// A new order; a gift is as good as paid.
@@ -797,10 +820,13 @@ impl Desk {
         let words = if terms {
             json!({"chat_id": chat, "text": TERMS})
         } else if text.starts_with("/push") && !self.greeted.contains_key(&chat) {
-            // In a private chat the chat's number is its viewer's.
+            // In a private chat the chat's number is its viewer's. One not known yet is written down first: a wish
+            // must not be lost with its viewer.
+            self.book.seen(&Seen { uid: chat, name: &name_of(&message["from"]), start: None, writes: true, tz: None, opened: false });
             self.book.hush(chat, false);
-            self.book.may_write(chat, true);
-            json!({"chat_id": chat, "text": "Снова буду писать тебе по вечерам, как дела у твоего зверя."})
+            // Not promised for tonight while the letters go to no one.
+            let text = if push::on(&self.book) { "Снова буду писать тебе по вечерам, как дела у твоего зверя." } else { "Запомнил! Как только вечерние письма начнутся, напишу, как дела у твоего зверя." };
+            json!({"chat_id": chat, "text": text})
         } else if !text.is_empty() && !self.greeted.contains_key(&chat) {
             let link = start.as_ref().filter(|start| came_by(start).is_some()).map(|start| format!("?s={start}")).unwrap_or_default();
             json!({"chat_id": chat, "text": HELLO, "reply_markup": {"inline_keyboard": [[{"text": "Остров", "web_app": {"url": format!("{}/{link}", self.origin)}}]]}})
@@ -1278,6 +1304,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_book_waits_for_the_disk_with_money_and_not_with_the_rest() {
+        let (book, path) = shared("log");
+        let pragma = |name: &str| book.with(|db| db.query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, rusqlite::types::Value>(0))).expect("a pragma");
+        let (wal, full) = (rusqlite::types::Value::Text("wal".to_owned()), rusqlite::types::Value::Integer(2));
+        assert_eq!((pragma("journal_mode"), pragma("synchronous")), (wal.clone(), full.clone()));
+        let light = book.lightly(|db| db.query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0)));
+        assert_eq!((light, pragma("synchronous")), (Some(1), full.clone()));
+        assert_eq!((book.lightly(|db| db.execute("no such words", [])), pragma("synchronous")), (None, full), "and again after one that failed");
+        // A server that follows opens the book whether or not its own server has it open just now.
+        assert!(book.set("targets", "[]"));
+        assert_eq!(Book::followed(&path).expect("the book").get("targets").as_deref(), Some("[]"));
+        drop(book);
+        let follower = Book::followed(&path).expect("the book");
+        assert_eq!(follower.get("targets").as_deref(), Some("[]"));
+        let again = Book::open(&path).expect("the book");
+        assert!(again.set("targets", "[1]"));
+        assert_eq!(follower.get("targets").as_deref(), Some("[1]"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn a_payment_told_of_again_after_a_crash_is_cast_once_and_never_given_back() {
         let (book, path) = shared("redelivered");
         assert!(book.make(&order("a", false)));
@@ -1401,6 +1448,11 @@ pub(crate) mod tests {
             desk.greeted.clear();
             assert!(desk.take(&[json!({"update_id": 15, "message": {"from": {"id": 12}, "chat": {"id": 12, "type": "private"}, "text": "/push"}})]));
             assert_eq!(book.letters(12), (true, false));
+            // The letters go to no one yet, and none is promised for tonight; one the bot never saw is heard too.
+            let words = telegram.heard("sendMessage", 3).await[2]["text"].as_str().unwrap_or_default().to_owned();
+            assert!(words.starts_with("Запомнил"), "{words}");
+            assert!(push::switch(&book, true) && desk.take(&[said(17, "/push")]));
+            assert_eq!((telegram.heard("sendMessage", 4).await[3]["text"].as_str().map(|text| text.starts_with("Снова")), book.letters(17)), (Some(true), (true, false)));
             // An admin makes the bot an administrator of a channel.
             desk.admins = vec![1];
             assert!(desk.take(&[json!({"update_id": 16, "my_chat_member": {"chat": {"id": -1001, "type": "channel", "title": "Остров"}, "from": {"id": 1}, "new_chat_member": {"status": "administrator"}}})]));

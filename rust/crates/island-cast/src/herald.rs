@@ -69,6 +69,10 @@ pub fn channel(book: &Book) -> Option<Channel> {
 
 /// Makes a channel the island's; what went wrong with one before is forgotten.
 pub fn hook(book: &Book, id: i64, title: &str) -> bool {
+    if channel(book).is_some_and(|known| known.id != id) {
+        loose_is(book, "");
+    }
+    pin_again(book);
     book.set("herald_err", "") && book.set("channel", &serde_json::to_string(&Channel { id, title: title.to_owned() }).unwrap_or_default())
 }
 
@@ -87,7 +91,14 @@ pub fn unhook(book: &Book) -> bool {
 
 /// Turns the posts on or off; false when that could not be written.
 pub fn switch(book: &Book, on: bool) -> bool {
+    pin_again(book);
     book.set("herald_err", "") && book.set("herald", if on { "1" } else { "" })
+}
+
+/// An admin has seen to the channel: the top post that failed today, or that could not be put at the top, is
+/// made again and not only tomorrow.
+fn pin_again(book: &Book) {
+    book.pin_anew(!loose(book).is_empty());
 }
 
 #[must_use]
@@ -99,6 +110,16 @@ pub fn on(book: &Book) -> bool {
 #[must_use]
 pub fn trouble(book: &Book) -> String {
     book.get("herald_err").unwrap_or_default()
+}
+
+/// Telegram's words for why the channel's post is not at its top; empty when it is. The posts go on without.
+#[must_use]
+pub fn loose(book: &Book) -> String {
+    book.get("pin_err").unwrap_or_default()
+}
+
+pub fn loose_is(book: &Book, said: &str) {
+    book.set("pin_err", said);
 }
 
 /// The channel does not take the bot's posts: it is let be until an admin sees to it.
@@ -127,7 +148,8 @@ pub fn pin_is(book: &Book, chat: i64, message: i64) {
 }
 
 /// The bot was let into a channel, or put out of one, as Telegram's `my_chat_member` tells it. Only an admin of
-/// ours makes a channel the island's: anyone may add a bot to theirs.
+/// ours makes a channel the island's: anyone may add a bot to theirs. And one the island has already is not left for
+/// another because the bot was let into that too: which it is to be is said on the page.
 pub fn member(book: &Book, admins: &[i64], change: &Value) {
     let (Some(id), Some(status)) = (change["chat"]["id"].as_i64(), change["new_chat_member"]["status"].as_str()) else { return };
     let known = channel(book).is_some_and(|channel| channel.id == id);
@@ -137,10 +159,15 @@ pub fn member(book: &Book, admins: &[i64], change: &Value) {
             return;
         }
         let title = change["chat"]["title"].as_str().unwrap_or_default();
+        let note = |text: String| book.post(&Letter { key: format!("note:{by}:{id}:{}", unix()), sort: NOTE, chat: by, text, until: unix() + 3600, ..Letter::default() });
+        if let Some(kept) = channel(book).filter(|kept| kept.id != id) {
+            let kept = if kept.title.is_empty() { kept.id.to_string() } else { kept.title };
+            note(format!("Я теперь админ и в канале «{title}», а посты острова по-прежнему идут в «{kept}». Сменить канал можно на острове, в листе «Эфир»."));
+            return;
+        }
         if hook(book, id, title) && !known {
             println!("herald: the channel {id} is the island's");
-            let text = format!("Канал «{title}» подключён. Посты острова включаются на острове, в листе «Эфир».");
-            book.post(&Letter { key: format!("note:{by}:{id}:{}", unix()), sort: NOTE, chat: by, text, until: unix() + 3600, ..Letter::default() });
+            note(format!("Канал «{title}» подключён. Посты острова включаются на острове, в листе «Эфир»."));
         }
     } else if known {
         println!("herald: the bot is no longer an administrator of its channel");
@@ -632,6 +659,9 @@ mod tests {
         assert_eq!(book.lately(NOTE, 0).map(|notes| notes.len()), Some(1), "and is told so");
         assert!(book.set("door", "https://t.me/island_bot?startapp=") && open(&book).is_none(), "off until it is turned on");
         assert!(switch(&book, true) && open(&book).is_some());
+        // Let into another by an admin, it stays with the one it has, and says so.
+        member(&book, &[1], &json!({"chat": {"id": -5, "type": "channel", "title": "Проба"}, "from": {"id": 1}, "new_chat_member": {"status": "administrator"}}));
+        assert_eq!((channel(&book).map(|channel| channel.id), book.lately(NOTE, 0).map(|notes| notes.len())), (Some(-1001), Some(2)));
         // Another channel it is put out of is nothing to it; its own is.
         member(&book, &[1], &json!({"chat": {"id": -5}, "new_chat_member": {"status": "left"}}));
         assert!(open(&book).is_some());

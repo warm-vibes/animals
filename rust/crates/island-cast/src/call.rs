@@ -1,6 +1,6 @@
 //! What the video's viewers are called to do: a line that changes with the world and names the power that would
 //! help just now with its price, and a line on taking part from the chat while a chat is read. The world's server
-//! writes both into the feed, so that a server that only makes the video shows the same.
+//! tells both at `/call`, so that a server that only makes the video shows the same.
 
 use island_core::Kind;
 use island_world::tell::capital;

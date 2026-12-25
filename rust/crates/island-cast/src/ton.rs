@@ -12,34 +12,40 @@
 //! power. A paid order is an order like any other, carried out by `pay`; refused by the world, its price goes back
 //! to the credit. A transfer under no code of ours is kept for the admins to find its owner.
 //!
-//! A donor has no account: their page keeps a key, the book its hash. A code proves nothing, since everyone can
-//! read it on the chain.
+//! A donor has no account: their browser keeps a key, in the page's own store and in a cookie of ours that outlives
+//! it, and the book its hash. The same key, shown to them as «код запаса», opens their purse in any other browser.
+//! An order's code proves nothing, nor does a transfer's hash, since everyone can read both on the chain: whoever has
+//! lost the key asks the admins, who can move a purse once a transfer from the same wallet shows whose it was.
 
 use crate::art;
 use crate::herald::linked;
 use crate::hub::unix;
 use crate::pay::{insert, unfit, why, Book, Order};
 use crate::tg::plain;
-use crate::web::{bytes, done, missing, power_of, say, App};
+use crate::web::{aside, bytes, done, missing, power_of, say, App};
 use axum::extract::{Path as Route, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use island_world::Power;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The tables, made with the book. `ton_codes`: each order's code, its donor and its price. `ton_in`: every transfer
-/// that came, by its hash. `ton_ledger`: what each donor's credit is the sum of, each line under a key that can be
-/// written once: "in:<hash>", "pay:<order>", "back:<order>".
+/// that came, by its hash, with the code of ours it is under: none (NULL) while it waits for the admins, '' when they
+/// said it is no donor's. `ton_ledger`: what each donor's credit is the sum of, each line under a key that can be
+/// written once: "in:<hash>", "pay:<order>", "back:<order>", and "out:<n>" with "into:<n>" for a purse moved.
 pub const TABLE: &str = "CREATE TABLE IF NOT EXISTS ton_codes (code TEXT PRIMARY KEY, order_id TEXT NOT NULL, purse TEXT NOT NULL, nano INTEGER NOT NULL, made REAL NOT NULL);
      CREATE TABLE IF NOT EXISTS ton_in (hash TEXT PRIMARY KEY, source TEXT NOT NULL, nano INTEGER NOT NULL, comment TEXT NOT NULL, sent REAL NOT NULL, at REAL NOT NULL, code TEXT);
      CREATE TABLE IF NOT EXISTS ton_ledger (key TEXT PRIMARY KEY, purse TEXT NOT NULL, nano INTEGER NOT NULL, at REAL NOT NULL);
      CREATE INDEX IF NOT EXISTS ton_codes_purse ON ton_codes (purse);
+     CREATE INDEX IF NOT EXISTS ton_codes_made ON ton_codes (made);
      CREATE INDEX IF NOT EXISTS ton_in_code ON ton_in (code);
      CREATE INDEX IF NOT EXISTS ton_ledger_purse ON ton_ledger (purse);";
 
@@ -55,12 +61,19 @@ const CENT: i64 = TON / 100;
 const RATE: u32 = 100_000;
 /// Seconds an order may be paid for by a transfer sent after it was made: later, prices and the world are others.
 const LIVES: u64 = 1800;
-/// Seconds a code with no transfer is remembered: whatever comes by then finds its donor by itself.
-const CODES_KEPT: u64 = 30 * 86_400;
-/// Orders a donor may hold unpaid at once, and orders made for all in a minute: whoever asks here is unknown, and
-/// each order is a row in the book the Stars are written in too.
+/// Seconds a code with no transfer is remembered, counted while the chain is read: whatever comes by then finds its
+/// donor by itself.
+const CODES_KEPT: u64 = 2 * 86_400;
+/// Orders a donor may hold unpaid at once; orders made in a minute from one address, and for all. Whoever asks here is
+/// unknown and a new donor at will, each order is a row in the book the Stars are written in too, and no one person
+/// may use up what is for all.
 const OPEN: i64 = 5;
+const FROM_ONE: u32 = 6;
 const A_MINUTE: u32 = 60;
+/// The cookie a donor's key is in, and the seconds it is kept: the longest browsers allow. What a page's script
+/// writes some of them forget within a week, a cookie of the server's own they do not.
+const COOKIE: &str = "purse";
+const COOKIE_KEPT: u64 = 400 * 86_400;
 /// Seconds after which a transfer is taken for one that stays: a chain may yet drop its newest block and lay the
 /// same transfer into another, under another hash.
 const SETTLES: u64 = 15;
@@ -76,6 +89,9 @@ const BUSY: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(60);
 /// Seconds without a reading after which a page is told that the chain cannot be seen just now.
 const DEAF: u64 = 180;
+/// Seconds an indexer may be behind the chain: an order is called too late only once the chain has been read this
+/// far past its time.
+const BEHIND: u64 = 60;
 /// In the book: the rate, whether the rail is on (a server that only makes the video reads it), and the time of
 /// the newest transfer read.
 const RATED: &str = "ton_rate";
@@ -85,8 +101,11 @@ const UPTO: &str = "ton_upto";
 const SHOWN: u64 = 30;
 const TURN: u64 = 120;
 
-/// The letters of a code: none that is read for another.
+/// The letters of a code, and how many it has after its «ISL-»: none that is read for another.
 const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const LONG: usize = 6;
+/// Transfers under no code shown to the admins at once.
+const LOST: usize = 20;
 
 // ---------------------------------------------------------------- what the chain is written with
 
@@ -159,6 +178,27 @@ fn comment_of(message: &Value) -> String {
     read.or_else(|| text_of(&unbase64(content["body"].as_str()?)?)).unwrap_or_default().trim().to_owned()
 }
 
+/// What in these words may be a code of ours, written as ours are. A donor may have typed it by hand: in small letters,
+/// with no dash, among other words, with a letter we do not use for the digit it looks like.
+fn codes_in(text: &str) -> Vec<String> {
+    let all: Vec<char> = text.chars().flat_map(char::to_uppercase).collect();
+    let code = |at: usize| {
+        let rest = all[at..].strip_prefix(&['I', 'S', 'L'])?;
+        let rest = if rest.first().is_some_and(|c| matches!(c, '-' | '_' | ' ' | '–' | '—')) { &rest[1..] } else { rest };
+        if rest.get(LONG).is_some_and(|c| c.is_alphanumeric()) {
+            return None;
+        }
+        let meant = |c: &char| match c {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => *c,
+        };
+        let code: String = rest.get(..LONG)?.iter().map(meant).collect();
+        code.bytes().all(|b| LETTERS.contains(&b)).then(|| format!("ISL-{code}"))
+    };
+    (0..all.len()).filter_map(code).collect()
+}
+
 /// Money that came to the address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Transfer {
@@ -220,8 +260,10 @@ fn lacking(price: i64, credit: i64) -> i64 {
 enum Made {
     /// The donor's credit covered it: it is paid.
     Paid,
-    /// It waits for a transfer under this code.
-    Waits(String),
+    /// It waits for a transfer under this code, and costs this much.
+    Waits(String, i64),
+    /// It was asked for before, and the world refused it since, for this reason: its price is in credit again.
+    Refused(String),
     /// The donor holds as many unpaid as they may.
     Full,
 }
@@ -263,16 +305,73 @@ fn pay(db: &Connection, order: &str, purse: &str, price: i64, now: f64) -> rusql
     Ok(true)
 }
 
+/// What came of an order that was asked for before; None when this donor never asked for it. A page asks again when
+/// the answer was lost on its way, and must not buy the same thing twice by it.
+fn known(db: &Connection, order: &str, purse: &str, now: f64) -> rusqlite::Result<Option<Made>> {
+    type Row = (String, String, Option<String>, Option<i64>);
+    let found: Option<Row> = db
+        .query_row(
+            "SELECT o.state, COALESCE(o.reason, ''), c.code, c.nano FROM orders o LEFT JOIN ton_codes c ON c.purse=?2 AND c.order_id=o.id WHERE o.id=?1",
+            [order, purse],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    Ok(match found {
+        None => None,
+        Some((state, _, Some(code), Some(price))) if state == "new" => Some(if pay(db, order, purse, price, now)? { Made::Paid } else { Made::Waits(code, price) }),
+        Some((state, reason, ..)) if state == "back" || state == "refunded" => Some(Made::Refused(reason)),
+        Some(_) => Some(Made::Paid),
+    })
+}
+
+/// Whose transfers those under a code are.
+fn purse_by(db: &Connection, code: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row("SELECT purse FROM ton_codes WHERE code=?1", [code], |row| row.get(0)).optional()
+}
+
+/// What came of an admin's giving a transfer to a donor.
+#[derive(Debug, PartialEq, Eq)]
+enum Given {
+    Done,
+    NoCode,
+    /// No such transfer has come, or it is a donor's already.
+    NoTransfer,
+}
+
+/// The purses behind two codes, for an admin who is to move one into the other.
+#[derive(Debug, PartialEq, Eq)]
+struct Pair {
+    /// What is in the first.
+    credit: i64,
+    /// Transfers under both came from one wallet.
+    same: bool,
+}
+
 impl Book {
     /// A key for a donor's page to keep, from SQLite's own generator, which is seeded by the system.
     fn ton_key(&self) -> Option<String> {
         self.with(|db| db.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0)))
     }
 
-    /// An order for so many nanotons: paid at once when the donor's credit covers it, else given a code.
+    /// An order asked for before, as it stands now. The inner None when it is new.
+    fn ton_known(&self, order: &str, purse: &str, now: u64) -> Option<Option<Made>> {
+        self.with(|db| {
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            let known = known(&all, order, purse, now as f64)?;
+            all.commit()?;
+            Ok(known)
+        })
+    }
+
+    /// An order for so many nanotons: paid at once when the donor's credit covers it, else given a code. One asked
+    /// for before is not made again.
     fn ton_order(&self, order: &Order, purse: &str, price: i64, now: u64) -> Option<Made> {
         self.with(|db| {
             let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            if let Some(made) = known(&all, &order.id, purse, now as f64)? {
+                all.commit()?;
+                return Ok(made);
+            }
             insert(&all, order, "new", now as f64)?;
             if pay(&all, &order.id, purse, price, now as f64)? {
                 all.commit()?;
@@ -284,12 +383,12 @@ impl Book {
                 return Ok(Made::Full);
             }
             loop {
-                let dice: Vec<u8> = all.query_row("SELECT randomblob(6)", [], |row| row.get(0))?;
+                let dice: Vec<u8> = all.query_row("SELECT randomblob(?1)", [LONG as i64], |row| row.get(0))?;
                 let code = format!("ISL-{}", dice.iter().map(|byte| char::from(LETTERS[usize::from(byte % 32)])).collect::<String>());
                 // One given to another before is thrown again.
                 if all.execute("INSERT OR IGNORE INTO ton_codes (code, order_id, purse, nano, made) VALUES (?1, ?2, ?3, ?4, ?5)", params![code, order.id, purse, price, now as f64])? == 1 {
                     all.commit()?;
-                    return Ok(Made::Waits(code));
+                    return Ok(Made::Waits(code, price));
                 }
             }
         })
@@ -300,11 +399,17 @@ impl Book {
     fn ton_take(&self, came: &Transfer, now: u64) -> Option<Taken> {
         self.with(|db| {
             let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-            let code: Option<(String, String, i64, f64)> =
-                all.query_row("SELECT order_id, purse, nano, made FROM ton_codes WHERE code=?1", [&came.comment], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
+            let mut code: Option<(String, String, i64, f64)> = None;
+            let mut known = None;
+            for meant in codes_in(&came.comment) {
+                code = all.query_row("SELECT order_id, purse, nano, made FROM ton_codes WHERE code=?1", [&meant], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
+                if code.is_some() {
+                    known = Some(meant);
+                    break;
+                }
+            }
             // A stranger's comment can be as long as they like, and is kept only to be looked at.
             let comment: String = came.comment.chars().take(64).collect();
-            let known = code.is_some().then_some(&comment);
             let new = all.execute(
                 "INSERT OR IGNORE INTO ton_in (hash, source, nano, comment, sent, at, code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![came.hash, came.source, came.nano, comment, came.sent as f64, now as f64, known],
@@ -344,6 +449,48 @@ impl Book {
         self.with(|db| credit(db, purse))
     }
 
+    /// A donor has given the key of a purse of theirs: what this browser's own purse has goes into it, with the orders
+    /// still open there, so that whatever comes for them comes to the one purse. False when no such purse is known.
+    fn ton_join(&self, own: Option<&str>, to: &str) -> Option<bool> {
+        self.with(|db| {
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            let there: bool = all.query_row("SELECT EXISTS (SELECT 1 FROM ton_codes WHERE purse=?1) OR EXISTS (SELECT 1 FROM ton_ledger WHERE purse=?1)", [to], |row| row.get(0))?;
+            if there && let Some(own) = own.filter(|own| *own != to) {
+                all.execute("UPDATE ton_codes SET purse=?1 WHERE purse=?2", [to, own])?;
+                all.execute("UPDATE ton_ledger SET purse=?1 WHERE purse=?2", [to, own])?;
+            }
+            all.commit()?;
+            Ok(there)
+        })
+    }
+
+    /// The purses behind two codes. The inner None when one of them is no code of ours.
+    fn ton_pair(&self, from: &str, to: &str) -> Option<Option<Pair>> {
+        self.with(|db| {
+            let (Some(had), Some(_)) = (purse_by(db, from)?, purse_by(db, to)?) else { return Ok(None) };
+            let same = db.query_row("SELECT EXISTS (SELECT 1 FROM ton_in a JOIN ton_in b ON b.source=a.source WHERE a.code=?1 AND b.code=?2)", [from, to], |row| row.get(0))?;
+            Ok(Some(Pair { credit: credit(db, &had)?, same }))
+        })
+    }
+
+    /// An admin's word that two codes are one person's, who has lost the key of the first: all its purse has goes to
+    /// the purse of the second, as two lines of the ledger. How much; the inner None when a code is not ours.
+    fn ton_move(&self, from: &str, to: &str) -> Option<Option<i64>> {
+        self.with(|db| {
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            let (Some(had), Some(gets)) = (purse_by(&all, from)?, purse_by(&all, to)?) else { return Ok(None) };
+            let nano = if had == gets { 0 } else { credit(&all, &had)?.max(0) };
+            if nano > 0 {
+                let number: String = all.query_row("SELECT lower(hex(randomblob(8)))", [], |row| row.get(0))?;
+                for (key, purse, nano) in [("out", &had, -nano), ("into", &gets, nano)] {
+                    all.execute("INSERT INTO ton_ledger (key, purse, nano, at) VALUES (?1, ?2, ?3, ?4)", params![format!("{key}:{number}"), purse, nano, unix() as f64])?;
+                }
+            }
+            all.commit()?;
+            Ok(Some(nano))
+        })
+    }
+
     /// How an order stands, asked after by its code. The inner None when the code is none of this donor's.
     fn ton_standing(&self, purse: &str, code: &str) -> Option<Option<Standing>> {
         self.with(|db| {
@@ -373,7 +520,8 @@ impl Book {
     /// Whether anyone's order waits for a transfer, or did of late: one sent at the last moment is still on its way.
     fn ton_waits(&self, now: u64) -> bool {
         let since = now.saturating_sub(LIVES * 2) as f64;
-        self.with(|db| db.query_row("SELECT EXISTS (SELECT 1 FROM ton_codes c JOIN orders o ON o.id=c.order_id WHERE c.made > ?1 AND o.state='new')", [since], |row| row.get(0))).unwrap_or(false)
+        // CROSS: the codes made of late are few and are gone through first, whatever else the book holds.
+        self.with(|db| db.query_row("SELECT EXISTS (SELECT 1 FROM ton_codes c CROSS JOIN orders o ON o.id=c.order_id WHERE c.made > ?1 AND o.state='new')", [since], |row| row.get(0))).unwrap_or(false)
     }
 
     /// Forgets codes made long ago under which nothing came.
@@ -383,32 +531,40 @@ impl Book {
     }
 
     /// An admin's word on whose a transfer is that came under no code of ours: it goes to the credit of whoever
-    /// has this code. False when there is no such transfer waiting, or no such code.
-    fn ton_give(&self, hash: &str, code: &str) -> Option<bool> {
+    /// has this code.
+    fn ton_give(&self, hash: &str, code: &str) -> Option<Given> {
         self.with(|db| {
             let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-            let purse: Option<String> = all.query_row("SELECT purse FROM ton_codes WHERE code=?1", [code], |row| row.get(0)).optional()?;
-            let Some(purse) = purse else { return Ok(false) };
-            if all.execute("UPDATE ton_in SET code=?1 WHERE hash=?2 AND code IS NULL", [code, hash])? != 1 {
-                return Ok(false);
+            let Some(purse) = purse_by(&all, code)? else { return Ok(Given::NoCode) };
+            if all.execute("UPDATE ton_in SET code=?1 WHERE hash=?2 AND COALESCE(code, '')=''", [code, hash])? != 1 {
+                return Ok(Given::NoTransfer);
             }
             all.execute("INSERT INTO ton_ledger (key, purse, nano, at) SELECT 'in:' || hash, ?1, nano, ?2 FROM ton_in WHERE hash=?3", params![purse, unix() as f64, hash])?;
             all.commit()?;
-            Ok(true)
+            Ok(Given::Done)
         })
+    }
+
+    /// An admin's word that a transfer is no donor's: it is shown no more, and can still be given by its hash.
+    fn ton_pass(&self, hash: &str) -> bool {
+        self.with(|db| db.execute("UPDATE ton_in SET code='' WHERE hash=?1 AND code IS NULL", [hash])).is_some()
     }
 
     /// Nanotons that came under our codes, and those of them that are donors' credit still.
     fn ton_sums(&self) -> (i64, i64) {
-        self.with(|db| db.query_row("SELECT (SELECT COALESCE(SUM(nano), 0) FROM ton_in WHERE code IS NOT NULL), (SELECT COALESCE(SUM(nano), 0) FROM ton_ledger)", [], |row| Ok((row.get(0)?, row.get(1)?)))).unwrap_or((0, 0))
+        self.with(|db| db.query_row("SELECT (SELECT COALESCE(SUM(nano), 0) FROM ton_in WHERE code <> ''), (SELECT COALESCE(SUM(nano), 0) FROM ton_ledger)", [], |row| Ok((row.get(0)?, row.get(1)?)))).unwrap_or((0, 0))
     }
 
-    /// The newest transfers under no code of ours, dust left out: hash, TON, comment, when sent.
-    fn ton_lost(&self) -> Vec<Value> {
+    /// Transfers under no code of ours, dust left out: hash, TON, comment, when sent; and how many there are in all.
+    /// The largest first: a donor's money is not to be hidden behind a heap of small change, whoever sends it.
+    fn ton_lost(&self) -> (Vec<Value>, u64) {
         self.with(|db| {
-            db.prepare("SELECT hash, nano, comment, sent FROM ton_in WHERE code IS NULL AND nano >= ?1 ORDER BY sent DESC LIMIT 10")?
-                .query_map([CENT], |row| Ok(json!({"hash": row.get::<_, String>(0)?, "ton": shown(row.get(1)?), "comment": row.get::<_, String>(2)?, "at": row.get::<_, f64>(3)?})))?
-                .collect()
+            let all = db.query_row("SELECT COUNT(*) FROM ton_in WHERE code IS NULL AND nano >= ?1", [CENT], |row| row.get(0))?;
+            let shown = db
+                .prepare("SELECT hash, nano, comment, sent FROM ton_in WHERE code IS NULL AND nano >= ?1 ORDER BY nano DESC, sent DESC LIMIT ?2")?
+                .query_map([CENT, LOST as i64], |row| Ok(json!({"hash": row.get::<_, String>(0)?, "ton": shown(row.get(1)?), "comment": row.get::<_, String>(2)?, "at": row.get::<_, f64>(3)?})))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((shown, all))
         })
         .unwrap_or_default()
     }
@@ -427,6 +583,14 @@ fn unread(said: &str) -> Unread {
     Unread { said: said.to_owned(), wait: None }
 }
 
+/// Orders made in one minute: which it is, how many in all, and how many from each address.
+#[derive(Default)]
+struct Minute {
+    of: u64,
+    all: u32,
+    from: HashMap<IpAddr, u32>,
+}
+
 pub struct Rail {
     /// Where donors send, as wallets write it, and the same account as an indexer names it.
     address: String,
@@ -438,8 +602,7 @@ pub struct Rail {
     rate: AtomicU32,
     /// When the chain was last read to its end.
     heard: AtomicU64,
-    /// The minute it is, and orders made in it.
-    made: Mutex<(u64, u32)>,
+    made: Mutex<Minute>,
 }
 
 impl Rail {
@@ -456,7 +619,7 @@ impl Rail {
             }
             Some((account, _)) => {
                 let rate = book.get(RATED).and_then(|rate| rate.parse().ok()).filter(|rate| *rate <= RATE).unwrap_or(0);
-                Some(Self { address, account, api: api.to_owned(), key, http: reqwest::Client::new(), rate: AtomicU32::new(rate), heard: AtomicU64::new(0), made: Mutex::new((0, 0)) })
+                Some(Self { address, account, api: api.to_owned(), key, http: reqwest::Client::new(), rate: AtomicU32::new(rate), heard: AtomicU64::new(0), made: Mutex::default() })
             }
             None => {
                 eprintln!("ton: TON_ADDRESS is not an address as wallets write it, or has a slip in it; the rail is off");
@@ -480,14 +643,30 @@ impl Rail {
         now.saturating_sub(self.heard.load(Ordering::Relaxed)) < DEAF
     }
 
-    /// Whether one more order may be made in this minute, and counts it.
-    fn room(&self, now: u64) -> bool {
+    /// Whether the chain has been read past the last moment at which an order made then could be paid for.
+    fn past(&self, made: f64) -> bool {
+        self.heard.load(Ordering::Relaxed) as f64 > made + (LIVES + BEHIND) as f64
+    }
+
+    /// Whether one more order may be made in this minute, and counts it. One refused for its own address takes
+    /// nothing from the others'.
+    fn room(&self, now: u64, from: Option<IpAddr>) -> bool {
         let Ok(mut made) = self.made.lock() else { return false };
-        if made.0 != now / 60 {
-            *made = (now / 60, 0);
+        if made.of != now / 60 {
+            *made = Minute { of: now / 60, ..Minute::default() };
         }
-        made.1 += 1;
-        made.1 <= A_MINUTE
+        if made.all >= A_MINUTE {
+            return false;
+        }
+        if let Some(from) = from {
+            let own = made.from.entry(from).or_default();
+            if *own >= FROM_ONE {
+                return false;
+            }
+            *own += 1;
+        }
+        made.all += 1;
+        true
     }
 
     /// Each power's price in TON, for the page; null while the rail is off.
@@ -579,6 +758,11 @@ async fn watch(book: &Book, rail: &Rail) {
                 }
                 (failed, asked) = (0, None);
                 said.clear();
+                // Only now that all sent so far is in the book: a code must not go before its transfer was looked for.
+                if swept.is_none_or(|at| at.elapsed() > Duration::from_secs(3600)) {
+                    swept = Some(Instant::now());
+                    book.ton_sweep(unix());
+                }
             }
             Err(unread) => {
                 failed += 1;
@@ -590,10 +774,6 @@ async fn watch(book: &Book, rail: &Rail) {
             }
         }
         last = Some(Instant::now());
-        if swept.is_none_or(|at| at.elapsed() > Duration::from_secs(3600)) {
-            swept = Some(Instant::now());
-            book.ton_sweep(unix());
-        }
     }
 }
 
@@ -618,10 +798,44 @@ pub fn way(book: &Book, origin: &str, now: u64) -> Option<String> {
 
 // ---------------------------------------------------------------- the page and the admins
 
-/// The donor whose page has this key; None for what is no key of ours.
-fn purse_of(body: &Value) -> Option<(String, String)> {
-    let key = body["key"].as_str().filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    Some((key.to_owned(), hex::encode(Sha256::digest(key))))
+/// A key as a donor's browser keeps it, and the purse it opens; None for what is no key of ours.
+fn purse_of(key: &str) -> Option<(String, String)> {
+    let good = key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    good.then(|| (key.to_owned(), hex::encode(Sha256::digest(key))))
+}
+
+/// The key in our cookie, if the browser sent one.
+fn cookie_of(headers: &HeaderMap) -> Option<&str> {
+    let sent = headers.get_all(header::COOKIE).iter().filter_map(|line| line.to_str().ok());
+    sent.flat_map(|line| line.split(';')).find_map(|one| one.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// The answer with the donor's key put into our cookie, or put there anew: it is kept from the last time they came.
+/// No script reads it, and no other site can have it sent.
+fn kept(key: &str, mut answer: Response) -> Response {
+    if let Ok(cookie) = HeaderValue::from_str(&format!("{COOKIE}={key}; Path=/api/; Max-Age={COOKIE_KEPT}; Secure; HttpOnly; SameSite=Strict")) {
+        answer.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    answer
+}
+
+/// Where an ask comes from: the last address in the proxies' own list that is not one of a private network. A
+/// proxy adds whom it heard at the list's end, so what a visitor writes there themselves stands further to the left.
+/// An IPv6 visitor has a whole network of addresses, and is known by that. None when no proxy told.
+fn from_of(headers: &HeaderMap) -> Option<IpAddr> {
+    let written = headers.get_all("x-forwarded-for").iter().filter_map(|line| line.to_str().ok()).flat_map(|line| line.split(','));
+    let told: Vec<IpAddr> = written.filter_map(|one| Some(one.trim().parse::<IpAddr>().ok()?.to_canonical())).collect();
+    let inner = |ip: &IpAddr| match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80,
+    };
+    told.into_iter().rev().find(|ip| !inner(ip)).map(|ip| match ip {
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            IpAddr::from([a, b, c, d, 0, 0, 0, 0])
+        }
+        v4 => v4,
+    })
 }
 
 fn minute() -> Response {
@@ -635,12 +849,16 @@ fn bill(rail: &Rail, code: &str, price: i64, credit: i64) -> Value {
 }
 
 /// A power asked for by a donor on the plain page.
-pub async fn order(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response {
+pub async fn order(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    aside(&app, move |app| sell(app, &headers, &body)).await.unwrap_or_else(minute)
+}
+
+fn sell(app: &App, headers: &HeaderMap, body: &Value) -> Response {
     let Some((rail, rate)) = app.ton.as_ref().and_then(|rail| Some((rail, rail.rate()?))) else { return missing() };
     if body["init"].as_str().is_some_and(|init| !init.is_empty()) {
         return say(StatusCode::FORBIDDEN, "В Telegram остров берёт звёзды");
     }
-    let (power, kind) = match power_of(&body) {
+    let (power, kind) = match power_of(body) {
         Ok(found) => found,
         Err(refusal) => return refusal,
     };
@@ -648,49 +866,85 @@ pub async fn order(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Resp
     if linked(typed) {
         return say(StatusCode::BAD_REQUEST, "Имя увидят все: напиши его без ссылок и знаков @ # / $");
     }
+    let now = unix();
+    let given = body["key"].as_str().and_then(purse_of).or_else(|| purse_of(cookie_of(headers)?));
+    // The page's own number for this one wish: with it the same wish asked for again is the same order.
+    let once = body["once"].as_str().filter(|once| (8..=64).contains(&once.len()));
+    let answer = |key: &str, purse: &str, made: Option<Made>| match made {
+        Some(Made::Paid) => kept(key, done(json!({"key": key, "paid": true}))),
+        Some(Made::Waits(code, price)) => {
+            let mut told = bill(rail, &code, price, app.book.ton_credit(purse).unwrap_or(0));
+            told["key"] = json!(key);
+            kept(key, done(told))
+        }
+        Some(Made::Refused(reason)) => say(StatusCode::CONFLICT, &format!("Сила не сработала: {}. Её цена снова в запасе", why(&reason))),
+        Some(Made::Full) => say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через полчаса"),
+        None => minute(),
+    };
+    let id_of = |purse: &str, once: &str| hex::encode(&Sha256::digest(format!("{purse}:{once}"))[..8]);
+    // Looked for before anything can stand in its way: it may be paid already, and the world have changed since.
+    if let (Some((key, purse)), Some(once)) = (&given, once) {
+        match app.book.ton_known(&id_of(purse, once), purse, now) {
+            Some(None) => {}
+            Some(known) => return answer(key, purse, known),
+            None => return minute(),
+        }
+    }
     // What the world is sure to refuse is not sold.
     if let Some(why) = app.hub.now.read().ok().and_then(|now| unfit(&now, power, kind)) {
         return say(StatusCode::CONFLICT, why);
     }
-    let now = unix();
-    if !rail.room(now) {
+    if !rail.room(now, from_of(headers)) {
         return say(StatusCode::TOO_MANY_REQUESTS, "Сейчас много желающих. Попробуй через минуту");
     }
-    let given = purse_of(&body).or_else(|| purse_of(&json!({"key": app.book.ton_key()?})));
-    let Some((key, purse)) = given else { return minute() };
-    let id = hex::encode(&Sha256::digest(format!("{purse}{now}{:?}", Instant::now()))[..8]);
+    let Some((key, purse)) = given.or_else(|| purse_of(&app.book.ton_key()?)) else { return minute() };
+    let id = id_of(&purse, &once.map_or_else(|| format!("{now}{:?}", Instant::now()), str::to_owned));
     let stars = app.hub.price(power);
-    let price = cost(stars, rate);
     // The number 0 is nobody's in Telegram: the viewer is known by their key alone.
     let order = Order { id, uid: 0, name: plain(typed).unwrap_or_else(|| "Зритель".to_owned()), power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars, gift: false, charge: None };
-    match app.book.ton_order(&order, &purse, price, now) {
-        Some(Made::Paid) => {
-            println!("ton: order {} is paid out of the donor's credit", order.id);
-            done(json!({"key": key, "paid": true}))
-        }
-        Some(Made::Waits(code)) => {
-            let mut told = bill(rail, &code, price, app.book.ton_credit(&purse).unwrap_or(0));
-            told["key"] = json!(key);
-            done(told)
-        }
-        Some(Made::Full) => say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через полчаса"),
-        None => minute(),
+    let made = app.book.ton_order(&order, &purse, cost(stars, rate), now);
+    if made == Some(Made::Paid) {
+        println!("ton: order {} is paid out of the donor's credit", order.id);
     }
+    answer(&key, &purse, made)
 }
 
-/// What a donor has in credit, and how the order under a code of theirs stands: "wait", "late", "paid", "done",
-/// or "credit" when the world refused it. Answered while no rate is set too: what was sent before is theirs.
-pub async fn purse(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response {
+/// What a donor has in credit, and how the order under a code of theirs stands: "wait"; "look", its time is over and
+/// the chain not yet read so far; "late"; "paid"; "done"; or "credit" when the world refused it. Answered while no
+/// rate is set too: what was sent before is theirs. With `join`, the key of another purse of theirs, that one is
+/// this browser's from now on.
+pub async fn purse(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    aside(&app, move |app| held(app, &headers, &body)).await.unwrap_or_else(minute)
+}
+
+fn held(app: &App, headers: &HeaderMap, body: &Value) -> Response {
     let Some(rail) = &app.ton else { return missing() };
     let now = unix();
-    let Some((_, purse)) = purse_of(&body) else { return done(json!({"credit": "0", "fresh": rail.fresh(now)})) };
+    let named = body["key"].as_str().and_then(purse_of);
+    // A page that lost its key, or is given another purse's, is told which to keep.
+    let mut tells = named.is_none();
+    let mut own = named.or_else(|| purse_of(cookie_of(headers)?));
+    if let Some(typed) = body["join"].as_str() {
+        let Some(joined) = purse_of(&typed.trim().to_lowercase()) else { return say(StatusCode::BAD_REQUEST, "Код запаса: 32 буквы и цифры подряд") };
+        match app.book.ton_join(own.as_ref().map(|(_, purse)| purse.as_str()), &joined.1) {
+            Some(true) => (own, tells) = (Some(joined), true),
+            Some(false) => return say(StatusCode::NOT_FOUND, "Такого запаса нет. Проверь код"),
+            None => return minute(),
+        }
+    }
+    let Some((key, purse)) = own else { return done(json!({"credit": "0", "fresh": rail.fresh(now)})) };
     let Some(credit) = app.book.ton_credit(&purse) else { return minute() };
     let mut told = json!({"credit": shown(credit), "fresh": rail.fresh(now)});
+    if tells {
+        told["key"] = json!(key);
+    }
     if let Some(code) = body["code"].as_str() {
         let Some(found) = app.book.ton_standing(&purse, code) else { return minute() };
         if let Some(order) = found {
             told["order"] = json!(match order.state.as_str() {
                 "new" if now as f64 <= order.made + LIVES as f64 => "wait",
+                // Sent in time it still pays, whenever it is read: until it could have been, no one is told to pay again.
+                "new" if !rail.past(order.made) => "look",
                 "paid" | "back" => "paid",
                 "done" => "done",
                 "refunded" => "credit",
@@ -701,20 +955,25 @@ pub async fn purse(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Resp
             told["bill"] = bill(rail, code, order.price, credit);
         }
     }
-    done(told)
+    kept(&key, done(told))
 }
 
 /// The square code a wallet's camera reads, for an order that waits.
 pub async fn picture(State(app): State<Arc<App>>, Route(name): Route<String>) -> Response {
-    let code = name.strip_suffix(".png").unwrap_or_default();
-    let link = app.ton.as_ref().and_then(|rail| Some(rail.link(code, app.book.ton_asked(code, unix())?)));
+    let drawn = aside(&app, move |app| {
+        let code = name.strip_suffix(".png")?;
+        let link = app.ton.as_ref()?.link(code, app.book.ton_asked(code, unix())?);
+        Some(art::encode(&art::enlarged(&art::code(&link)?, 6), false))
+    });
     // Never kept: what is to be sent changes with what has come.
-    link.and_then(|link| art::code(&link)).map_or_else(missing, |picture| bytes(art::encode(&art::enlarged(&picture, 6), false), "image/png", "no-store"))
+    drawn.await.flatten().map_or_else(missing, |picture| bytes(picture, "image/png", "no-store"))
 }
 
-/// An admin's word on the rail, if there is one in `body`: the rate, or whose a lost transfer is.
-pub fn told(app: &App, body: &Value) -> Result<(), Response> {
-    let Some(rail) = &app.ton else { return Ok(()) };
+/// An admin's word on the rail, if there is one in `body`: the rate; whose a lost transfer is, or that it is no
+/// donor's; one purse moved into another, looked at first and done when they are `sure`. What is to be said to them
+/// of the two purses, null when none were named.
+pub fn told(app: &App, body: &Value) -> Result<Value, Response> {
+    let Some(rail) = &app.ton else { return Ok(Value::Null) };
     if !body["ton"].is_null() {
         let rate = body["ton"].as_u64().and_then(|rate| u32::try_from(rate).ok()).filter(|rate| *rate <= RATE);
         let Some(rate) = rate else { return Err(say(StatusCode::BAD_REQUEST, "Курс: целое число звёзд за 1 TON, до 100000. 0 выключает")) };
@@ -724,22 +983,44 @@ pub fn told(app: &App, body: &Value) -> Result<(), Response> {
         rail.rate.store(rate, Ordering::Relaxed);
         println!("ton: an admin set {rate} stars a TON");
     }
-    if let (Some(hash), Some(code)) = (body["ton_give"]["hash"].as_str(), body["ton_give"]["code"].as_str()) {
-        match app.book.ton_give(hash, code.trim()) {
-            Some(true) => println!("ton: an admin gave the transfer {hash} to the donor of {code}"),
-            Some(false) => return Err(say(StatusCode::NOT_FOUND, "Такого кода нет, или перевод уже зачтён")),
+    let code_in = |word: &Value| codes_in(word.as_str().unwrap_or_default()).into_iter().next().ok_or_else(|| say(StatusCode::BAD_REQUEST, "Код выглядит так: ISL-7K2M9Q"));
+    let no_code = || say(StatusCode::NOT_FOUND, "Такого кода нет. Коды без перевода живут два дня: пусть зритель откроет новый счёт и назовёт его код");
+    if let Some(hash) = body["ton_give"]["hash"].as_str() {
+        let Some(hash) = hash_of(hash.trim()) else { return Err(say(StatusCode::BAD_REQUEST, "Это не хэш перевода")) };
+        let code = code_in(&body["ton_give"]["code"])?;
+        match app.book.ton_give(&hash, &code) {
+            Some(Given::Done) => println!("ton: an admin gave the transfer {hash} to the donor of {code}"),
+            Some(Given::NoCode) => return Err(no_code()),
+            Some(Given::NoTransfer) => return Err(say(StatusCode::NOT_FOUND, "Такой перевод не приходил, или он уже зачтён")),
             None => return Err(minute()),
         }
     }
-    Ok(())
+    if let Some(hash) = body["ton_pass"].as_str() {
+        if !app.book.ton_pass(hash) {
+            return Err(minute());
+        }
+        println!("ton: an admin says the transfer {hash} is no donor's");
+    }
+    let pair = &body["ton_move"];
+    if pair.is_null() {
+        return Ok(Value::Null);
+    }
+    let (from, to) = (code_in(&pair["from"])?, code_in(&pair["to"])?);
+    if pair["sure"] == true {
+        let moved = app.book.ton_move(&from, &to).ok_or_else(minute)?.ok_or_else(no_code)?;
+        println!("ton: an admin moved {} TON from the purse of {from} to that of {to}", shown(moved));
+        return Ok(json!({"moved": shown(moved)}));
+    }
+    let pair = app.book.ton_pair(&from, &to).ok_or_else(minute)?.ok_or_else(no_code)?;
+    Ok(json!({"credit": shown(pair.credit), "same": pair.same}))
 }
 
-/// The rail for the admins; null when the owners gave no address.
+/// The rail for the admins, with what their last word on two purses came to; null when the owners gave no address.
 #[must_use]
-pub fn desk(app: &App) -> Value {
+pub fn desk(app: &App, pair: Value) -> Value {
     app.ton.as_ref().map_or(Value::Null, |rail| {
-        let (got, credit) = app.book.ton_sums();
-        json!({"rate": rail.rate().unwrap_or(0), "address": rail.address, "got": shown(got), "credit": shown(credit), "fresh": rail.fresh(unix()), "lost": app.book.ton_lost()})
+        let ((got, credit), (lost, all)) = (app.book.ton_sums(), app.book.ton_lost());
+        json!({"rate": rail.rate().unwrap_or(0), "address": rail.address, "got": shown(got), "credit": shown(credit), "fresh": rail.fresh(unix()), "lost": lost, "lost_all": all, "pair": pair})
     })
 }
 
@@ -748,9 +1029,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::pay::tests::shared;
     use axum::extract::Query;
-    use axum::http::HeaderMap;
     use axum::response::IntoResponse;
-    use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
 
     pub(crate) const ADDRESS: &str = "UQBz0t2G7kGAOG63surT7KoJ28ha7fSriBX63N55ZMZCi_7l";
@@ -904,14 +1183,18 @@ pub(crate) mod tests {
         assert_eq!(paid.iter().map(|order| (order.id.as_str(), order.charge.as_deref(), order.gift)).collect::<Vec<_>>(), [("ISL-7K2M9Q", Some("ton:ISL-7K2M9Q"), false)]);
         assert_eq!((state(&book, "ISL-4HX8TB").as_str(), state(&book, "ISL-9ZQ3WD").as_str()), ("new", "new"));
         let credits = || ["anya", "vasya", "petya"].map(|purse| book.ton_credit(purse).expect("a sum"));
-        assert_eq!(credits(), [0, 300_000_000, 500_000_000]);
-        assert_eq!(book.ton_sums(), (900_000_000, 800_000_000));
-        // Under no code of ours: kept for the admins, who find whose it is, once.
-        let lost = book.ton_lost();
-        assert_eq!(lost.iter().map(|one| (one["ton"].clone(), one["comment"].clone())).collect::<Vec<_>>(), [(json!("0.04"), json!("")), (json!("0.2"), json!("isl-7k2m9q спасибо"))]);
-        let hash = lost[1]["hash"].as_str().expect("a hash");
-        assert_eq!((book.ton_give(hash, "ISL-000000"), book.ton_give(hash, "ISL-7K2M9Q"), book.ton_give(hash, "ISL-4HX8TB"), book.ton_give(EXACT, "ISL-4HX8TB")), (Some(false), Some(true), Some(false), Some(false)));
-        assert_eq!((credits(), book.ton_lost().len()), ([200_000_000, 300_000_000, 500_000_000], 1));
+        // Typed by hand in small letters and with a word after it, a code is still the code.
+        assert_eq!(credits(), [200_000_000, 300_000_000, 500_000_000]);
+        assert_eq!(book.ton_sums(), (1_100_000_000, 1_000_000_000));
+        // Under no code of ours: kept for the admins, who say it is no donor's, or find whose it is, once.
+        let (lost, all) = book.ton_lost();
+        assert_eq!((lost.iter().map(|one| (one["ton"].clone(), one["comment"].clone())).collect::<Vec<_>>(), all), (vec![(json!("0.04"), json!(""))], 1));
+        let hash = lost[0]["hash"].as_str().expect("a hash");
+        assert!(book.ton_pass(hash) && book.ton_lost() == (Vec::new(), 0));
+        assert_eq!((book.ton_sums(), credits()), ((1_100_000_000, 1_000_000_000), [200_000_000, 300_000_000, 500_000_000]), "and it changes no sum");
+        assert_eq!((book.ton_give(hash, "ISL-000000"), book.ton_give(hash, "ISL-7K2M9Q"), book.ton_give(hash, "ISL-4HX8TB"), book.ton_give(EXACT, "ISL-4HX8TB")), (Some(Given::NoCode), Some(Given::Done), Some(Given::NoTransfer), Some(Given::NoTransfer)));
+        assert!(book.ton_pass(EXACT) && book.ton_lost().1 == 0);
+        assert_eq!((credits(), book.ton_sums()), ([240_000_000, 300_000_000, 500_000_000], (1_140_000_000, 1_040_000_000)));
         // Asked as the indexer's own words for it are, from a little before the newest transfer read.
         let asked = indexer.asked.lock().expect("the asks").clone();
         assert_eq!((asked[0]["account"].as_str(), asked[0]["sort"].as_str(), asked[0]["key"].as_str()), (ACCOUNT, "asc", "a-key"));
@@ -929,7 +1212,7 @@ pub(crate) mod tests {
     fn a_donors_credit_pays_for_what_it_covers_and_for_no_more() {
         let (book, path) = shared("ton-credit");
         let ask = |id: &str, purse: &str, price: i64| book.ton_order(&order(id), purse, price, THEN).expect("written");
-        let Made::Waits(code) = ask("a", "anya", 50) else { panic!("no credit yet") };
+        let Made::Waits(code, 50) = ask("a", "anya", 50) else { panic!("no credit yet") };
         assert!(code.len() == 10 && code.starts_with("ISL-") && code[4..].bytes().all(|b| LETTERS.contains(&b)), "{code}");
         assert!(book.ton_waits(THEN + LIVES) && !book.ton_waits(THEN + LIVES * 3));
         // Too little, and the rest sent after it: together they pay, and what is over stays.
@@ -941,25 +1224,104 @@ pub(crate) mod tests {
         assert_eq!(book.ton_take(&came("3", THEN + 3, 50, &code), THEN), Some(Taken::Credit));
         // Two orders and credit for one: the first has it. Another's credit is another's.
         assert_eq!(ask("b", "anya", 60), Made::Paid);
-        assert!(matches!(ask("c", "anya", 60), Made::Waits(_)) && matches!(ask("d", "vasya", 10), Made::Waits(_)));
+        assert!(matches!(ask("c", "anya", 60), Made::Waits(..)) && matches!(ask("d", "vasya", 10), Made::Waits(..)));
         assert_eq!((book.ton_credit("anya"), book.ton_credit("vasya")), (Some(30), Some(0)));
         // Refused by the world, the price is hers again, and once.
         assert_eq!((book.close("b", "back", "NoLand"), book.ton_back("b"), book.ton_back("b"), book.ton_credit("anya")), (Some(true), Some(true), Some(true), Some(90)));
         assert_eq!((state(&book, "b").as_str(), book.reason("b").as_str()), ("refunded", "NoLand"));
         // Sent in time is in time whenever it is read; a moment later it is credit.
-        let Made::Waits(last) = ask("e", "petya", 50) else { panic!("no credit") };
+        let Made::Waits(last, _) = ask("e", "petya", 50) else { panic!("no credit") };
         assert_eq!(book.ton_take(&came("4", THEN + LIVES + 1, 50, &last), THEN + 9000), Some(Taken::Credit));
-        let Made::Waits(last) = ask("f", "sasha", 50) else { panic!("no credit") };
+        let Made::Waits(last, _) = ask("f", "sasha", 50) else { panic!("no credit") };
         assert_eq!(book.ton_take(&came("5", THEN + LIVES, 50, &last), THEN + 9000), Some(Taken::Paid("f".to_owned())));
         // So many unpaid and no more, of one donor's.
-        let made: Vec<bool> = (0..=OPEN).map(|n| matches!(ask(&format!("g{n}"), "misha", 50), Made::Waits(_))).collect();
+        let made: Vec<bool> = (0..=OPEN).map(|n| matches!(ask(&format!("g{n}"), "misha", 50), Made::Waits(..))).collect();
         assert_eq!(made.iter().filter(|made| **made).count(), OPEN as usize);
         assert_eq!(ask("g9", "misha", 50), Made::Full);
         assert_eq!(book.with(|db| db.query_row("SELECT COUNT(*) FROM orders WHERE id='g9'", [], |row| row.get::<_, i64>(0))), Some(0), "one refused is written nowhere");
-        // A code under which something came is remembered for good, one with nothing for a month.
+        // A code under which something came is remembered for good, one with nothing for two days.
         book.ton_sweep(THEN + CODES_KEPT + 1);
         let codes: Vec<String> = book.with(|db| db.prepare("SELECT order_id FROM ton_codes ORDER BY order_id")?.query_map([], |row| row.get(0))?.collect()).expect("codes");
         assert_eq!(codes, ["a", "e", "f"]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_code_is_known_however_a_person_typed_it() {
+        for typed in ["ISL-7K2M9Q", "isl-7k2m9q", " Isl 7k2m9q ", "isl7k2m9q", "за дождь: ISL—7K2M9Q!", "ISL-7K2M9Q, спасибо"] {
+            assert_eq!(codes_in(typed), ["ISL-7K2M9Q"], "{typed}");
+        }
+        assert_eq!(codes_in("isl-lOi2m9"), ["ISL-1012M9"], "a letter we do not use is the digit it looks like");
+        assert_eq!(codes_in("ISL-7K2M9Q или ISL-4HX8TB"), ["ISL-7K2M9Q", "ISL-4HX8TB"]);
+        for other in ["", "ISL-", "ISL-7K2M9", "ISL-7K2M9QX", "ISL-7K2MUU", "ISL-ОЛЕНЬ7", "island", "7K2M9Q", "ISL--7K2M9Q"] {
+            assert!(codes_in(other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_order_asked_for_again_is_the_same_order() {
+        let (book, path) = shared("ton-again");
+        let ask = |id: &str, price: i64| book.ton_order(&order(id), "anya", price, THEN).expect("written");
+        let Made::Waits(code, 50) = ask("a", 50) else { panic!("no credit yet") };
+        assert_eq!(ask("a", 70), Made::Waits(code.clone(), 50), "with its own code and its own price");
+        assert_eq!(book.ton_take(&came("1", THEN + 1, 150, &code), THEN), Some(Taken::Paid("a".to_owned())));
+        assert_eq!((ask("a", 50), ask("b", 40), ask("b", 40), book.ton_credit("anya")), (Made::Paid, Made::Paid, Made::Paid, Some(60)), "each is paid for once");
+        assert_eq!((book.ton_known("b", "anya", THEN), book.ton_known("c", "anya", THEN)), (Some(Some(Made::Paid)), Some(None)));
+        // Refused since, it is told so and not bought again.
+        assert_eq!((book.close("b", "back", "NoLand"), ask("b", 40), book.ton_back("b"), ask("b", 40)), (Some(true), Made::Refused("NoLand".to_owned()), Some(true), Made::Refused("NoLand".to_owned())));
+        assert_eq!(book.ton_credit("anya"), Some(100));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_purse_is_found_again_by_its_key_or_moved_by_an_admin() {
+        let (book, path) = shared("ton-purse");
+        for (code, purse) in [("ISL-7K2M9Q", "phone"), ("ISL-4HX8TB", "desk"), ("ISL-9ZQ3WD", "lost"), ("ISL-000000", "other")] {
+            waits(&book, code, purse, 500);
+        }
+        assert_eq!(book.ton_take(&came("1", THEN + 1, 100, "ISL-7K2M9Q"), THEN), Some(Taken::Credit));
+        // No such purse, and nothing is touched; one's own again, and nothing changes.
+        assert_eq!((book.ton_join(Some("phone"), "nobody"), book.ton_join(Some("phone"), "phone"), book.ton_credit("phone")), (Some(false), Some(true), Some(100)));
+        // The phone is given the desk's key: all it had is there, and so is what comes for its open order.
+        assert_eq!((book.ton_join(Some("phone"), "desk"), book.ton_join(None, "desk")), (Some(true), Some(true)));
+        assert_eq!(book.ton_take(&came("2", THEN + 2, 400, "ISL-7K2M9Q"), THEN), Some(Taken::Paid("ISL-7K2M9Q".to_owned())));
+        assert_eq!((book.close("ISL-7K2M9Q", "back", "NoLand"), book.ton_back("ISL-7K2M9Q")), (Some(true), Some(true)));
+        assert_eq!((book.ton_credit("phone"), book.ton_credit("desk")), (Some(0), Some(500)));
+        // A key is lost. A little sent from the same wallet under a new code shows whose purse it was.
+        assert_eq!(book.ton_take(&came("3", THEN + 3, 70, "ISL-9ZQ3WD"), THEN), Some(Taken::Credit));
+        assert_eq!((book.ton_pair("ISL-9ZQ3WD", "ISL-000000"), book.ton_pair("ISL-9ZQ3WD", "ISL-111111")), (Some(Some(Pair { credit: 70, same: false })), Some(None)));
+        assert_eq!(book.ton_take(&came("4", THEN + 4, 10, "ISL-000000"), THEN), Some(Taken::Credit));
+        assert_eq!(book.ton_pair("ISL-9ZQ3WD", "ISL-000000"), Some(Some(Pair { credit: 70, same: true })));
+        let sums = book.ton_sums();
+        assert_eq!((book.ton_move("ISL-9ZQ3WD", "ISL-000000"), book.ton_move("ISL-9ZQ3WD", "ISL-000000"), book.ton_move("ISL-111111", "ISL-000000")), (Some(Some(70)), Some(Some(0)), Some(None)), "once, and there is nothing more to move");
+        assert_eq!((book.ton_credit("lost"), book.ton_credit("other"), book.ton_sums()), (Some(0), Some(80), sums));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn no_one_address_takes_the_minute_from_the_others() {
+        let (book, path) = shared("ton-room");
+        let rail = Rail::open(&book, ADDRESS, "", String::new()).expect("a rail");
+        let at = |n: u8| Some(IpAddr::from([203, 0, 113, n]));
+        let many = |from: Option<IpAddr>, minute: u64| (0..100).filter(|_| rail.room(minute * 60, from)).count();
+        assert_eq!((many(at(1), 1), many(at(1), 1), many(at(2), 1)), (6, 0, 6));
+        assert_eq!((many(None, 1), many(at(3), 1)), (48, 0), "from wherever they come, only so many in all");
+        assert_eq!(many(at(1), 2), 6, "and the next minute is another");
+        // Whom the proxies heard, not what the visitor wrote before them.
+        let from = |lines: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", line.parse().expect("a line"));
+            }
+            from_of(&headers).map(|ip| ip.to_string())
+        };
+        assert_eq!(from(&["198.51.100.7, 203.0.113.9"]).as_deref(), Some("203.0.113.9"));
+        assert_eq!(from(&["203.0.113.9, 172.18.0.1", "127.0.0.1"]).as_deref(), Some("203.0.113.9"));
+        assert_eq!(from(&["2001:db8:1:2:3:4:5:6"]).as_deref(), Some("2001:db8:1:2::"));
+        assert_eq!((from(&[]), from(&["10.0.0.1"]), from(&["unknown, fd00::1"])), (None, None, None), "told of no one, no one is counted apart");
+        // An order is over only once the chain was read past its time.
+        rail.heard.store(THEN + LIVES + BEHIND, Ordering::Relaxed);
+        assert!(!rail.past(THEN as f64) && rail.past(THEN as f64 - 1.0));
         let _ = std::fs::remove_file(path);
     }
 
@@ -1025,7 +1387,7 @@ pub(crate) mod tests {
         rail.read(&book, THEN + 9000).await.expect("read");
         assert_eq!((state(&book, "ISL-7K2M9Q").as_str(), book.get(UPTO)), ("paid", Some((THEN + 1500).to_string())), "sent in time, it pays however late it is read");
         assert_eq!(indexer.asked.lock().expect("the asks").last().map(|asked| asked["offset"].clone()), Some(PAGE.to_string()));
-        assert!(book.ton_lost().is_empty(), "dust is not shown to the admins");
+        assert_eq!(book.ton_lost(), (Vec::new(), 0), "dust is not shown to the admins");
         // Nothing listens where the indexer should be.
         let nowhere = Rail::open(&book, ADDRESS, "http://127.0.0.1:9/api/v3", String::new()).expect("a rail");
         assert_eq!(nowhere.read(&book, THEN + 9000).await.expect_err("no one is there").said, "network");

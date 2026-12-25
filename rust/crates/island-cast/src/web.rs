@@ -3,6 +3,7 @@
 //!     /                         the page, also the bot's Mini App
 //!     /live/<n>/beat.json       two seconds of the world; /live/<n>/<x>_<y>.json one sector of it. Never changed.
 //!     /now                      the world's numbers, the vote, the menu; made anew every second
+//!     /call                     what the video says to its viewers, for a server that makes it by following this one
 //!     /tv/live.m3u8             the world as video: while it goes to a platform, or, where the admins have
 //!                               opened it, while a player asks for it
 //!     /art/…  /assets/<build>/… the game's pictures and the page's own files
@@ -97,6 +98,8 @@ pub struct App {
     waking: RwLock<Vec<u8>>,
     /// When each viewer last asked for each of the things there are to ask for.
     last: Mutex<HashMap<(i64, &'static str), u64>>,
+    /// Held by the admin who changes the prices, so that of two at once neither loses the other's.
+    pricing: Mutex<()>,
     /// The invoices each viewer holds unpaid.
     bills: Mutex<HashMap<i64, Vec<Bill>>>,
     /// When the pages that went silent were last looked for.
@@ -209,6 +212,7 @@ impl App {
             preview: RwLock::new(Vec::new()),
             waking: RwLock::new(Vec::new()),
             last: Mutex::new(HashMap::new()),
+            pricing: Mutex::new(()),
             bills: Mutex::new(HashMap::new()),
             swept: AtomicU64::new(0),
             tv_open,
@@ -250,16 +254,19 @@ impl App {
         }
     }
 
-    /// One admin's word on prices, written into the book first and only then in force, all of it or none.
+    /// One admin's word on prices, written into the book first and only then in force, all of it or none. The
+    /// prices in force are not held while the book is written: the world's thread reads them every second.
     fn reprice(&self, admin: i64, set: &serde_json::Map<String, Value>) -> Result<(), Response> {
-        let mut prices = self.hub.prices.write().map_err(|_| say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"))?;
-        let new = prices::changed(&prices, set).map_err(|why| say(StatusCode::BAD_REQUEST, &why))?;
-        if new != *prices {
+        let minute = || say(StatusCode::SERVICE_UNAVAILABLE, "Минуту");
+        let _alone = self.pricing.lock().map_err(|_| minute())?;
+        let was = self.hub.prices.read().map_err(|_| minute())?.clone();
+        let new = prices::changed(&was, set).map_err(|why| say(StatusCode::BAD_REQUEST, &why))?;
+        if new != was {
             if !self.book.set("prices", &serde_json::to_string(&new).unwrap_or_default()) {
                 return Err(say(StatusCode::SERVICE_UNAVAILABLE, "Цены не записались и остались прежними. Попробуй ещё раз"));
             }
-            println!("prices: {admin} set {new:?}, was {:?}", *prices);
-            *prices = new;
+            println!("prices: {admin} set {new:?}, was {was:?}");
+            *self.hub.prices.write().map_err(|_| minute())? = new;
         }
         Ok(())
     }
@@ -337,6 +344,13 @@ pub(crate) fn missing() -> Response {
     (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")], "{}").into_response()
 }
 
+/// Work on the book, away from the threads that answer: it may wait for the disk or for whoever has the book just
+/// now, and the feed must not wait along with it. None when the work fell.
+pub(crate) async fn aside<T: Send + 'static>(app: &Arc<App>, work: impl FnOnce(&App) -> T + Send + 'static) -> Option<T> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || work(&app)).await.ok()
+}
+
 async fn index(State(app): State<Arc<App>>) -> Response {
     bytes(app.index.clone(), "text/html; charset=utf-8", "no-cache")
 }
@@ -391,9 +405,10 @@ async fn now(State(app): State<Arc<App>>) -> Response {
     let Ok(state) = app.hub.now.read().map(|now| now.clone()) else { return missing() };
     let mut body = serde_json::to_value(&state).unwrap_or_default();
     body["live"] = json!(unix() as f64 - state.at < 15.0);
-    body["bot"] = json!(app.book.get("bot").unwrap_or_default());
+    let (bot, door) = aside(&app, |app| (app.book.get("bot"), app.book.door())).await.unwrap_or_default();
+    body["bot"] = json!(bot.unwrap_or_default());
     // What a link into the island begins with; where it is met, and what its follower wants, is put after it.
-    body["door"] = json!(app.book.door().unwrap_or_default());
+    body["door"] = json!(door.unwrap_or_default());
     body["watching"] = json!(app.watching(None));
     // Each power's price in TON, while the admins offer it: for the plain page, which shows it outside Telegram only.
     body["ton"] = app.ton.as_ref().map_or(Value::Null, |rail| rail.prices(|power| app.hub.price(power)));
@@ -402,6 +417,10 @@ async fn now(State(app): State<Arc<App>>) -> Response {
     body["tv_want"] = json!(unix().saturating_sub(app.hub.tv_wanted.load(Ordering::Relaxed)) < 90);
     body["kinds"] = json!(Kind::ALL.map(|k| json!({"art": k.life().art, "one": k.life().one, "many": k.life().many})));
     ([(header::CACHE_CONTROL, "public, max-age=1")], Json(body)).into_response()
+}
+
+async fn call(State(app): State<Arc<App>>) -> Response {
+    ([(header::CACHE_CONTROL, "public, max-age=1")], Json(app.hub.call())).into_response()
 }
 
 async fn health(State(app): State<Arc<App>>) -> Response {
@@ -490,21 +509,29 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         Err(refusal) => return refusal,
     };
     let viewer = format!("tg:{}", person.id);
-    let dev = person.id == DEV;
+    let (uid, dev) = (person.id, person.id == DEV);
     let admin = dev || app.admins.contains(&person.id);
     if !dev && what != "me" {
         // Whoever is on the island is not written to about it.
-        app.book.here(person.id);
+        aside(&app, move |app| app.book.here(uid)).await;
     }
     match what {
         "me" => {
             // The page asks this once, as it opens: the one place where a viewer is written down as come.
-            let code = if dev { None } else { app.book.seen(&Seen { uid: person.id, name: &person.name, start: person.start.as_deref(), writes: person.writes, tz: body["tz"].as_i64(), opened: true }) };
-            let (stars, orders) = app.book.earned();
-            let streams = app.hub.targets.read().map(|t| t.len()).unwrap_or(0);
-            // Whether the page is to ask, at a strong moment of their own animal, if the bot may write to them.
-            let ask = !dev && push::on(&app.book) && app.book.letters(person.id) == (false, false);
-            done(json!({"letters": {"ask": ask}, "admin": admin, "name": person.name, "code": code, "earned": if admin { json!({"stars": stars, "orders": orders}) } else { Value::Null }, "streams": if admin { json!(streams) } else { Value::Null }}))
+            let tz = body["tz"].as_i64();
+            let told = aside(&app, move |app| {
+                let code = if dev { None } else { app.book.seen(&Seen { uid, name: &person.name, start: person.start.as_deref(), writes: person.writes, tz, opened: true }) };
+                // Whether the page is to ask, at a strong moment of their own animal, if the bot may write to them.
+                let ask = !dev && push::on(&app.book) && app.book.letters(uid) == (false, false);
+                let mut told = json!({"letters": {"ask": ask}, "admin": admin, "name": person.name, "code": code, "earned": null, "streams": null});
+                if admin {
+                    let (stars, orders) = app.book.earned();
+                    told["earned"] = json!({"stars": stars, "orders": orders});
+                    told["streams"] = json!(app.hub.targets.read().map(|t| t.len()).unwrap_or(0));
+                }
+                told
+            });
+            told.await.map_or_else(|| say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"), done)
         }
         // Said now and then by a page that is open: its viewer is here. And what has just happened to their animal.
         "mine" => {
@@ -513,22 +540,21 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         }
         "push" => {
             let Some(on) = body["on"].as_bool() else { return say(StatusCode::BAD_REQUEST, "Да или нет?") };
-            if !dev {
-                if !app.book.hush(person.id, !on) {
-                    return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту");
-                }
-                if on {
+            let kept = aside(&app, move |app| {
+                let kept = dev || app.book.hush(uid, !on);
+                if kept && on && !dev {
                     // The page says that Telegram let the bot write. Were it not so, the first letter finds it out.
-                    app.book.may_write(person.id, true);
+                    app.book.may_write(uid, true);
                 }
-            }
-            done(json!({"on": on}))
+                kept
+            });
+            if kept.await == Some(true) { done(json!({"on": on})) } else { say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") }
         }
         "vote" => {
             let (reply, answer) = oneshot::channel();
             app.hub.send(Ask::Vote { viewer, choice: body["choice"].as_u64().unwrap_or(99) as usize, reply });
             if answer.await.unwrap_or(false) {
-                app.step(person.id, Step::Acted);
+                aside(&app, move |app| app.step(uid, Step::Acted)).await;
                 done(json!({"ok": true}))
             } else {
                 say(StatusCode::CONFLICT, "Голосование уже закрыто")
@@ -537,7 +563,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         "cheer" => match body["kind"].as_u64().and_then(|k| Kind::of(k as usize)) {
             Some(kind) => {
                 app.hub.send(Ask::Cheer { viewer, kind });
-                app.step(person.id, Step::Acted);
+                aside(&app, move |app| app.step(uid, Step::Acted)).await;
                 done(json!({"ok": true}))
             }
             None => say(StatusCode::BAD_REQUEST, "Такого вида нет"),
@@ -546,7 +572,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             let (reply, answer) = oneshot::channel();
             app.hub.send(Ask::Adopt { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, reply });
             if answer.await.unwrap_or(false) {
-                app.step(person.id, Step::Acted);
+                aside(&app, move |app| app.step(uid, Step::Acted)).await;
                 done(json!({"ok": true}))
             } else {
                 say(StatusCode::CONFLICT, "Не вышло: зверь уже под опекой или у тебя уже есть подопечный")
@@ -571,11 +597,12 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             let stars = app.hub.price(power);
             let order = Order { id: id.clone(), uid: person.id, name: person.name, power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars, gift, charge: None };
             if gift {
-                return if app.book.make(&order) { done(json!({"ok": true, "link": "dev"})) } else { say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
+                let made = aside(&app, move |app| app.book.make(&order)).await;
+                return if made == Some(true) { done(json!({"ok": true, "link": "dev"})) } else { say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
             }
             // An invoice costs an order kept in the book and a call to Telegram in the bot's name, and asking is
             // free: a viewer holds only so many unpaid.
-            match app.bill(&order) {
+            match aside(&app, move |app| app.bill(&order)).await.unwrap_or(Billing::Failed) {
                 Billing::Made => {}
                 Billing::Full => return say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут"),
                 Billing::Failed => return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
@@ -584,7 +611,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             let invoice = json!({"title": label, "description": note, "payload": id, "currency": "XTR", "prices": [{"label": label, "amount": stars}]});
             match app.bot.call("createInvoiceLink", invoice, 20).await {
                 Ok(Value::String(link)) => {
-                    app.step(person.id, Step::Billed);
+                    aside(&app, move |app| app.step(uid, Step::Billed)).await;
                     done(json!({"link": link}))
                 }
                 // The order stays in the book and stays held against them: while Telegram refuses or is slow,
@@ -648,12 +675,13 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             if let Err(refusal) = newspaper(&app, &body).await {
                 return refusal;
             }
-            if let Err(refusal) = ton::told(&app, &body) {
-                return refusal;
-            }
+            let rail = match ton::told(&app, &body) {
+                Ok(said) => ton::desk(&app, said),
+                Err(refusal) => return refusal,
+            };
             let (places, all) = app.book.funnel();
             let powers = Power::ALL.map(|power| json!({"id": power.id(), "label": power.words().0, "stars": app.hub.price(power), "own": power.stars()}));
-            done(json!({"prices": powers, "chat": app.hub.channel(), "chat_on": app.hub.chat_on.load(Ordering::Relaxed), "places": places, "all": all, "herald": herald_of(&app.book), "push": push_of(&app.book), "ton": ton::desk(&app)}))
+            done(json!({"prices": powers, "chat": app.hub.channel(), "chat_on": app.hub.chat_on.load(Ordering::Relaxed), "places": places, "all": all, "herald": herald_of(&app.book), "push": push_of(&app.book), "ton": rail}))
         }
         _ => missing(),
     }
@@ -664,7 +692,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
 fn herald_of(book: &Book) -> Value {
     let channel = herald::channel(book);
     let posts = book.lately(crate::outbox::MOMENT, unix().saturating_sub(7 * 86_400)).map_or(0, |posts| posts.len());
-    json!({"on": herald::on(book), "channel": channel.as_ref().map(|channel| if channel.title.is_empty() { channel.id.to_string() } else { channel.title.clone() }), "trouble": herald::trouble(book), "posts": posts})
+    json!({"on": herald::on(book), "channel": channel.as_ref().map(|channel| if channel.title.is_empty() { channel.id.to_string() } else { channel.title.clone() }), "trouble": herald::trouble(book), "loose": herald::loose(book), "posts": posts})
 }
 
 /// How the evening letters are: whether they go out, how many viewers they could go to, how many went in a day.
@@ -731,6 +759,7 @@ pub fn routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/now", get(now))
+        .route("/call", get(call))
         .route("/live/{n}/{name}", get(live))
         .route("/art/{*path}", get(|state, path, uri| file(state, path, uri, "art/")))
         .route("/assets/{*path}", get(|state, path, uri| file(state, path, uri, "assets/")))
@@ -1180,6 +1209,9 @@ mod tests {
         let (_, told) = desk(json!({"chat": ""})).await;
         assert_eq!((&told["chat"], app.book.get("chat").as_deref()), (&json!(""), Some("")), "turned off, and off after a restart too");
         assert_eq!(app.book.funnel().1.came, 0, "one who came by the preview's key is counted nowhere");
+        // What the video says is told to the server that makes it, at an address of its own.
+        *app.hub.calls.write().expect("the calls") = vec!["Последние волки. Спаси".to_owned()];
+        assert_eq!(answer(&app, get("/call")).await.2, r#"["Последние волки. Спаси"]"#.as_bytes());
         let _ = std::fs::remove_dir_all(&game);
     }
 
@@ -1250,7 +1282,7 @@ mod tests {
         };
         let admin = "dev:a-long-preview-key";
         let (_, told) = ask(admin, "desk", json!({})).await;
-        assert_eq!((&told["herald"], &told["push"]), (&json!({"on": false, "channel": null, "trouble": "", "posts": 0}), &json!({"on": false, "may": 0, "sent": 0})), "dark until an admin says so");
+        assert_eq!((&told["herald"], &told["push"]), (&json!({"on": false, "channel": null, "trouble": "", "loose": "", "posts": 0}), &json!({"on": false, "may": 0, "sent": 0})), "dark until an admin says so");
         assert_eq!(ask(&init, "me", json!({})).await.1["letters"], json!({"ask": false}), "and no one is asked for letters that are not sent");
         assert_eq!(ask(admin, "desk", json!({"channel": "@other"})).await.0, StatusCode::BAD_REQUEST);
         let (_, told) = ask(admin, "desk", json!({"channel": "https://t.me/island_live", "herald": true, "push": true})).await;
@@ -1329,10 +1361,45 @@ mod tests {
         // What is left goes towards the next.
         let (_, bill) = ask(&app, "ton", again).await;
         assert_eq!((&bill["ton"], &bill["price"]), (&json!("0.15"), &json!("0.2")));
+        // The key is in a cookie too, and with that alone the page is told its key again.
+        let with = |path: &str, cookie: &str, body: Value| {
+            let mut request = post(path, true, &body.to_string());
+            request.headers_mut().insert(header::COOKIE, cookie.parse().expect("a cookie"));
+            request
+        };
+        let (_, headers, told) = answer(&app, with("/api/purse", &format!("a=b; purse={key}"), json!({}))).await;
+        assert_eq!(serde_json::from_slice::<Value>(&told).unwrap_or_default(), json!({"credit": "0.05", "fresh": false, "key": key}));
+        let cookie = said(&headers, header::SET_COOKIE);
+        assert!(cookie.starts_with(&format!("purse={key}; Path=/api/;")) && cookie.contains("HttpOnly") && cookie.contains("Secure") && cookie.contains("SameSite=Strict"), "{cookie}");
+        assert!(said(&answer(&app, post("/api/purse", true, "{}")).await.1, header::SET_COOKIE).is_empty(), "no key, no cookie");
+        // In another browser the key typed opens the same purse; one that was never here opens nothing.
+        let (status, told) = ask(&app, "purse", json!({"join": format!(" {} ", key.to_uppercase())})).await;
+        assert_eq!((status, &told["credit"], &told["key"]), (StatusCode::OK, &json!("0.05"), &json!(key)));
+        assert_eq!((ask(&app, "purse", json!({"join": "1".repeat(32)})).await.0, ask(&app, "purse", json!({"join": code})).await.0), (StatusCode::NOT_FOUND, StatusCode::BAD_REQUEST));
+        // An answer lost on its way is asked for again by the same number: one order, one payment.
+        assert!(app.book.with(|db| db.execute("INSERT INTO ton_ledger SELECT 'in:h2', purse, 400000000, 1 FROM ton_codes WHERE code=?1", [&code])).is_some());
+        let mut wish = rain.clone();
+        (wish["key"], wish["once"]) = (json!(key), json!("0123456789abcdef"));
+        for _ in 0..8 {
+            assert_eq!(ask(&app, "ton", wish.clone()).await, (StatusCode::OK, json!({"key": key, "paid": true})), "however often: it is no new order");
+        }
+        assert_eq!((app.book.in_state("paid").len(), &ask(&app, "purse", json!({"key": key})).await.1["credit"]), (2, &json!("0.25")));
+        // Its half hour over, it is not called too late before the chain was read so far.
+        assert!(app.book.with(|db| db.execute("UPDATE ton_codes SET made=made - 1900 WHERE code=?1", [&code])).is_some());
+        assert_eq!(ask(&app, "purse", json!({"key": key, "code": code})).await.1["order"], json!("look"));
+        // An admin is shown two purses before one is moved into the other.
+        let (_, stranger) = ask(&app, "ton", rain.clone()).await;
+        let pair = |sure: bool| json!({"init": admin, "ton_move": {"from": code, "to": stranger["code"], "sure": sure}});
+        assert_eq!(ask(&app, "desk", pair(false)).await.1["ton"]["pair"], json!({"credit": "0.25", "same": false}));
+        assert_eq!(ask(&app, "desk", pair(true)).await.1["ton"]["pair"], json!({"moved": "0.25"}));
+        assert_eq!((&ask(&app, "purse", json!({"key": key})).await.1["credit"], &ask(&app, "purse", json!({"key": stranger["key"]})).await.1["credit"]), (&json!("0"), &json!("0.25")));
+        assert_eq!(ask(&app, "desk", json!({"init": admin, "ton_move": {"from": "вася", "to": code}})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ask(&app, "desk", json!({"init": admin, "ton_give": {"hash": "ab".repeat(32), "code": code}})).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ask(&app, "desk", pair(false)).await.1["ton"]["pair"], json!({"credit": "0", "same": false}));
         // Turned off, nothing more is sold, and what a donor has is still told.
         let (_, told) = ask(&app, "desk", json!({"init": admin, "ton": 0})).await;
-        assert_eq!((&told["ton"]["rate"], &told["ton"]["credit"], offered(&app).await), (&json!(0), &json!("0.05"), Value::Null));
-        assert_eq!((ask(&app, "ton", rain).await.0, ask(&app, "purse", json!({"key": key})).await.1["credit"].clone()), (StatusCode::NOT_FOUND, json!("0.05")));
+        assert_eq!((&told["ton"]["rate"], &told["ton"]["credit"], offered(&app).await), (&json!(0), &json!("0.25"), Value::Null));
+        assert_eq!((ask(&app, "ton", rain).await.0, ask(&app, "purse", json!({"key": key})).await.1["credit"].clone()), (StatusCode::NOT_FOUND, json!("0")));
         let _ = std::fs::remove_dir_all(&game);
     }
 

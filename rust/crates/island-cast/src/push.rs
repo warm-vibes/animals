@@ -105,22 +105,53 @@ impl Book {
                 .query_map(params![now as f64, most as i64], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
         });
-        rows.unwrap_or_default().into_iter().filter_map(|(uid, tz, tale)| Some((uid, tz, serde_json::from_str(&tale).ok()?))).collect()
+        let (mut due, mut strange) = (Vec::new(), Vec::new());
+        for (uid, tz, tale) in rows.unwrap_or_default() {
+            match serde_json::from_str(&tale) {
+                Ok(tale) => due.push((uid, tz, tale)),
+                Err(_) => strange.push(uid),
+            }
+        }
+        self.pass_by(&strange, now);
+        due
     }
 
-    /// Writes an evening letter down together with its viewer having been written to: both or neither.
-    fn call(&self, letter: &Letter, now: u64) -> bool {
+    /// Tales a later version of the server wrote, which this one cannot read, are kept as they are; their viewers are
+    /// taken for written to, or they would stand before all others in every pass.
+    fn pass_by(&self, strange: &[i64], now: u64) {
+        if strange.is_empty() {
+            return;
+        }
+        eprintln!("push: {} tales cannot be read by this server; their viewers get no letter today", strange.len());
         self.with(|db| {
             let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-            let made = outbox::put(&all, letter, now)?;
-            all.execute(
-                "UPDATE keepers SET missed = CASE WHEN COALESCE((SELECT last FROM people WHERE people.uid=keepers.uid), 0) > sent THEN 1 ELSE missed + 1 END, sent=?1 WHERE uid=?2",
-                params![now as f64, letter.chat],
-            )?;
+            for uid in strange {
+                all.execute("UPDATE keepers SET sent=?1 WHERE uid=?2", params![now as f64, uid])?;
+            }
+            all.commit()
+        });
+    }
+
+    /// Writes evening letters down together with their viewers having been written to, all in one: a write each
+    /// would keep payments waiting. How many were new.
+    fn call(&self, letters: &[Letter], now: u64) -> usize {
+        if letters.is_empty() {
+            return 0;
+        }
+        self.with(|db| {
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            let mut made = 0;
+            for letter in letters {
+                made += usize::from(outbox::put(&all, letter, now)?);
+                all.execute(
+                    "UPDATE keepers SET missed = CASE WHEN COALESCE((SELECT last FROM people WHERE people.uid=keepers.uid), 0) > sent THEN 1 ELSE missed + 1 END, sent=?1 WHERE uid=?2",
+                    params![now as f64, letter.chat],
+                )?;
+            }
             all.commit()?;
             Ok(made)
         })
-        .unwrap_or(false)
+        .unwrap_or(0)
     }
 }
 
@@ -229,14 +260,13 @@ fn evening(hub: &Hub, book: &Book, now: u64) -> usize {
         return 0;
     }
     let Some(sent) = book.lately(EVENING, now.saturating_sub(86_400)) else { return 0 };
-    let mut made = 0;
-    for (uid, tz, kept) in book.due(now, A_PASS.min(A_DAY.saturating_sub(sent.len()))) {
+    let letter = |(uid, tz, kept): (i64, i64, Tale)| {
         let tale = hub.wards.lock().ok().and_then(|wards| wards.of(uid).cloned()).unwrap_or(kept);
         let day = (now as i64 + tz * 60) / 86_400;
-        let letter = Letter { key: format!("evening:{uid}:{day}"), sort: EVENING, chat: uid, text: words(&tale, &state), button: "На остров", until: now + LIVES, ..Letter::default() };
-        made += usize::from(book.call(&letter, now));
-    }
-    made
+        Letter { key: format!("evening:{uid}:{day}"), sort: EVENING, chat: uid, text: words(&tale, &state), button: "На остров", until: now + LIVES, ..Letter::default() }
+    };
+    let letters: Vec<Letter> = book.due(now, A_PASS.min(A_DAY.saturating_sub(sent.len()))).into_iter().map(letter).collect();
+    book.call(&letters, now)
 }
 
 /// Keeps the tales, and writes the evening's letters when they are on, for as long as the server runs.
@@ -342,6 +372,22 @@ mod tests {
         let got: Vec<u64> = (22..26).filter(|day| on_day(*day) == 1).collect();
         assert_eq!(got, [22]);
         assert!(book.tales().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn tales_of_a_later_server_keep_no_one_elses_letter_back() {
+        let (book, path) = shared("push-strange");
+        let now = half_past_seven();
+        assert!(switch(&book, true));
+        for uid in 1..=A_PASS as i64 + 1 {
+            viewer(&book, uid, Some(180), now, 5);
+        }
+        book.with(|db| db.execute("UPDATE keepers SET tale=replace(tale, '\"Deer\"', '\"Dragon\"') WHERE uid <= ?1", [A_PASS as i64])).expect("sql");
+        assert_eq!(evening(&hub_at(now), &book, now), 0, "a pass full of tales that cannot be read");
+        assert_eq!((evening(&hub_at(now), &book, now), written(&book)), (1, vec![A_PASS as i64 + 1]), "and the next has whoever stood behind them");
+        let kept: i64 = book.with(|db| db.query_row("SELECT COUNT(*) FROM keepers WHERE tale LIKE '%Dragon%'", [], |row| row.get(0))).expect("a count");
+        assert_eq!(kept, A_PASS as i64, "the tales are there for a server that can");
         let _ = std::fs::remove_file(path);
     }
 

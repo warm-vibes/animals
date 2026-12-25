@@ -101,10 +101,6 @@ pub struct Beat {
     pub counts: [u32; 5],
     /// 0 calm, 1 a golden age, 2 hell.
     pub stage: u8,
-    /// For the video alone, whose viewers cannot tap: what they are called to do just now, then how to take part
-    /// from a platform's chat while one is read.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub call: Vec<String>,
     /// Blows from the sky: seconds into the stretch, and where.
     pub flashes: Vec<(f32, f32, f32)>,
     /// Where the herds are, for a view from far off: `[x, y, kind, how many]`, a kind in a quarter of a sector.

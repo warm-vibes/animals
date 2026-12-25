@@ -81,7 +81,7 @@ impl Book {
         let now = unix() as f64;
         let src = who.start.and_then(came_by).unwrap_or_default();
         let tz = who.tz.filter(|minutes| (-CLOCK..=CLOCK).contains(minutes));
-        self.with(|db| {
+        self.lightly(|db| {
             db.query_row(
                 "INSERT INTO people (uid, name, first, last, src, writes, tz, opened) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(uid) DO UPDATE SET name=excluded.name, last=excluded.last, writes=MAX(writes, excluded.writes),
@@ -102,13 +102,13 @@ impl Book {
             Step::Acted => "acted",
             Step::Billed => "billed",
         };
-        self.with(|db| db.execute(&format!("UPDATE people SET {column}=?1 WHERE uid=?2 AND {column} IS NULL"), params![unix() as f64, uid]));
+        self.lightly(|db| db.execute(&format!("UPDATE people SET {column}=?1 WHERE uid=?2 AND {column} IS NULL"), params![unix() as f64, uid]));
     }
 
     /// A viewer is here just now, whatever they do. Written once in ten minutes: a page that is open says it far
     /// oftener, and the book is the payments' too.
     pub fn here(&self, uid: i64) {
-        self.with(|db| db.execute("UPDATE people SET last=?1 WHERE uid=?2 AND last < ?1 - 600", params![unix() as f64, uid]));
+        self.lightly(|db| db.execute("UPDATE people SET last=?1 WHERE uid=?2 AND last < ?1 - 600", params![unix() as f64, uid]));
     }
 
     /// Whether the bot may write to a viewer, when Telegram says it changed: they stopped the bot, or let it on.

@@ -119,18 +119,30 @@ impl Book {
         .flatten()
     }
 
+    /// Notes what becomes of a letter. For an evening one the disk is not waited for: they go by the hundred, and a
+    /// machine that loses power at that moment costs a viewer the same letter twice, no more.
+    fn mark<T>(&self, row: &Row, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+        if row.sort == EVENING { self.lightly(f) } else { self.with(f) }
+    }
+
     /// Where a letter now stands, with what Telegram said of it. False when that could not be written.
-    fn stands(&self, id: i64, state: &str, said: &str) -> bool {
-        self.with(|db| db.execute("UPDATE outbox SET state=?1, said=?2 WHERE id=?3", params![state, said, id])).is_some()
+    fn stands(&self, row: &Row, state: &str, said: &str) -> bool {
+        self.mark(row, |db| db.execute("UPDATE outbox SET state=?1, said=?2 WHERE id=?3", params![state, said, row.id])).is_some()
     }
 
     fn try_later(&self, row: &Row, due: u64, tries: u32, said: &str) {
-        self.with(|db| db.execute("UPDATE outbox SET state='wait', due=?1, tries=?2, said=?3, photo=?4 WHERE id=?5", params![due as f64, tries, said, row.photo, row.id]));
+        self.mark(row, |db| db.execute("UPDATE outbox SET state='wait', due=?1, tries=?2, said=?3, photo=?4 WHERE id=?5", params![due as f64, tries, said, row.photo, row.id]));
     }
 
     /// Gives up every letter of this sort that still waits: it is turned off, or its chat is shut.
     pub fn give_up_waiting(&self, sort: &str, why: &str) {
         self.with(|db| db.execute("UPDATE outbox SET state='dropped', said=?1 WHERE sort=?2 AND state='wait'", [why, sort]));
+    }
+
+    /// Lets today's post at the top be made again: one given up stands in the way of the next no more, and with
+    /// `sent` neither does one that went out.
+    pub fn pin_anew(&self, sent: bool) {
+        self.with(|db| db.execute("DELETE FROM outbox WHERE sort=?1 AND (state='dropped' OR ?2 AND state='sent')", params![PIN, sent]));
     }
 
     /// After a start: a letter that was on its way when the last server ended may have arrived. And rows too old to
@@ -222,15 +234,15 @@ impl Carrier {
         let Some(mut row) = self.book.next_letter(now) else { return false };
         if let Some(why) = self.unfit(&row, now) {
             self.drop_picture(&row);
-            return self.book.stands(row.id, "dropped", why);
+            return self.book.stands(&row, "dropped", why);
         }
-        if !self.book.stands(row.id, "going", "") {
+        if !self.book.stands(&row, "going", "") {
             return false;   // the book takes no writes: a letter it cannot remember is not sent
         }
         let said = match self.send(&row).await {
             Ok(message) => {
                 self.drop_picture(&row);
-                self.book.with(|db| db.execute("UPDATE outbox SET state='sent', message=?1 WHERE id=?2", params![message, row.id]));
+                self.book.mark(&row, |db| db.execute("UPDATE outbox SET state='sent', message=?1 WHERE id=?2", params![message, row.id]));
                 return true;
             }
             Err(said) => said,
@@ -250,11 +262,11 @@ impl Carrier {
             }
             Verdict::Unsure => {
                 self.drop_picture(&row);
-                self.book.stands(row.id, "unsure", &said);
+                self.book.stands(&row, "unsure", &said);
             }
             Verdict::Shut | Verdict::Bad => {
                 self.drop_picture(&row);
-                self.book.stands(row.id, "dropped", &said);
+                self.book.stands(&row, "dropped", &said);
             }
         }
         if verdict == Verdict::Shut {
@@ -304,12 +316,19 @@ impl Carrier {
             let mut change = body.clone();
             change["message_id"] = json!(message);
             change["media"] = json!({"type": "photo", "media": "attach://photo", "caption": row.text});
-            match self.bot.upload("editMessageMedia", &change, picture.clone(), WAITS.0).await {
-                Ok(_) => return Ok(Some(message)),
-                Err(said) if said.contains("not modified") => return Ok(Some(message)),
+            let told = match self.bot.upload("editMessageMedia", &change, picture.clone(), WAITS.0).await {
+                Ok(_) => true,
+                Err(said) if said.contains("not modified") => true,
                 // An admin took it away: another is made.
-                Err(said) if ["message to edit not found", "can't be edited", "MESSAGE_ID_INVALID"].iter().any(|word| said.contains(word)) => {}
+                Err(said) if ["message to edit not found", "can't be edited", "MESSAGE_ID_INVALID"].iter().any(|word| said.contains(word)) => false,
                 Err(said) => return Err(said),
+            };
+            if told {
+                // Not put at the top when it was made, it is tried again each time it is told anew.
+                if !herald::loose(&self.book).is_empty() {
+                    self.fasten(row.chat, message).await;
+                }
+                return Ok(Some(message));
             }
         }
         body["caption"] = json!(row.text);
@@ -317,11 +336,18 @@ impl Carrier {
         let made = self.bot.upload("sendPhoto", &body, picture, WAITS.0).await?["message_id"].as_i64();
         if let Some(message) = made {
             herald::pin_is(&self.book, row.chat, message);
-            if let Err(said) = self.bot.call("pinChatMessage", json!({"chat_id": row.chat, "message_id": message, "disable_notification": true}), WAITS.1).await {
-                eprintln!("outbox: the channel's post is made and could not be pinned: {said}");
-            }
+            self.fasten(row.chat, message).await;
         }
         Ok(made)
+    }
+
+    /// Puts a post at the top of its channel. Refused, the post stands all the same, and the admins read why.
+    async fn fasten(&self, chat: i64, message: i64) {
+        let said = self.bot.call("pinChatMessage", json!({"chat_id": chat, "message_id": message, "disable_notification": true}), WAITS.1).await.err().unwrap_or_default();
+        if !said.is_empty() {
+            eprintln!("outbox: the channel's post is made and could not be pinned: {said}");
+        }
+        herald::loose_is(&self.book, &said);
     }
 }
 
@@ -523,6 +549,40 @@ mod tests {
             pin("pin:3");
             assert!(carrier.carry().await);
             assert_eq!((telegram.sent("pinChatMessage").len(), herald::pinned(&book, CHANNEL)), (2, Some(41)));
+        });
+        clean(&path, &data);
+    }
+
+    #[test]
+    fn a_right_given_later_puts_the_post_at_the_top_the_same_day() {
+        let (book, path, data) = ready("rights");
+        let pin = |key: &str| {
+            std::fs::write(pictures(&data).join("p.png"), b"png").expect("a file");
+            book.post(&Letter { photo: "p.png".to_owned(), sort: PIN, link: "ch_pin", ..moment(key) })
+        };
+        wait(async {
+            // First the bot may not post, then it may post and not pin, then it may do both.
+            let rights = Arc::new(AtomicUsize::new(0));
+            let has = rights.clone();
+            let telegram = Telegram::new(move |method, _| match (method, has.load(Ordering::Relaxed)) {
+                (_, 0) => Err("Bad Request: need administrator rights in the channel chat".to_owned()),
+                ("pinChatMessage", 1) => Err("Bad Request: not enough rights to manage pinned messages in the chat".to_owned()),
+                ("sendPhoto", _) => Ok(json!({"message_id": 40})),
+                _ => Ok(json!(true)),
+            })
+            .await;
+            let mut carrier = Carrier::new(book.clone(), telegram.bot.clone(), "", &data);
+            assert!(pin("pin:1") && carrier.carry().await);
+            assert!(!herald::trouble(&book).is_empty() && !pin("pin:1"));
+            rights.store(1, Ordering::Relaxed);
+            assert!(herald::switch(&book, true) && !book.posted("pin:1"), "given up, it is not in the way of the next");
+            assert!(pin("pin:1") && carrier.carry().await);
+            assert!(herald::trouble(&book).is_empty() && herald::loose(&book).contains("not enough rights") && herald::open(&book).is_some(), "it stands, and why it is not at the top is told");
+            // Telegram tells the bot of the right as the admin gives it.
+            rights.store(2, Ordering::Relaxed);
+            assert!(herald::hook(&book, CHANNEL, "Остров") && pin("pin:1") && carrier.carry().await);
+            assert_eq!((herald::loose(&book).as_str(), telegram.sent("pinChatMessage").len(), telegram.sent("sendPhoto").len()), ("", 2, 2), "the same post, now at the top");
+            assert!(herald::switch(&book, true) && !pin("pin:1"), "all is well: it is not told twice a day");
         });
         clean(&path, &data);
     }
