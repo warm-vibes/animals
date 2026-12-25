@@ -83,6 +83,8 @@ pub(crate) struct Seen {
     pub weak: bool,
     /// At a run: what it hunts sees it from twice as far.
     pub running: bool,
+    /// Lying at rest: what it hunts lets it lie, and keeps only a short way off.
+    pub resting: bool,
     pub grown_male: bool,
     pub sick: bool,
 }
@@ -549,14 +551,33 @@ impl World {
         self.anywhere()
     }
 
+    /// How many of a kind keep together as one herd or pack when put down; a herd grown past twice that parts.
+    const fn together(kind: Kind) -> usize {
+        match kind.life().company {
+            island_core::kinds::Company::Herd => if matches!(kind, Kind::Deer) { 18 } else { 7 },
+            island_core::kinds::Company::Pack => 6,
+            island_core::kinds::Company::Alone => 1,
+        }
+    }
+
+    /// A herd or pack grown too large parts in two, down its middle. The young stay in their mother's herd, so
+    /// without this a kind would in time be one herd of hundreds, all drawn to one middle: a heap, not a herd.
+    fn part_herds(&mut self) {
+        let Some((&group, &(_, middle, _))) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > 2 * Self::together(*kind)) else { return };
+        let across = Vec2::from_angle(group as f32);
+        let mut side: Vec<(f32, u32)> = self.animals.iter().filter(|a| a.group == group).map(|a| ((a.at - middle).dot(across), a.id)).collect();
+        side.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let leaving: BTreeSet<u32> = side[side.len() / 2..].iter().map(|(_, id)| *id).collect();
+        let new = self.new_group();
+        for a in self.animals.iter_mut().filter(|a| leaving.contains(&a.id)) {
+            a.group = new;
+        }
+    }
+
     /// `count` grown animals of a kind put down: in herds or packs as the kind keeps, about `near` or anywhere.
     pub fn settle(&mut self, kind: Kind, count: usize, near: Option<Vec2>) {
         let life = kind.life();
-        let together = match life.company {
-            island_core::kinds::Company::Herd => if kind == Kind::Deer { 18 } else { 7 },
-            island_core::kinds::Company::Pack => 6,
-            island_core::kinds::Company::Alone => 1,
-        };
+        let together = Self::together(kind);
         let mut left = count;
         while left > 0 {
             let size = left.min(together);
@@ -607,6 +628,7 @@ impl World {
                 at: a.at,
                 group: a.group,
                 running: matches!(a.doing, Doing::Hunt) && a.velocity.length_squared() > life.walk * life.walk * 1.4,
+                resting: a.doing == Doing::Rest,
                 weak: a.age < life.grown_at || a.age > life.old_at || a.health < 50.0 || a.sick_until > self.time,
                 grown_male: !a.female && a.age >= life.grown_at,
                 sick: a.sick_until > self.time,
@@ -698,6 +720,12 @@ impl World {
         }
         let found = best.iter().flatten().map(|(_, at)| *at);
         found.clone().find(|at| self.way(p, *at)).or_else(|| found.clone().next())
+    }
+
+    /// Where an animal would go to drink now, if it has water within its reach.
+    #[must_use]
+    pub fn water_for(&self, a: &Animal) -> Option<Vec2> {
+        self.water_near(a.at, a.id, &[])
     }
 
     /// One tick of the world.
@@ -981,6 +1009,7 @@ impl World {
 
     /// The world's mood from what lives in it, and what a mood held long enough brings.
     fn feel(&mut self) {
+        self.part_herds();
         let counts: Vec<u32> = Kind::ALL.iter().map(|k| self.animals.iter().filter(|a| a.kind == *k).count() as u32).collect();
         let mut health = 0.0;
         for kind in Kind::ALL {

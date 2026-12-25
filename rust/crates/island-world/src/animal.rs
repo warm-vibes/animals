@@ -251,9 +251,13 @@ impl World {
         if a.hunts() {
             return None;
         }
+        // A hunter lying at rest is let lie from a short way off, and one parched goes to its water past any
+        // hunter that is not running: else a pack asleep by a lake kills the herd that dares not drink there.
+        let parched = a.thirst > 80.0;
         let mut nearest: Option<(Vec2, f32)> = None;
         self.near(a.at, a.kind.life().sight * a.genes.sense, |seen| {
-            let noticed = seen.running || seen.at.distance_squared(a.at) < (a.kind.life().sight * 0.5).powi(2);
+            let heed = if parched || seen.resting { 0.2 } else { 0.5 };
+            let noticed = seen.running || seen.at.distance_squared(a.at) < (a.kind.life().sight * heed).powi(2);
             let hunted = seen.kind.life().prey.contains(&a.kind) || (seen.kind == Kind::Fox && a.kind == Kind::Deer && !a.grown());
             if noticed && hunted {
                 let far = seen.at.distance_squared(a.at);
@@ -359,14 +363,17 @@ impl World {
             a.doing = Doing::Rest;
             return;
         }
-        // With nothing pressing: back to its own, or a stroll.
+        // With nothing pressing: back to its own, or a stroll. Where it was going for water or meat is behind it.
+        if a.doing != Doing::Idle {
+            a.goal = a.at;
+        }
         a.doing = Doing::Idle;
         if life.company != Company::Alone
             && let Some(&(_, middle, _)) = self.scratch.groups.get(&a.group)
             && middle.distance(a.at) > 240.0
         {
             // Each to its own place about the middle, or the whole herd would stand on one point.
-            a.goal = middle + Vec2::from_angle(a.id as f32 * 2.4) * (50.0 + (a.id % 5) as f32 * 25.0);
+            a.goal = middle + Vec2::from_angle(a.id as f32 * 2.4) * (40.0 + (a.id % 7) as f32 * 20.0);
             return;
         }
         if a.goal.distance(a.at) < 30.0 || self.rng.chance(0.15) {
@@ -538,25 +545,39 @@ impl World {
                 _ => {}
             }
         }
-        // Standing too close to its own, it makes room; not in a chase or a flight, nor at its meat.
-        if !matches!(a.doing, Doing::Hunt | Doing::Flee | Doing::Eat) {
-            wish += a.push * (life.walk * 0.5);
-        }
+        // Standing too close to its own, it makes room; not in a chase or a flight, nor at its meat. One that
+        // has come to its place takes the place along, or it would be drawn back into the heap.
+        let shove = if matches!(a.doing, Doing::Hunt | Doing::Flee | Doing::Eat) { Vec2::ZERO } else { a.push * (life.walk * 0.5) };
+        let settled = shove != Vec2::ZERO && far <= 26.0 && matches!(a.doing, Doing::Graze | Doing::Idle | Doing::Rest);
+        wish += shove;
         if a.doing == Doing::Hunt && far < 62.0 && self.time >= a.strike_at {
             a.strike_at = self.time + 1.0;
             self.strike(a);
         }
         a.velocity += (wish - a.velocity) * 0.3;
+        // Standing, and wishing to: it stays where it is, and its ground need not be asked about.
+        if wish == Vec2::ZERO && a.velocity.length_squared() < 1.0 {
+            a.velocity = Vec2::ZERO;
+            return;
+        }
         let next = a.at + a.velocity * DT;
         // On land it goes where land is; in water that rose about it, wherever is open, towards the shore.
         if self.walkable(next) || (!self.walkable(a.at) && self.open.contains(&Land::sector_of(next))) {
             a.at = next;
+            if settled {
+                a.goal = next;
+            }
             return;
         }
         if a.doing == Doing::Drink && self.land.is_lake(next, self.sky.level) {
             a.thirst = (a.thirst - 30.0 * DT).max(0.0);
             // Standing at its water it comes no nearer to the place in the lake, and is not held up.
             (a.velocity, a.held_up) = (Vec2::ZERO, 0.0);
+            // Those drinking shoulder to shoulder move along the bank as they drink.
+            let along = a.at + shove * DT;
+            if shove != Vec2::ZERO && self.walkable(along) {
+                a.at = along;
+            }
             return;
         }
         // Water or mist in the way: the nearest turn that is open.
