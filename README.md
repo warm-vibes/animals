@@ -112,16 +112,19 @@ cp tools/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
 4. Press `Tab` to show or hide the HUD. The HUD starts hidden by default and
    scrolls when its contents outgrow the window.
 
-### Living Reserve on a server
+### The island on a server
 
-`docker compose up` runs the reserve as a public service (`server/main.py`): one world with no graphics
-(`scripts/server/reserve_server.gd`), and a page that is also a Telegram Mini App (`web/`). The server does not
-send video. It writes where the animals about the camera are, a few times a second, into small files that never
-change, and each viewer's own device draws them with the game's sprites over the game's map - so a viewer costs
-about a kilobyte a second, and any cache can stand in between. The map's tiles are drawn by the game's own shaders
-now and then (`scripts/server/map_shots.gd`). Viewers vote, back a species and take wards as in the chats; for
-Telegram Stars they order a power (`reserve.json` `donations`, `DonationDesk`): it waits its turn, never finishes
-a species, and is refunded when it cannot be carried out. `.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`.
+`docker compose up` runs the island as a public service, all of it Rust (`rust/`): one endless world for everyone
+(`island-world`), a server that keeps it, takes payments and talks to Telegram (`island-cast`), and a page that is
+also a Telegram Mini App (`rust/web/`), whose picture and music are the same Rust compiled to WASM (`island-web`,
+`island-draw`, `island-sound`). The server does not send video to the page. Every two seconds it writes where the
+animals are into small files that never change, and each viewer's own device draws them with the game's sprites -
+so a viewer costs about a kilobyte a second, and any cache can stand in between. Video is made only for platforms
+and for the player at `/tv/`, by the same renderer feeding ffmpeg, to the addresses the admins give in the page's
+«Эфир» sheet. Viewers vote on the weather, back a kind and take wards for free; for Telegram Stars they order a
+power (`island-world/src/power.rs`): it never finishes a kind, and is refunded when it cannot be carried out.
+`.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`. The Godot game takes no part in the service but its pictures
+(`assets/sprites`, `assets/tiles/props_atlas.png`).
 
 ### Living Reserve (stream)
 

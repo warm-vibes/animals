@@ -21,7 +21,9 @@ await Promise.all(ART.map(async name => {
 }))
 
 // ---------------------------------------------------------------- the feed
-let state = null, next = 0, misses = 0
+// At the newest of the feed a stretch comes every two seconds: once the next one has been asked for too early,
+// each is asked for just as it is due, so a viewer costs the server one request a stretch and not six.
+let state = null, next = 0, misses = 0, gotAt = 0, atTip = false
 async function readNow() {
   try { state = await (await fetch('/now')).json(); showState() } catch (e) { $('live').classList.add('off') }
 }
@@ -30,15 +32,19 @@ async function feed() {
     try {
       if (!next) { if (!state || !state.live) { await pause(1000); continue }; next = Math.max(state.seq - 2, state.first || 0) }
       if (viewer.ahead() > 9 && !document.hidden) { await pause(300); continue }
-      const beat = await fetch(`/live/${next}/beat.json`); if (!beat.ok) throw new Error(beat.status)
+      if (atTip && performance.now() - gotAt > 4500) atTip = false // fell behind (a sleeping phone): catch up at once
+      if (atTip) { const early = gotAt + 1900 - performance.now(); if (early > 0) await pause(early) }
+      const beat = await fetch(`/live/${next}/beat.json`)
+      if (beat.status === 404) { atTip = true; if (++misses > 14) { next = 0; misses = 0; atTip = false; await readNow() }; await pause(350); continue }
+      if (!beat.ok) throw new Error(beat.status)
       const wanted = viewer.beat(await beat.text())
       await Promise.all(wanted.split(' ').filter(Boolean).map(async name => {
         const r = await fetch(`/live/${next}/${name}.json`); if (!r.ok) return
         const [x, y] = name.split('_').map(Number); viewer.patch(x, y, await r.text())
       }))
-      viewer.lay(); next++; misses = 0
+      viewer.lay(); next++; misses = 0; gotAt = performance.now()
     } catch (e) {
-      if (++misses > 5) { next = 0; misses = 0; await readNow() }
+      if (++misses > 5) { next = 0; misses = 0; atTip = false; await readNow() }
       await pause(misses < 3 ? 350 : 900)
     }
   }

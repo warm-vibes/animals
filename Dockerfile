@@ -4,6 +4,9 @@ FROM rust:1-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
     && rustup target add wasm32-unknown-unknown
 WORKDIR /src
+# Two compilers at a time: the build shares its server with the live world and its neighbours.
+ARG JOBS=2
+ENV CARGO_BUILD_JOBS=$JOBS
 # The tool that fits the viewer's bindings, at the version the lock file names: built once, kept while it stays.
 COPY rust/Cargo.lock ./
 RUN cargo install wasm-bindgen-cli --locked --version "$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')"

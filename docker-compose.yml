@@ -1,4 +1,4 @@
-# The living reserve as a service: one world, its page, its bot. See server/main.py.
+# The island as a service: one world, its page, its bot, its video. See rust/ and the Dockerfile.
 services:
   animals:
     build: .
