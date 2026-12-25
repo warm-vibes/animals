@@ -111,18 +111,26 @@ impl Frame {
     /// A square of ground `side` pixels a side, which has no holes: whole rows at once, stretched by `scale`.
     pub fn lay(&mut self, px: &[[u8; 4]], side: usize, at: [f32; 3]) {
         let [x, y, scale] = at;
-        let x0 = x.round().max(0.0) as usize;
-        let x1 = ((x + side as f32 * scale).round().max(0.0) as usize).min(self.w);
-        let y0 = y.round().max(0.0) as usize;
-        let y1 = ((y + side as f32 * scale).round().max(0.0) as usize).min(self.h);
+        let long = side as f32 * scale;
+        self.lay_part(px, side, [0.0, 0.0, side as f32], [x, y, x + long, y + long]);
+    }
+
+    /// As `lay`, but of the square only the smaller one of `part` (its left, top and side), over the box from
+    /// `at`'s first corner to its second.
+    pub fn lay_part(&mut self, px: &[[u8; 4]], side: usize, part: [f32; 3], at: [f32; 4]) {
+        let [left, top, long] = part;
+        let [x, y, right, bottom] = at;
+        let bound = |v: f32, end: usize| (v.round().max(0.0) as usize).min(end);
+        let (x0, x1) = (bound(x, self.w), bound(right, self.w));
+        let (y0, y1) = (bound(y, self.h), bound(bottom, self.h));
         if x0 >= x1 || px.len() != side * side {
             return;
         }
-        let near = |i: usize, from: f32| (((i as f32 + 0.5 - from) / scale).max(0.0) as usize).min(side - 1);
-        let columns: Vec<usize> = (x0..x1).map(|i| near(i, x)).collect();
+        let near = |i: usize, start: f32, end: f32, from: f32| ((from + (i as f32 + 0.5 - start).max(0.0) * long / (end - start)) as usize).min(side - 1);
+        let columns: Vec<usize> = (x0..x1).map(|i| near(i, x, right, left)).collect();
         let mut before = usize::MAX;
         for row in y0..y1 {
-            let from = near(row, y);
+            let from = near(row, y, bottom, top);
             let start = row * self.w;
             if from == before {
                 self.px.copy_within(start - self.w + x0..start - self.w + x1, start + x0);
@@ -193,6 +201,8 @@ mod tests {
         assert_eq!(frame.px[3], [2, 2, 2, 255]);
         assert_eq!(frame.px[8], [3, 3, 3, 255]);
         assert_eq!(frame.px[16], [0, 0, 0, 255], "nothing past its end");
+        frame.lay_part(&tile, 2, [1.0, 0.0, 1.0], [0.0, 0.0, 4.0, 3.0]);
+        assert!(frame.px[..12].iter().all(|p| *p == tile[1]) && frame.px[12] == tile[2], "a quarter of it alone, stretched");
         let red = Picture::new(1, 1, &[200, 100, 50, 255]).expect("a pixel");
         frame.draw_tinted(&red, [0, 0, 1, 1], [0.0, 4.0, 1.0, 1.0], 255, [128, 256, 512]);
         assert_eq!(frame.px[16], [100, 100, 100, 255]);

@@ -11,32 +11,39 @@ const real = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp
 const tg = real || (devKey ? { initData: `dev:${devKey}`, HapticFeedback: { selectionChanged() {}, notificationOccurred() {} }, openInvoice: (_, then) => then('paid'), ready() {}, expand() {} } : null)
 const $ = id => document.getElementById(id)
 const canvas = $('world'), g = canvas.getContext('2d', { alpha: false })
-const wasm = await init()
-const viewer = new Viewer()
 const SEASON = ['Весна', 'Лето', 'Осень', 'Зима']
 const pause = ms => new Promise(r => setTimeout(r, ms))
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 
-// ---------------------------------------------------------------- the game's pictures, handed to the viewer
+// ---------------------------------------------------------------- the viewer, and the game's pictures handed to it
+// All that the first frame needs is asked for at once: how the world is, the pictures, and the viewer, which the
+// browser compiles while it is still coming. The feed waits for none of the pictures, only the drawing does.
+let asked = fetch('/now')
+asked.catch(() => {})
 const ART = ['herbivore', 'predator', 'wolf', 'hare', 'scavenger'].flatMap(k => [`${k}_atlas`, `${k}_carcass_atlas`]).concat(['shadow', 'props_atlas'])
-await Promise.all(ART.map(async name => {
-  const picture = new Image(); picture.src = `/art/${name}.png`; await picture.decode()
+const pictures = ART.map(async name => {
+  const picture = new Image()
+  for (;;) try { picture.src = `/art/${name}.png`; await picture.decode(); break } catch (_) { await pause(1500); picture.src = '' }
   const c = document.createElement('canvas'); c.width = picture.naturalWidth; c.height = picture.naturalHeight
   const x = c.getContext('2d'); x.drawImage(picture, 0, 0)
-  viewer.picture(name, c.width, c.height, x.getImageData(0, 0, c.width, c.height).data)
-}))
+  return [name, c.width, c.height, x.getImageData(0, 0, c.width, c.height).data]
+})
+const wasm = await init()
+const viewer = new Viewer()
+for (const picture of pictures) picture.then(all => viewer.picture(...all))
 
 // ---------------------------------------------------------------- the feed
 // At the newest of the feed a stretch comes every two seconds: once the next one has been asked for too early,
 // each is asked for just as it is due, so a viewer costs the server one request a stretch and not six.
 let state = null, next = 0, misses = 0, gotAt = 0, atTip = false
 async function readNow() {
-  try { state = await (await fetch('/now')).json(); showState() } catch (e) { $('live').classList.add('off') }
+  const said = asked || fetch('/now'); asked = null
+  try { state = await (await said).json(); showState() } catch (e) { $('live').classList.add('off') }
 }
 async function feed() {
   for (;;) {
     try {
-      if (!next) { if (!state || !state.live) { await pause(1000); continue }; next = Math.max(state.seq - 2, state.first || 0) }
+      if (!next) { if (!state || !state.live) { await pause(state ? 1000 : 60); continue }; next = Math.max(state.seq - 2, state.first || 0) }
       if (viewer.ahead() > 9 && !document.hidden) { await pause(300); continue }
       if (atTip && performance.now() - gotAt > 4500) atTip = false // fell behind (a sleeping phone): catch up at once
       if (atTip) { const early = gotAt + 1900 - performance.now(); if (early > 0) await pause(early) }
@@ -57,7 +64,10 @@ async function feed() {
 }
 
 // ---------------------------------------------------------------- the picture
-// Drawn at up to twice the page's pixels, less on a device that cannot keep up.
+// Drawn at up to twice the page's pixels, less on a device that cannot keep up. The ground new to the view is
+// painted a few tiles a frame, `room` of them: more each time that many were painted and the frame was still
+// quick, fewer as soon as one was not. So a fast phone fills a wide view at once and a slow one does not stumble.
+let room = 3
 let scale = Math.min(2, window.devicePixelRatio || 1), last = performance.now(), slow = 0, frames = 0, labels = [], far = false
 function size() { canvas.width = Math.round(innerWidth * scale); canvas.height = Math.round(innerHeight * scale); viewer.resize(canvas.width, canvas.height) }
 addEventListener('resize', size); size()
@@ -69,7 +79,10 @@ function draw(t) {
   if (!told) return
   const view = new Uint8ClampedArray(wasm.memory.buffer, viewer.pixels(), viewer.pixels_len())
   g.putImageData(new ImageData(view, canvas.width, canvas.height), 0, 0)
-  slow = slow * .95 + (performance.now() - begun) * .05
+  const cost = performance.now() - begun
+  slow = slow * .95 + cost * .05
+  if (cost > 12) room = Math.max(1, room * .6); else if (cost < 10 && viewer.painted() >= Math.floor(room)) room = Math.min(12, room + 1)
+  viewer.budget(Math.floor(room))
   if (++frames % 120 === 0 && slow > 13 && scale > 1) { scale = Math.max(1, scale - .5); size() }
   const now = JSON.parse(told)
   far = now.far; $('back').hidden = !now.free; $('map').hidden = now.far
@@ -227,11 +240,12 @@ canvas.addEventListener('pointermove', e => {
 const lift = e => { fingers.delete(e.pointerId); if (moved <= 8 && e.type === 'pointerup') tap(e) }
 canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift)
 canvas.addEventListener('wheel', e => { e.preventDefault(); viewer.roam(0, 0, e.deltaY < 0 ? 1.12 : .89, e.clientX * scale, e.clientY * scale) }, { passive: false })
-$('back').onclick = () => viewer.follow()
+$('back').onclick = () => { viewer.follow(); fill() }
 $('map').onclick = () => viewer.map()
-// A camera that has moved lacks the animals of where it now is: they are fetched for the stretches already laid.
+// A camera that has moved lacks the animals of where it now is, and one that has just set out those of where it
+// is bound: they are fetched for the stretches already laid, till nothing is lacking.
 let filling = false
-setInterval(async () => {
+async function fill() {
   const lacks = filling ? '' : viewer.missing(); if (!lacks) return
   filling = true
   await Promise.all(lacks.split(' ').map(async word => {
@@ -239,14 +253,15 @@ setInterval(async () => {
     try { const r = await fetch(`/live/${n}/${name}.json`); if (r.ok) body = await r.text() } catch (_) {}
     viewer.late(+n, x, y, body)
   }))
-  filling = false
-}, 350)
+  filling = false; fill()
+}
+setInterval(fill, 350)
 let tapped = 0
 function tap(e) {
   const twice = performance.now() - tapped < 320; tapped = performance.now()
   // From far off a tap flies down to a herd; twice in one place draws the world nearer.
-  if (viewer.descend(e.clientX * scale, e.clientY * scale)) return
-  if (twice) { $('card').hidden = true; return viewer.nearer(e.clientX * scale, e.clientY * scale) }
+  if (viewer.descend(e.clientX * scale, e.clientY * scale)) return fill()
+  if (twice) { $('card').hidden = true; viewer.nearer(e.clientX * scale, e.clientY * scale); return fill() }
   const found = viewer.tap(e.clientX * scale, e.clientY * scale), card = $('card'); card.hidden = !found; if (!found) return
   const a = JSON.parse(found), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
   $('caption').hidden = true; box.textContent = a.name; small.textContent = a.kind + (a.ward ? `, опекает ${a.ward}` : ''); box.append(small); card.replaceChildren(box)
