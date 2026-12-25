@@ -101,6 +101,7 @@ impl Book {
 const fn why(refused: &str) -> &'static str {
     match refused.as_bytes() {
         b"NoneLeft" => "этого вида на острове уже нет",
+        b"NoLand" => "для неё здесь нет земли",
         b"ended" => "этот мир уже погиб",
         _ => "мир не смог её принять",
     }

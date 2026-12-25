@@ -34,7 +34,7 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
         Event::Stage(Stage::Golden) => ("Золотой век: остров цветёт".to_owned(), "gold"),
         Event::Stage(Stage::Hell) => ("Остров в аду: молнии бьют сами".to_owned(), "hell"),
         Event::Stage(Stage::Calm) => ("Остров приходит в себя".to_owned(), "plain"),
-        Event::Gone(kind) => (format!("{} вымерли. Вернёт их только Ковчег", capital(kind.life().many)), "bad"),
+        Event::Gone(kind) => (format!("{} вымерли. Ковчег вернёт их сразу", capital(kind.life().many)), "bad"),
         Event::Back(kind) => (format!("{} снова на острове", capital(kind.life().many)), "good"),
         Event::NewLand { by: Some(by), .. } => (format!("{by} открывает новые земли"), "good"),
         Event::NewLand { by: None, .. } => ("Мир вырос: туман отступил".to_owned(), "good"),

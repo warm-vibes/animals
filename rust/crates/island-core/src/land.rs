@@ -111,17 +111,52 @@ pub struct Land {
 }
 
 impl Land {
+    fn height(&self, p: Vec2) -> f32 {
+        let broad = fbm(self.seed, p.x / 5200.0, p.y / 5200.0, 3);
+        let fine = fbm(self.seed ^ 0x51, p.x / 1300.0, p.y / 1300.0, 2);
+        broad * 0.8 + fine * 0.2 - 0.445
+    }
+
+    fn lake(&self, p: Vec2) -> f32 {
+        fbm(self.seed ^ 0xA7, p.x / 900.0, p.y / 900.0, 2)
+    }
+
     #[must_use]
     pub fn fields(&self, p: Vec2) -> Fields {
         let s = self.seed;
-        let broad = fbm(s, p.x / 5200.0, p.y / 5200.0, 3);
-        let fine = fbm(s ^ 0x51, p.x / 1300.0, p.y / 1300.0, 2);
         Fields {
-            height: broad * 0.8 + fine * 0.2 - 0.445,
-            lake: fbm(s ^ 0xA7, p.x / 900.0, p.y / 900.0, 2),
+            height: self.height(p),
+            lake: self.lake(p),
             wet: fbm(s ^ 0x3D, p.x / 2100.0, p.y / 2100.0, 3),
             dry: fbm(s ^ 0xE9, p.x / 2600.0, p.y / 2600.0, 3),
         }
+    }
+
+    /// Whether the place is a lake with the lakes at `level`. The same answer as `ground` gives, for half the
+    /// noise: every animal asks it of its next step every tick, and the kind of dry ground is nothing to a step.
+    #[must_use]
+    pub fn is_lake(&self, p: Vec2, level: f32) -> bool {
+        self.height(p) > 0.03 && self.lake(p) < LAKE + LAKE_SWING * level
+    }
+
+    /// Whether the place is sea.
+    #[must_use]
+    pub fn is_sea(&self, p: Vec2) -> bool {
+        self.height(p) <= 0.0
+    }
+
+    /// Whether the place is under water, sea or lake, with the lakes at `level`: `ground(..).water()` for less.
+    #[must_use]
+    pub fn is_water(&self, p: Vec2, level: f32) -> bool {
+        let height = self.height(p);
+        height <= 0.0 || (height > 0.03 && self.lake(p) < LAKE + LAKE_SWING * level)
+    }
+
+    /// The level of the lakes below which the place is dry ground; nothing where no lake can be, on the shore of
+    /// the sea and under it.
+    #[must_use]
+    pub fn dries_at(&self, p: Vec2) -> Option<f32> {
+        (self.height(p) > 0.03).then(|| (self.lake(p) - LAKE) / LAKE_SWING)
     }
 
     #[must_use]
@@ -262,6 +297,17 @@ mod tests {
             (0..4000).filter(|i| land.ground(Vec2::new((i % 80) as f32 * 150.0, (i / 80) as f32 * 150.0), level) == Ground::Lake).count()
         };
         assert!(lakes(-1.0) < lakes(0.0) && lakes(0.0) < lakes(1.0));
+        // The short questions answer as the long one does, at every level of the lakes.
+        for i in 0..6000 {
+            let p = Vec2::new((i % 75) as f32 * 83.0 - 3000.0, (i / 75) as f32 * 71.0 - 2800.0);
+            for level in [-1.0, 0.0, 0.4, 1.0] {
+                let ground = land.ground(p, level);
+                assert_eq!(land.is_water(p, level), ground.water(), "{p} at {level}");
+                assert_eq!(land.is_lake(p, level), ground == Ground::Lake, "{p} at {level}");
+                assert_eq!(land.is_sea(p), ground == Ground::Sea, "{p}");
+                assert_eq!(land.dries_at(p).is_some_and(|dry| level > dry), ground == Ground::Lake, "{p} at {level}");
+            }
+        }
         assert_eq!(Land::sector_of(Vec2::new(-1.0, 3072.0)), (-1, 1));
         assert_eq!(Land::sector_of_cell((-1, 32)), (-1, 1));
         let props = land.props(home);
