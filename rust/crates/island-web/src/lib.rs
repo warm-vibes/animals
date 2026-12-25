@@ -4,9 +4,10 @@
 
 use island_core::feed::{Beat, Patch, Said};
 use island_core::{Kind, Land, Sector, Vec2, SECTOR};
+use island_draw::hear::Listener;
 use island_draw::scene::{Drawn, FAR};
-use island_draw::{hear, Art, Frame, Picture, Scene, Timeline, View};
-use island_sound::{Mood, Music, Sting};
+use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
+use island_sound::Sting;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -63,7 +64,7 @@ pub struct Viewer {
     /// The viewer's own camera, when they have left the world's: where, and how near.
     free: Option<(Vec2, f32)>,
     flight: Option<Flight>,
-    music: Music,
+    listener: Listener,
     /// How much the page can draw in a frame: the ground's tiles painted anew.
     tiles: usize,
 }
@@ -92,7 +93,7 @@ impl Viewer {
             coming: None,
             free: None,
             flight: None,
-            music: Music::new(7),
+            listener: Listener::new(7),
             tiles: 2,
         }
     }
@@ -189,20 +190,14 @@ impl Viewer {
             match one {
                 Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
                 Said::News { text, tone, .. } => {
-                    self.music.sting(match tone.as_str() {
-                        "good" => Sting::Good,
-                        "gold" => Sting::Gold,
-                        "hell" => Sting::Hell,
-                        "bad" => Sting::Ill,
-                        _ => Sting::Born,
-                    });
+                    self.listener.news(&tone);
                     told.said.push(("news".to_owned(), text, tone));
                 }
             }
         }
         if !blows.is_empty() {
             self.scene.strike();
-            self.music.sting(Sting::Boom);
+            self.listener.sting(Sting::Boom);
         }
         if let Some(flight) = &mut self.flight {
             flight.along = (flight.along + seconds / FLIGHT).min(1.0);
@@ -217,6 +212,7 @@ impl Viewer {
         }
         let (at, zoom) = self.free.or_else(|| self.line.camera(self.head)).unwrap_or_default();
         self.view = View::of(at, zoom, self.frame.w, self.frame.h);
+        self.listener.pass(&self.line, self.head, self.view, (self.frame.w, self.frame.h), seconds);
         told.far = self.view.k < FAR;
         told.scale = match self.view.k {
             k if k < FAR => 3,
@@ -242,9 +238,10 @@ impl Viewer {
         self.frame.bytes().len()
     }
 
-    /// The animal under a tap, as JSON: its number, name, kind and who cares for it; nothing when none is near.
+    /// The animal under a tap, as JSON: its number, name, kind and who cares for it; nothing when none is near. It
+    /// answers with its own four notes.
     #[must_use]
-    pub fn tap(&self, x: f32, y: f32) -> String {
+    pub fn tap(&mut self, x: f32, y: f32) -> String {
         let reach = (self.frame.w.min(self.frame.h) as f32 * 0.06).max(24.0);
         if self.view.k < FAR {
             return String::new();
@@ -253,6 +250,7 @@ impl Viewer {
         let Some((id, _)) = near else { return String::new() };
         let Some(card) = self.line.who.get(&id) else { return String::new() };
         let kind = Kind::of(usize::from(card.kind)).map_or("", |k| k.life().one);
+        self.listener.tune(id);
         serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward}).to_string()
     }
 
@@ -346,22 +344,30 @@ impl Viewer {
         true
     }
 
-    /// The next `frames` of the music, left and right by turns, and of all that is heard from where the camera is.
+    /// The next `frames` of the music, left and right by turns, and of all that is heard from where the camera is;
+    /// silence while there is no world yet.
     pub fn sound(&mut self, frames: usize) -> Vec<f32> {
-        let sky = &self.line.sky;
-        let size = (self.frame.w, self.frame.h);
-        self.music.set(Mood {
-            harmony: self.line.mood / 100.0,
-            stage: self.line.stage,
-            night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
-            rain: sky.rain,
-            snow: sky.snow,
-            fire: hear::alarm(&self.line, self.view, size),
-            season: sky.season,
-        });
-        self.music.hear(&hear::around(&self.line, self.head, self.view, size));
         let mut out = vec![0.0; frames.min(48_000) * 2];
-        self.music.render(&mut out);
+        self.listener.play(&self.line, self.head, self.view, (self.frame.w, self.frame.h), &mut out);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use island_core::feed::{Shot, Sky};
+
+    #[test]
+    fn a_page_is_silent_until_the_first_stretch_is_laid() {
+        let mut viewer = Viewer::new();
+        viewer.resize(390, 844);
+        assert!(viewer.sound(8820).iter().all(|s| *s == 0.0));
+        let shot = |at: f32| Shot { at, x: 0.0, y: 0.0, zoom: 1.0, cut: false };
+        let beat = Beat { n: 1, long: 2.0, seed: 5, number: 1, mood: 80.0, shots: vec![shot(0.0), shot(1.0)], sky: Sky { light: [1.0; 3], ..Sky::default() }, ..Beat::default() };
+        assert_eq!(viewer.beat(&serde_json::to_string(&beat).expect("json")), "");
+        assert!(viewer.sound(8820).iter().all(|s| *s == 0.0), "not all of it is in");
+        viewer.lay();
+        assert!(viewer.sound(44_100).iter().any(|s| s.abs() > 0.001));
     }
 }

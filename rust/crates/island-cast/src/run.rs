@@ -4,7 +4,7 @@
 //! and the next one.
 
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
-use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, COURTING, DYING, EATING, HURRYING, HURT, NEWBORN, OLD, RESTING, STANDING, YOUNG};
+use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, RESTING, STANDING, YOUNG};
 use island_core::{Kind, Land, Sector, SECTOR_CELLS};
 use island_world::animal::{Animal, Doing};
 use island_world::director::Director;
@@ -55,14 +55,20 @@ fn sky_of(world: &World) -> Sky {
     Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0 }
 }
 
-/// What is happening to an animal, for its voice. The end is told some seconds before it comes, so that a last breath
-/// is drawn while there is somebody to draw it.
+/// How long before the end of an animal it is told of, in seconds: a stretch says it of all its two seconds, so the
+/// last breath, about three seconds long, is drawn as the animal falls and not long before.
+const SIGH: f32 = 4.0;
+
+/// What is happening to an animal, for its voice.
 fn feel_of(a: &Animal, world: &World) -> u8 {
     let life = a.kind.life();
     let sick = a.sick_until > world.time;
-    let failing = a.health < 10.0 && (sick || a.hunger >= 100.0 || a.thirst >= 100.0);
-    if failing || a.age > life.dies_by - 6.0 {
+    // What each takes of its health in a second, as the world does it; the heaviest of them.
+    let fading = if a.thirst >= 100.0 { 4.0 } else if sick { 1.6 } else if a.hunger >= 100.0 { 1.4 } else { 0.0 };
+    if a.health < fading * SIGH || a.age > life.dies_by - SIGH {
         DYING
+    } else if a.doing == Doing::Flee && !life.prey.is_empty() {
+        FLEEING
     } else if a.age < 10.0 {
         NEWBORN
     } else if sick || a.health < 45.0 || world.fires.contains_key(&Land::cell_of(a.at)) {
@@ -101,7 +107,7 @@ impl Gathered {
                 _ => STANDING,
             };
             looks[index].extend([a.id as i32, a.at.x.round() as i32, a.at.y.round() as i32, doing]);
-            self.who.entry(sector).or_default().entry(a.id).or_insert_with(|| Card {
+            let card = self.who.entry(sector).or_default().entry(a.id).or_insert_with(|| Card {
                 kind: a.kind as u8,
                 size: (a.size() * 100.0) as u16,
                 name: a.name().to_owned(),
@@ -111,6 +117,10 @@ impl Gathered {
                 age: if !a.grown() { YOUNG } else if a.age > a.kind.life().old_at { OLD } else { 0 },
                 feel: feel_of(a, world),
             });
+            // A hunter may begin to run for its life at any look of the stretch.
+            if doing == HURRYING && card.feel != DYING && feel_of(a, world) == FLEEING {
+                card.feel = FLEEING;
+            }
         }
     }
 
@@ -423,7 +433,15 @@ mod tests {
         assert_eq!(feel_of(&a, &world), HURT);
         (a.health, a.thirst) = (6.0, 100.0);
         assert_eq!(feel_of(&a, &world), DYING);
-        (a.health, a.thirst, a.age) = (100.0, 0.0, 3.0);
+        (a.health, a.thirst, a.sick_until) = (10.0, 0.0, world.time + 30.0);
+        assert_eq!(feel_of(&a, &world), HURT, "six seconds to live are too long for a last breath");
+        a.health = 5.0;
+        assert_eq!(feel_of(&a, &world), DYING);
+        (a.health, a.sick_until, a.doing) = (100.0, 0.0, Doing::Flee);
+        assert_eq!(feel_of(&a, &world), COURTING, "a deer has nobody to hunt: that it hurries says enough");
+        a.kind = Kind::Wolf;
+        assert_eq!(feel_of(&a, &world), FLEEING);
+        (a.kind, a.doing, a.age) = (Kind::Deer, Doing::Idle, 3.0);
         assert_eq!(feel_of(&a, &world), NEWBORN);
         a.age = life.dies_by - 2.0;
         assert_eq!(feel_of(&a, &world), DYING);

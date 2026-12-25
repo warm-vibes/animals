@@ -65,6 +65,23 @@ fn trouble_is_faster_and_louder_than_peace_and_a_blow_is_heard() {
 }
 
 #[test]
+fn what_piled_up_unheard_does_not_go_off_at_once() {
+    let mut music = Music::new(5);
+    play(&mut music, 4.0);
+    let mut notes = [Note::default(); 512];
+    music.trace(&mut notes);
+    for i in 0..200 {
+        music.sting([Sting::Good, Sting::Boom, Sting::Ill, Sting::Born, Sting::Wonder, Sting::Hell][i % 6]);
+    }
+    let heard = play(&mut music, 3.0);
+    let n = music.trace(&mut notes);
+    let stung = notes[..n].iter().filter(|n| n.flags & 2 != 0).count();
+    assert!((1..70).contains(&stung), "{stung} notes on one instant");
+    assert_eq!(music.probe()[11], 0.0, "notes were lost");
+    assert!(heard.iter().all(|s| s.is_finite() && s.abs() <= 0.9));
+}
+
+#[test]
 fn what_is_no_number_is_never_heard() {
     let mut music = Music::new(9);
     music.set(Mood { harmony: f32::NAN, stage: 9, night: f32::INFINITY, rain: -3.0, snow: 7.0, fire: f32::NAN, season: 200 });
@@ -156,6 +173,27 @@ fn a_herd_gasps_together_a_newborn_is_greeted_and_a_howl_is_answered() {
     let pack = (0..4).map(|i| beside(SourceKind::Wolf, i, 0.7, Feel::Hunting)).collect::<Vec<_>>();
     let (_, spoken) = place(night, 16, |_| Scene { close: 1.0, sources: pack.clone() });
     assert!(spoken.iter().filter(|t| (5.0..15.0).contains(*t)).count() >= 4, "{spoken:?}");
+}
+
+#[test]
+fn of_a_herd_struck_down_a_few_whimper_one_after_another() {
+    let herd = |feel: Feel| (0..12).map(|i| beside(SourceKind::Deer, i, 0.8, feel)).collect::<Vec<_>>();
+    let (_, spoken) = place(Mood::default(), 5, |t| Scene { close: 1.0, sources: herd(if t < 3.0 { Feel::Calm } else { Feel::Hurt }) });
+    let cries: Vec<f32> = spoken.iter().copied().filter(|t| (3.2..4.8).contains(t)).collect();
+    // The three that whimper, and at most two remarks begun before.
+    assert!((3..=5).contains(&cries.len()), "{spoken:?}");
+    let at_once = |from: f32| spoken.iter().filter(|t| (from..from + 0.3).contains(*t)).count();
+    assert!((30..48).all(|tenth| at_once(tenth as f32 / 10.0) <= 2), "{spoken:?}");
+    // Come upon already hurt, nobody cries out on the instant.
+    let (_, spoken) = place(Mood::default(), 5, |_| Scene { close: 1.0, sources: herd(Feel::Hurt) });
+    assert!(spoken.iter().all(|t| *t > 1.0) && spoken.len() < 6, "{spoken:?}");
+}
+
+#[test]
+fn a_last_breath_waits_for_the_listener() {
+    let dying = |near: f32| Scene { close: 1.0, sources: vec![beside(SourceKind::Deer, 1, near, Feel::Dying)] };
+    let (_, spoken) = place(Mood::default(), 6, |t| dying(if t < 2.0 { 0.1 } else { 0.9 }));
+    assert!(spoken.len() == 1 && (2.2..3.5).contains(&spoken[0]), "{spoken:?}");
 }
 
 #[test]

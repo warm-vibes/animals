@@ -168,6 +168,11 @@ fn crowd(t: f32) -> Scene {
     Scene { close: 1.0, sources }
 }
 
+/// Nothing near: the band alone, and what burns is only known of.
+fn nowhere(_: f32) -> Scene {
+    Scene::default()
+}
+
 fn night(_: u32) -> (Mood, Option<Sting>) {
     (Mood { night: 1.0, ..Mood::default() }, None)
 }
@@ -315,28 +320,7 @@ fn measure(piece: &Piece, stage: Option<(Stage, bool)>, dir: &Path, out: &mut St
     }
     let peak = all.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
     let sound = all.iter().all(|s| s.is_finite());
-    let (mut step, mut away, mut away_at) = (0.0_f32, 0.0_f32, 0);
-    // A blow is loud for 40 ms, and one second-long roll is a row of blows.
-    let blows: Vec<(u64, u64)> = notes.iter().filter(|n| matches!(n.voice, 13 | 14)).map(|n| (n.at, if n.voice == 13 && n.ticks != 24 { u64::from(n.ticks) * 3700 } else { 0 })).collect();
-    let boom = |frame: u64| blows.iter().any(|(at, long)| (at.saturating_sub(100)..at + long + 1764).contains(&frame));
-    for (i, w) in all.windows(3).enumerate() {
-        let d = (w[2] - w[0]).abs();
-        step = step.max(d);
-        if d > away && !boom(i as u64 / 2) {
-            (away, away_at) = (d, i / 2);
-        }
-    }
-    // A click stands out of its own neighbourhood; the edge of a loud string does not.
-    let (mut sharp, mut sharp_at) = (0.0_f32, 0);
-    for (k, part) in all.chunks(2048).enumerate() {
-        let steps: Vec<f32> = part.windows(3).step_by(2).map(|w| (w[2] - w[0]).abs()).collect();
-        let usual = (steps.iter().map(|d| d * d).sum::<f32>() / steps.len().max(1) as f32).sqrt().max(0.002);
-        let most = steps.iter().fold(0.0_f32, |m, d| m.max(*d)) / usual;
-        // The first note of all comes out of the quiet of a place, and stands out of it.
-        if most > sharp && (k > 0 || stage.is_none()) && !boom(k as u64 * 1024) && !boom(k as u64 * 1024 + 1023) {
-            (sharp, sharp_at) = (most, k * 1024);
-        }
-    }
+    let clicks = common::Clicks::of(&all, &notes, stage.is_some());
     let rms = |s: &[f32]| 20.0 * (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32 + 1.0e-12).sqrt().log10();
     let quietest = all[RATE as usize..].as_chunks::<SECOND>().0.iter().map(|s| rms(s)).fold(0.0, f32::min);
     let mono: Vec<f32> = all.as_chunks::<2>().0.iter().map(|p| (p[0] + p[1]) * 0.5).collect();
@@ -348,26 +332,26 @@ fn measure(piece: &Piece, stage: Option<(Stage, bool)>, dir: &Path, out: &mut St
         let _ = writeln!(out, "{} {rule}: {value}", if ok { "ok  " } else { "FAIL" });
     };
     say("1 finite, peak 0.90, clamps 0, begun afresh 0, notes lost 0", sound && peak <= 0.90 && probe[10] + probe[11] + probe[12] == 0.0, format!("{sound} {peak:.3} {} {} {}", probe[10], probe[12], probe[11]));
+    let said = notes.iter().filter(|n| n.voice == 18).count();
     if stage.is_some() {
-        let said = notes.iter().filter(|n| n.voice == 18).count();
         say("13 with the place 10 times real time, and voices a minute", took <= seconds as f32 / 10.0, format!("{:.0}, {:.0}", seconds as f32 / took, said as f32 * 60.0 / seconds as f32));
         let levels: Vec<String> = all.as_chunks::<SECOND>().0.iter().map(|s| format!("{:.0}", rms(s))).collect();
         say("13 each second in dB", true, levels.join(" "));
-        if alone || name == "fire_near_far" {
-            println!("{file}: {took:.2} s, {lufs:.1} LUFS, peak {peak:.2}, {said} voices");
-            return Ok(lufs);
-        }
+    }
+    // Wood that cracks beside the camera is made of such steps, so a click of the band's own is looked for where
+    // nothing burns, and the wood is measured by itself; of the two together it is only said what they are.
+    let burns = matches!(name, "hell" | "journey" | "crowd" | "fire_near_far");
+    let (tall, thorn) = if burns { (0.60, 20.0) } else { (0.30, 9.0) };
+    let judged = !burns || alone;
+    say("5 the largest step 0.30, of burning wood 0.60", !judged || clicks.step <= tall, format!("{:.3}{}", clicks.step, if judged { "" } else { " with a fire in it" }));
+    say("5 the largest step away from drums 0.12", !judged || burns || clicks.away.0 <= 0.12, format!("{:.3} at {:.2} s", clicks.away.0, clicks.away.1 as f32 / RATE as f32));
+    say("5 the sharpest step against the 23 ms around it 9 times, of burning wood 20", !judged || clicks.sharp.0 <= thorn, format!("{:.1} at {:.2} s", clicks.sharp.0, clicks.sharp.1 as f32 / RATE as f32));
+    if alone || name == "fire_near_far" {
+        println!("{file}: {took:.2} s, {lufs:.1} LUFS, peak {peak:.2}, {said} voices");
+        return Ok(lufs);
     }
     say("3 seconds a render takes, 6 for 75", took <= 6.0 * seconds as f32 / 75.0, format!("{took:.2}"));
     say("4 the quietest second -50 dB, two ears, mono within 3 dB", quietest >= -50.0 && apart && rms(&all) - rms(&mono) <= 3.0, format!("{quietest:.1} {apart} {:.2}", rms(&all) - rms(&mono)));
-    // Wood that cracks beside the camera is made of such steps: where something burns they may stand out more.
-    let (tall, thorn) = match name {
-        "crowd" => (0.60, 20.0),
-        "hell" | "journey" => (0.30, 20.0),
-        _ => (0.30, 9.0),
-    };
-    say("5 the largest step 0.30, and 0.12 away from drums", step <= tall && (away <= 0.12 || tall > 0.30), format!("{step:.3} {away:.3} at {:.2} s", away_at as f32 / RATE as f32));
-    say("5 the sharpest step against the 23 ms around it, 9 times, 20 by a fire", sharp <= thorn, format!("{sharp:.1} at {:.2} s", sharp_at as f32 / RATE as f32));
     let wanted = match name {
         "calm" => Some((-18.0, 1.5)),
         "golden" => Some((-16.0, 1.5)),
@@ -473,6 +457,10 @@ fn main() -> std::io::Result<()> {
         return std::fs::write(dir.join("place.txt"), said);
     }
     let pieces: [Piece; 6] = [("calm", 75, calm), ("golden", 75, golden), ("hell", 75, hell), ("night_rain", 60, night_rain), ("journey", 180, journey), ("torture", 60, torture)];
+    let bands: [Piece; 2] = [("hell_band", 75, hell), ("journey_band", 180, journey)];
+    for piece in &bands {
+        measure(piece, Some((nowhere, false)), dir, &mut said)?;
+    }
     let mut loud = Vec::new();
     for piece in &pieces {
         loud.push(measure(piece, None, dir, &mut said)?);
@@ -488,5 +476,8 @@ fn main() -> std::io::Result<()> {
         said.push('\n');
     }
     println!("{} rules of the score broken", score.iter().filter(|c| !c.ok).count());
+    for line in said.lines().filter(|line| line.starts_with("==") || line.starts_with("FAIL") || line.contains(" 5 the sharpest")) {
+        println!("{line}");
+    }
     std::fs::write(dir.join("checks.txt"), said)
 }

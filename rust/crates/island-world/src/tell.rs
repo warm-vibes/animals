@@ -23,7 +23,7 @@ const fn cause(cause: Cause) -> &'static str {
     }
 }
 
-/// What to say of an event and in what tone ("good", "bad", "gold", "hell", "plain"); None for the everyday.
+/// What to say of an event and in what tone ("good", "bad", "gold", "hell", "plain", and "loss" for a death that is mourned); None for the everyday.
 #[must_use]
 pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
     Some(match event {
@@ -44,7 +44,7 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
             let animal = world.animals.iter().find(|a| a.id == *id)?;
             (format!("{by} берёт под опеку: {} {}", animal.kind.life().one, animal.name()), "plain")
         }
-        Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "bad"),
+        Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "loss"),
         Event::End => ("Остров погиб. Рождается новый мир".to_owned(), "hell"),
         Event::Died { ward: None, .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
     })

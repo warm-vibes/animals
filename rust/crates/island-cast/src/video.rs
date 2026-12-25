@@ -5,9 +5,10 @@
 use crate::art;
 use crate::hub::Hub;
 use island_core::feed::Said;
+use island_draw::hear::Listener;
 use island_draw::hud::{self, Words};
-use island_draw::{hear, Frame, Scene, Timeline, View};
-use island_sound::{Mood, Music, Sting};
+use island_draw::{Frame, Scene, Timeline, View};
+use island_sound::Sting;
 use std::io::Write;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -48,21 +49,6 @@ fn let_in(door: &TcpListener) -> Option<TcpStream> {
         std::thread::sleep(Duration::from_millis(100));
     }
     None
-}
-
-/// What the music should know of the world just now; what is about the camera it is told apart, by `hear`.
-fn mood_of(line: &Timeline, camera: Option<(island_core::Vec2, f32)>) -> Mood {
-    let sky = &line.sky;
-    let fire = camera.map_or(0.0, |(at, zoom)| hear::alarm(line, View::of(at, zoom, SIZE.0, SIZE.1), SIZE));
-    Mood {
-        harmony: line.mood / 100.0,
-        stage: line.stage,
-        night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
-        rain: sky.rain,
-        snow: sky.snow,
-        fire,
-        season: sky.season,
-    }
 }
 
 fn ffmpeg(hls: &Path, targets: &[String], sound: u16) -> std::io::Result<Child> {
@@ -136,12 +122,12 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
                 }
             }
         });
-        let mut music = Music::new(crate::hub::unix());
+        let mut listener = Listener::new(crate::hub::unix());
         let mut samples = vec![0.0_f32; SAMPLES * 2];
-        // ffmpeg reads a tenth of a second of sound before it turns to the picture at all, so the music runs that
-        // far ahead of the frames from the start; a sting is heard a few hundredths of a second late for it.
+        // ffmpeg reads a tenth of a second of sound before it turns to the picture at all, so the sound runs that
+        // far ahead of the frames from the start; a sting is heard a few hundredths of a second late for it. It is
+        // silence: the music begins with the first frame, when it is known how the world is.
         for _ in 0..LEAD {
-            music.render(&mut samples);
             let _ = to_sound.send(pcm(&samples));
         }
         println!("video: on, {} platforms", targets.len());
@@ -171,37 +157,30 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
                 match one {
                     Said::Caption { text, seconds, .. } => {
                         if text.starts_with("Пополнение") {
-                            music.sting(Sting::Born);
+                            listener.sting(Sting::Born);
                         }
                         words.caption = Some((text, seconds));
                     }
                     Said::News { text, tone, .. } => {
-                        music.sting(match tone.as_str() {
-                            "good" => Sting::Good,
-                            "gold" => Sting::Gold,
-                            "hell" => Sting::Hell,
-                            "bad" => Sting::Ill,
-                            _ => Sting::Born,
-                        });
+                        listener.news(&tone);
                         words.news = Some((text, tone, 6.0));
                     }
                 }
             }
             if !blows.is_empty() {
                 scene.strike();
-                music.sting(Sting::Boom);
+                listener.sting(Sting::Boom);
             }
             let camera = line.camera(head);
-            music.set(mood_of(&line, camera));
-            music.hear(&camera.map_or_else(island_sound::Scene::default, |(at, zoom)| hear::around(&line, head, View::of(at, zoom, SIZE.0, SIZE.1), SIZE)));
-            music.render(&mut samples);
+            let view = camera.map_or(View { left: 0.0, top: 0.0, k: 1.0 }, |(at, zoom)| View::of(at, zoom, SIZE.0, SIZE.1));
+            listener.pass(&line, head, view, SIZE, step);
+            listener.play(&line, head, view, SIZE, &mut samples);
             if to_sound.send(pcm(&samples)).is_err() {
                 eprintln!("video: the sound stopped");
                 break;
             }
             words.pass(step);
-            if let Some((at, zoom)) = camera {
-                let view = View::of(at, zoom, SIZE.0, SIZE.1);
+            if camera.is_some() {
                 let drawn = scene.draw(&mut frame, &line, head, step, view, &art, 3);
                 hud::draw(&mut frame, &line, &art, &words, &drawn.labels, &mut pen);
             }

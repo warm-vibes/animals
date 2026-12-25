@@ -3,10 +3,10 @@
 //! The higher the camera, the fainter and duller all of it, and over a map there is only the music.
 
 use crate::scene::View;
-use crate::timeline::Timeline;
-use island_core::feed::{Card, COURTING, DYING, EATING, HURRYING, HURT, NEWBORN, OLD, RESTING, YOUNG};
+use crate::timeline::{Spot, Timeline};
+use island_core::feed::{COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, RESTING, YOUNG};
 use island_core::{Ground, Kind, Land, Vec2, CELL, SECTOR_CELLS};
-use island_sound::{Age, Feel, Scene, Source, SourceKind};
+use island_sound::{Age, Feel, Mood, Music, Scene, Source, SourceKind, Sting};
 use std::collections::BTreeMap;
 
 /// As many sources as the music listens to at once, and how many of them may be fires.
@@ -16,9 +16,10 @@ const FIRES: usize = 4;
 /// so high that nothing below is heard.
 const BESIDE: f32 = 600.0;
 const ABOVE: f32 = 9000.0;
-/// Nearer than this a grown one is with a young one, and a hunter that runs does so from a fire and not to its prey.
+/// Nearer than this a grown one is with a young one.
 const TOGETHER: f32 = 170.0;
-const SCORCHING: f32 = CELL * 3.0;
+/// From this nearness on a birth or a death can really be heard, and goes before what is nearer.
+const AUDIBLE: f32 = 0.16;
 /// Farther than this between two looks an animal did not walk.
 const LEAP: f32 = 300.0;
 /// Fires are heard by squares of so many cells a side: a front of a hundred cells is a few places that burn.
@@ -65,11 +66,10 @@ pub fn around(line: &Timeline, head: f32, view: View, size: (usize, usize)) -> S
     if ear.close <= 0.0 || line.looks.len() < 2 {
         return Scene::default();
     }
-    let burning = burning_cells(line, &ear);
-    let mut sources = fires(&burning, &ear);
+    let mut sources = fires(line, &ear);
     sources.extend(shores_and_woods(line, &ear));
     let room = MOST.saturating_sub(sources.len());
-    sources.extend(creatures(line, head, &ear, &burning, room));
+    sources.extend(creatures(line, head, &ear, room));
     Scene { close: ear.close, sources }
 }
 
@@ -81,27 +81,19 @@ pub fn alarm(line: &Timeline, view: View, size: (usize, usize)) -> f32 {
     line.fire_near(ear.middle, ear.reach) * (0.25 + 0.75 * ear.close)
 }
 
-fn burning_cells(line: &Timeline, ear: &Ear) -> Vec<((i32, i32), Vec2, f32)> {
-    let mut out = Vec::new();
+/// The nearest places that burn. A place is as near as its nearest flame, and a lone flame is less than a front.
+fn fires(line: &Timeline, ear: &Ear) -> Vec<Source> {
+    let mut fronts: BTreeMap<(i32, i32), (Vec2, f32, f32)> = BTreeMap::new();
     for ((sx, sy), field) in &line.fields {
         for &(column, row) in &field.fire {
             let cell = (sx * SECTOR_CELLS + i32::from(column), sy * SECTOR_CELLS + i32::from(row));
             let at = Land::middle_of(cell);
             let near = ear.near(at);
             if near > 0.0 {
-                out.push((cell, at, near));
+                let front = fronts.entry((cell.0.div_euclid(FRONT), cell.1.div_euclid(FRONT))).or_default();
+                *front = (front.0 + at, front.1 + 1.0, front.2.max(near));
             }
         }
-    }
-    out
-}
-
-/// The nearest places that burn. A place is as near as its nearest flame, and a lone flame is less than a front.
-fn fires(burning: &[((i32, i32), Vec2, f32)], ear: &Ear) -> Vec<Source> {
-    let mut fronts: BTreeMap<(i32, i32), (Vec2, f32, f32)> = BTreeMap::new();
-    for &((column, row), at, near) in burning {
-        let front = fronts.entry((column.div_euclid(FRONT), row.div_euclid(FRONT))).or_default();
-        *front = (front.0 + at, front.1 + 1.0, front.2.max(near));
     }
     let mut out: Vec<Source> = fronts
         .into_iter()
@@ -159,7 +151,7 @@ fn shores_and_woods(line: &Timeline, ear: &Ear) -> Vec<Source> {
 }
 
 /// The animals nearest the camera, at most `room` of them; one that is just born or dying is heard before others.
-fn creatures(line: &Timeline, head: f32, ear: &Ear, burning: &[((i32, i32), Vec2, f32)], room: usize) -> Vec<Source> {
+fn creatures(line: &Timeline, head: f32, ear: &Ear, room: usize) -> Vec<Source> {
     let Some(([_, a, b, _], part)) = line.about(head) else { return Vec::new() };
     let mut heard: Vec<(f32, Vec2, Source)> = Vec::new();
     for (&id, to) in &b.animals {
@@ -171,8 +163,8 @@ fn creatures(line: &Timeline, head: f32, ear: &Ear, burning: &[((i32, i32), Vec2
         }
         let Some(card) = line.who.get(&id) else { continue };
         let Some(kind) = Kind::of(usize::from(card.kind)) else { continue };
-        let feel = feel_of(card, kind, to.doing, || burning.iter().any(|(_, fire, _)| fire.distance(at) < SCORCHING));
-        let age = match card.age {
+        let feel = feel_of(to, kind);
+        let age = match to.age {
             YOUNG => Age::Young,
             OLD => Age::Old,
             _ => Age::Grown,
@@ -180,7 +172,7 @@ fn creatures(line: &Timeline, head: f32, ear: &Ear, burning: &[((i32, i32), Vec2
         let size = f32::from(card.size) / 100.0;
         // A young one's voice is high for its age already: its smallness counts for half.
         let size = if age == Age::Young { size.sqrt() } else { size };
-        let first = if matches!(feel, Feel::Newborn | Feel::Dying) { 0.4 } else { 0.0 };
+        let first = if near > AUDIBLE && matches!(feel, Feel::Newborn | Feel::Dying) { 0.4 } else { 0.0 };
         heard.push((near + first, at, Source { kind: voice_of(kind), id, pan: ear.pan(at), near, size, age, feel }));
     }
     heard.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.id.cmp(&b.2.id)));
@@ -212,16 +204,15 @@ const fn voice_of(kind: Kind) -> SourceKind {
     }
 }
 
-/// What an animal sounds like it feels: the gravest thing first. One that hurries is afraid, unless it is a hunter,
-/// which hurries after its prey, or away from a fire that is `scorching` it.
-fn feel_of(card: &Card, kind: Kind, doing: i32, scorching: impl Fn() -> bool) -> Feel {
-    match (card.feel, doing) {
+/// What an animal sounds like it feels: the gravest thing first. One that hurries is afraid, unless it is a hunter
+/// after its prey.
+fn feel_of(spot: &Spot, kind: Kind) -> Feel {
+    match (spot.feel, spot.doing) {
         (DYING, _) => Feel::Dying,
-        (_, HURRYING) if !kind.life().prey.is_empty() && !scorching() => Feel::Hunting,
+        (told, HURRYING) if told != FLEEING && !kind.life().prey.is_empty() => Feel::Hunting,
         (_, HURRYING) => Feel::Afraid,
         (NEWBORN, _) => Feel::Newborn,
         (HURT, _) => Feel::Hurt,
-        _ if card.sick => Feel::Hurt,
         (_, EATING) => Feel::Grazing,
         (COURTING, _) => Feel::Courting,
         (_, RESTING) => Feel::Resting,
@@ -229,11 +220,123 @@ fn feel_of(card: &Card, kind: Kind, doing: i32, scorching: impl Fn() -> bool) ->
     }
 }
 
+/// What the music should know of the world just now; what is about the camera it is told apart, by `around`.
+fn mood_of(line: &Timeline, view: View, size: (usize, usize)) -> Mood {
+    let sky = &line.sky;
+    Mood {
+        harmony: line.mood / 100.0,
+        stage: line.stage,
+        night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
+        rain: sky.rain,
+        snow: sky.snow,
+        fire: alarm(line, view, size),
+        season: sky.season,
+    }
+}
+
+/// So many seconds of the picture after sound was last asked for nobody is listening, and after so many the music
+/// they come back to begins anew.
+const DEAF: f32 = 1.0;
+const FORGOTTEN: f32 = 15.0;
+/// The camera is with an animal when it has stayed so long with it; then its tune is played, if none was for so
+/// long, and the same one's only after so long.
+const SETTLED: f32 = 1.2;
+const TUNES_APART: f32 = 20.0;
+const SAME_TUNE: f32 = 90.0;
+/// Frames of sound between two looks around, a tenth of a second.
+const LOOK: usize = island_sound::RATE as usize / 10;
+
+/// The island's music and voices for one listener: the video, or a viewer's page. It is silent until there is a
+/// world to play, so that the music begins in the temper the world is in; and what happens while nobody listens is
+/// never heard, not even later.
+pub struct Listener {
+    seed: u64,
+    music: Music,
+    /// Seconds of the picture since sound was last asked for; endless before the first.
+    unheard: f32,
+    /// Frames of sound since the music was last told what is around: looking about costs more than it is worth at
+    /// every small piece, and the music moves smoothly between two looks.
+    unlooked: usize,
+    /// The animal the camera is with, and for how long; the last whose tune was played, and how long ago.
+    with: Option<(u32, f32)>,
+    tuned: (Option<u32>, f32),
+}
+
+impl Listener {
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self { seed, music: Music::new(seed), unheard: f32::INFINITY, unlooked: LOOK, with: None, tuned: (None, f32::INFINITY) }
+    }
+
+    /// A line of the news in its tone.
+    pub fn news(&mut self, tone: &str) {
+        self.sting(Sting::of(tone));
+    }
+
+    pub fn sting(&mut self, sting: Sting) {
+        if self.unheard <= DEAF {
+            self.music.sting(sting);
+        }
+    }
+
+    /// An animal's own four notes: it has been touched, or the camera has come to it.
+    pub fn tune(&mut self, id: u32) {
+        if self.unheard <= DEAF && self.tuned.1 > 1.0 {
+            self.music.motif(id);
+            self.tuned = (Some(id), 0.0);
+        }
+    }
+
+    /// The picture has gone on by so many seconds.
+    pub fn pass(&mut self, line: &Timeline, head: f32, view: View, size: (usize, usize), seconds: f32) {
+        self.unheard += seconds;
+        self.tuned.1 += seconds;
+        let met = met(line, head, &Ear::of(view, size));
+        self.with = met.map(|id| (id, self.with.filter(|(known, _)| *known == id).map_or(0.0, |(_, long)| long + seconds)));
+        let Some((id, long)) = self.with else { return };
+        let apart = if self.tuned.0 == Some(id) { SAME_TUNE } else { TUNES_APART };
+        // In hell nobody has a tune.
+        if long >= SETTLED && self.tuned.1 > apart && line.stage != 2 {
+            self.tune(id);
+        }
+    }
+
+    /// The next of the sound, left and right by turns: the music, and all that is heard from a view.
+    pub fn play(&mut self, line: &Timeline, head: f32, view: View, size: (usize, usize), out: &mut [f32]) {
+        if line.looks.len() < 2 {
+            out.fill(0.0);
+            return;
+        }
+        if self.unheard.is_finite() && self.unheard > FORGOTTEN {
+            // The world has gone on without the music: it is not told of all that at once.
+            self.seed = self.seed.wrapping_add(1);
+            self.music = Music::new(self.seed);
+            self.unlooked = LOOK;
+        }
+        self.unheard = 0.0;
+        if self.unlooked >= LOOK {
+            self.unlooked = 0;
+            self.music.set(mood_of(line, view, size));
+            self.music.hear(&around(line, head, view, size));
+        }
+        self.music.render(out);
+        self.unlooked += out.len() / 2;
+    }
+}
+
+/// The animal the world's camera is with, when it is this listener's camera that is beside it.
+fn met(line: &Timeline, head: f32, ear: &Ear) -> Option<u32> {
+    let ([_, _, look, _], _) = line.about(head)?;
+    let id = look.follow?;
+    let spot = look.animals.get(&id)?;
+    (ear.close > 0.5 && spot.at.distance(ear.middle) < ear.reach * 0.35).then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use island_core::feed::{Beat, Patch, Shot, STANDING};
-    use island_sound::{Music, Note};
+    use island_core::feed::{Beat, Card, Patch, Shot, Sky, STANDING};
+    use island_sound::{Chord, Note};
 
     const SIZE: (usize, usize) = (1280, 720);
 
@@ -243,12 +346,17 @@ mod tests {
 
     /// Two looks a second apart at animals that stand still, and cells on fire in the sector (0, 0).
     fn line(animals: &[(u32, Vec2, i32, Card)], fire: &[u8]) -> Timeline {
+        let mut line = Timeline::default();
+        lay(&mut line, animals, fire, &Beat::default());
+        line
+    }
+
+    /// One more such stretch, with the temper and the sky of `like`.
+    fn lay(line: &mut Timeline, animals: &[(u32, Vec2, i32, Card)], fire: &[u8], like: &Beat) {
         let look: Vec<i32> = animals.iter().flat_map(|(id, at, doing, _)| [*id as i32, at.x as i32, at.y as i32, *doing]).collect();
         let patch = Patch { looks: vec![look.clone(), look], who: animals.iter().map(|(id, _, _, card)| (*id, card.clone())).collect(), fire: fire.to_vec(), ..Patch::default() };
         let shot = |at: f32| Shot { at, x: 0.0, y: 0.0, zoom: 1.0, cut: false };
-        let mut line = Timeline::default();
-        line.lay(&Beat { long: 2.0, seed: 5, number: 1, shots: vec![shot(0.0), shot(1.0)], alive: vec![(0, 0)], ..Beat::default() }, &[((0, 0), &patch)]);
-        line
+        line.lay(&Beat { long: 2.0, seed: 5, number: 1, shots: vec![shot(0.0), shot(1.0)], alive: vec![(0, 0)], ..like.clone() }, &[((0, 0), &patch)]);
     }
 
     fn view(at: Vec2, zoom: f32) -> View {
@@ -282,21 +390,21 @@ mod tests {
     #[test]
     fn what_an_animal_does_and_is_becomes_what_it_feels() {
         let at = Vec2::new(1500.0, 1500.0);
-        let feel = |kind: Kind, doing: i32, told: u8, fire: &[u8]| {
-            let line = line(&[(7, at, doing, Card { feel: told, ..card(kind) })], fire);
+        let feel = |kind: Kind, doing: i32, told: u8| {
+            let line = line(&[(7, at, doing, Card { feel: told, ..card(kind) })], &[]);
             find(&around(&line, 0.5, view(at, 1.0), SIZE), voice_of(kind), 7).expect("heard").feel
         };
-        assert_eq!(feel(Kind::Deer, STANDING, 0, &[]), Feel::Calm);
-        assert_eq!(feel(Kind::Deer, EATING, 0, &[]), Feel::Grazing);
-        assert_eq!(feel(Kind::Deer, RESTING, 0, &[]), Feel::Resting);
-        assert_eq!(feel(Kind::Hare, HURRYING, 0, &[]), Feel::Afraid);
-        assert_eq!(feel(Kind::Wolf, HURRYING, 0, &[]), Feel::Hunting);
-        assert_eq!(feel(Kind::Wolf, HURRYING, 0, &[15, 16]), Feel::Afraid, "a wolf that runs from a fire");
-        assert_eq!(feel(Kind::Deer, HURRYING, NEWBORN, &[]), Feel::Afraid);
-        assert_eq!(feel(Kind::Deer, STANDING, NEWBORN, &[]), Feel::Newborn);
-        assert_eq!(feel(Kind::Deer, EATING, HURT, &[]), Feel::Hurt);
-        assert_eq!(feel(Kind::Fox, STANDING, COURTING, &[]), Feel::Courting);
-        assert_eq!(feel(Kind::Deer, HURRYING, DYING, &[]), Feel::Dying);
+        assert_eq!(feel(Kind::Deer, STANDING, 0), Feel::Calm);
+        assert_eq!(feel(Kind::Deer, EATING, 0), Feel::Grazing);
+        assert_eq!(feel(Kind::Deer, RESTING, 0), Feel::Resting);
+        assert_eq!(feel(Kind::Hare, HURRYING, 0), Feel::Afraid);
+        assert_eq!(feel(Kind::Wolf, HURRYING, 0), Feel::Hunting);
+        assert_eq!(feel(Kind::Wolf, HURRYING, FLEEING), Feel::Afraid, "a wolf that runs for its life");
+        assert_eq!(feel(Kind::Deer, HURRYING, NEWBORN), Feel::Afraid);
+        assert_eq!(feel(Kind::Deer, STANDING, NEWBORN), Feel::Newborn);
+        assert_eq!(feel(Kind::Deer, EATING, HURT), Feel::Hurt);
+        assert_eq!(feel(Kind::Fox, STANDING, COURTING), Feel::Courting);
+        assert_eq!(feel(Kind::Deer, HURRYING, DYING), Feel::Dying);
         // The grown one beside a young one has it with it; another of its kind farther off has not.
         let fawn = Card { age: YOUNG, size: 64, ..card(Kind::Deer) };
         let line = line(&[(1, at, STANDING, card(Kind::Deer)), (2, at + Vec2::new(60.0, 0.0), STANDING, fawn), (3, at + Vec2::new(-90.0, 0.0), RESTING, card(Kind::Deer))], &[]);
@@ -368,5 +476,117 @@ mod tests {
         };
         assert!(speeches(at) > 0, "twenty seconds beside eight hares and not a word");
         assert_eq!(speeches(at + Vec2::new(4000.0, 0.0)), 0);
+    }
+
+    #[test]
+    fn what_an_animal_feels_is_heard_when_it_is_seen() {
+        let at = Vec2::new(1500.0, 1500.0);
+        let herd = |feel: u8| [(1, at, STANDING, Card { feel, ..card(Kind::Deer) })];
+        let mut line = line(&herd(0), &[]);
+        lay(&mut line, &herd(HURT), &[], &Beat::default());
+        let feel = |head: f32| find(&around(&line, head, view(at, 1.0), SIZE), SourceKind::Deer, 1).expect("heard").feel;
+        assert_eq!((feel(0.5), feel(2.5)), (Feel::Calm, Feel::Hurt), "the newest stretch is laid some seconds before it is shown");
+    }
+
+    #[test]
+    fn a_birth_out_of_earshot_does_not_go_before_what_is_near() {
+        let at = Vec2::new(1500.0, 1500.0);
+        let mut herd: Vec<_> = (0..40).map(|i| (i, at + Vec2::from_angle(i as f32) * 150.0, STANDING, card(Kind::Deer))).collect();
+        let far = Ear::of(view(at, 1.0), SIZE).reach * 0.92;
+        herd.push((99, at + Vec2::new(far, 0.0), STANDING, Card { feel: NEWBORN, ..card(Kind::Deer) }));
+        assert!(find(&around(&line(&herd, &[]), 0.5, view(at, 1.0), SIZE), SourceKind::Deer, 99).is_none());
+    }
+
+    fn sky(light: f32) -> Sky {
+        Sky { light: [light; 3], ..Sky::default() }
+    }
+
+    fn played(listener: &mut Listener, line: &Timeline, seconds: f32) -> Vec<f32> {
+        let mut out = vec![0.0; (seconds * island_sound::RATE as f32) as usize * 2];
+        listener.play(line, 0.5, view(Vec2::new(1500.0, 1500.0), 1.0), SIZE, &mut out);
+        out
+    }
+
+    #[test]
+    fn who_listens_before_there_is_a_world_hears_it_begin_as_the_world_is() {
+        let brightest = |mood: f32, stage: u8, light: f32| {
+            let mut listener = Listener::new(7);
+            for _ in 0..10 {
+                assert!(played(&mut listener, &Timeline::default(), 0.2).iter().all(|s| *s == 0.0));
+                // What was told of before is not heard either, and does not begin the music.
+                listener.news("hell");
+            }
+            let mut line = Timeline::default();
+            lay(&mut line, &[], &[], &Beat { mood, stage, sky: sky(light), ..Beat::default() });
+            assert!(played(&mut listener, &line, 1.0).iter().any(|s| s.abs() > 0.001));
+            let mut chords = [Chord::default(); 64];
+            let n = listener.music.chords(&mut chords);
+            assert!(n > 0);
+            chords[0]
+        };
+        let day = brightest(80.0, 0, 1.0);
+        assert!(day.stage == 0 && day.rung <= 1, "a healthy island begins bright: {day:?}");
+        let sad = brightest(20.0, 0, 0.34);
+        assert!(sad.stage == 0 && sad.rung >= 3, "{sad:?}");
+        assert_eq!((brightest(95.0, 1, 1.0).stage, brightest(5.0, 2, 1.0).stage), (1, 2));
+    }
+
+    #[test]
+    fn each_tone_of_the_news_has_its_sound() {
+        let line = line(&[], &[]);
+        let tones = [("good", Sting::Good), ("bad", Sting::Ill), ("gold", Sting::Gold), ("hell", Sting::Hell), ("plain", Sting::Born), ("evolve", Sting::Evolve), ("wonder", Sting::Wonder), ("loss", Sting::Loss)];
+        let mut all: Vec<Vec<f32>> = Vec::new();
+        for (tone, sting) in tones {
+            let after = |tell: &dyn Fn(&mut Listener)| {
+                let mut listener = Listener::new(3);
+                played(&mut listener, &line, 0.5);
+                tell(&mut listener);
+                played(&mut listener, &line, 1.5)
+            };
+            let heard = after(&|listener| listener.news(tone));
+            assert!(heard == after(&|listener| listener.music.sting(sting)), "{tone} is not {sting:?}");
+            assert!(!all.contains(&heard), "{tone} sounds like another");
+            all.push(heard);
+        }
+    }
+
+    #[test]
+    fn what_happens_while_nobody_listens_is_never_heard() {
+        let (line, at) = (line(&[], &[]), view(Vec2::new(1500.0, 1500.0), 1.0));
+        let muted = |news: bool, seconds: usize| {
+            let mut listener = Listener::new(3);
+            played(&mut listener, &line, 0.5);
+            for n in 0..seconds * 10 {
+                listener.pass(&line, 0.5, at, SIZE, 0.1);
+                if news && n > 12 {
+                    listener.news(["good", "bad", "plain", "wonder"][n % 4]);
+                    listener.sting(Sting::Boom);
+                    listener.tune(n as u32);
+                }
+            }
+            played(&mut listener, &line, 1.0)
+        };
+        assert!(muted(true, 10) == muted(false, 10));
+        assert!(muted(true, 60) == muted(false, 60));
+    }
+
+    #[test]
+    fn an_animal_the_camera_comes_to_has_its_tune_once() {
+        let at = Vec2::new(1500.0, 1500.0);
+        let mut line = Timeline::default();
+        lay(&mut line, &[(4, at, STANDING, card(Kind::Deer))], &[], &Beat { follow: Some(4), sky: sky(1.0), mood: 70.0, ..Beat::default() });
+        let tunes = |from: Vec2| {
+            let (mut listener, mut notes, mut played) = (Listener::new(3), [Note::default(); 512], 0);
+            let mut out = vec![0.0; 8820 * 2];
+            for _ in 0..50 {
+                listener.play(&line, 0.5, view(from, 1.0), SIZE, &mut out);
+                listener.pass(&line, 0.5, view(from, 1.0), SIZE, 0.2);
+                let n = listener.music.trace(&mut notes);
+                played += notes[..n].iter().filter(|note| note.voice == 17).count();
+            }
+            played
+        };
+        assert_eq!(tunes(at), 4, "four notes, once in ten seconds");
+        assert_eq!(tunes(at + Vec2::new(900.0, 0.0)), 0, "whoever looks elsewhere does not hear it");
     }
 }

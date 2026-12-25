@@ -11,6 +11,44 @@ fn check(name: &str, ok: bool, value: impl std::fmt::Display) -> Check {
     Check { ok, said: format!("{} {name}: {value}", if ok { "ok  " } else { "FAIL" }) }
 }
 
+/// The steps from one sample to the next in a sound, where a click would be.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Clicks {
+    /// The largest of all.
+    pub step: f32,
+    /// The largest away from the drums, and the frame it is at.
+    pub away: (f32, usize),
+    /// How many times its own neighbourhood of 23 ms the sharpest is, away from the drums, and the frame. A click
+    /// stands out of what is around it; the edge of a loud string does not.
+    pub sharp: (f32, usize),
+}
+
+impl Clicks {
+    /// `quiet` is a sound that begins out of the quiet of a place: its first note stands out of it, and is let be.
+    pub fn of(all: &[f32], notes: &[Note], quiet: bool) -> Self {
+        // A blow is loud for 40 ms, and one second-long roll is a row of blows.
+        let blows: Vec<(u64, u64)> = notes.iter().filter(|n| matches!(n.voice, 13 | 14)).map(|n| (n.at, if n.voice == 13 && n.ticks != 24 { u64::from(n.ticks) * 3700 } else { 0 })).collect();
+        let boom = |frame: u64| blows.iter().any(|(at, long)| (at.saturating_sub(100)..at + long + 1764).contains(&frame));
+        let mut out = Self::default();
+        for (i, w) in all.windows(3).enumerate() {
+            let d = (w[2] - w[0]).abs();
+            out.step = out.step.max(d);
+            if d > out.away.0 && !boom(i as u64 / 2) {
+                out.away = (d, i / 2);
+            }
+        }
+        for (k, part) in all.chunks(2048).enumerate() {
+            let steps: Vec<f32> = part.windows(3).step_by(2).map(|w| (w[2] - w[0]).abs()).collect();
+            let usual = (steps.iter().map(|d| d * d).sum::<f32>() / steps.len().max(1) as f32).sqrt().max(0.002);
+            let most = steps.iter().fold(0.0_f32, |m, d| m.max(*d)) / usual;
+            if most > out.sharp.0 && (k > 0 || !quiet) && !boom(k as u64 * 1024) && !boom(k as u64 * 1024 + 1023) {
+                out.sharp = (most, k * 1024);
+            }
+        }
+        out
+    }
+}
+
 #[derive(Default)]
 struct Score {
     notes: Vec<Note>,

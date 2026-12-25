@@ -19,6 +19,13 @@ const CHATTING: usize = 2;
 const MOST: usize = 9;
 /// How loud a voice beside the camera is.
 const VOICE: f32 = 0.66;
+/// What changes for somebody is taken up only when they are at least so loud here: a cry given once in a life is
+/// kept until the listener is near enough to hear it.
+const HEARD: f32 = 0.01;
+/// So many may whimper at once, one after another; past them one more in so many seconds, and nobody twice in so many.
+const WHIMPERS: f32 = 3.0;
+const WHIMPER_EVERY: f32 = 4.0;
+const WHIMPER_AGAIN: f32 = 20.0;
 /// No voice goes higher than this.
 const TOP: f32 = 1500.0;
 
@@ -790,6 +797,8 @@ pub struct Creatures {
     lull: f32,
     next_lull: f32,
     howl_in: f32,
+    /// How many have whimpered lately.
+    pained: f32,
     /// Who has already given its first cry or its last breath.
     once: [(u32, u8); 64],
     once_at: usize,
@@ -808,6 +817,7 @@ impl Creatures {
             lull: 0.0,
             next_lull: 40.0,
             howl_in: 5.0,
+            pained: 0.0,
             once: [(0, 0); 64],
             once_at: 0,
             said: [None; 8],
@@ -872,9 +882,10 @@ impl Creatures {
     fn react(&mut self, ears: &mut Ears) {
         // A whole litter does not cry in one voice.
         let mut cry = 0.3;
+        self.pained = (self.pained - THOUGHT / WHIMPER_EVERY).max(0.0);
         for i in 0..SLOTS {
             let s = ears.slots[i];
-            if !s.used || !s.src.kind.is_creature() || s.was == Some(s.src.feel) {
+            if !s.used || !s.src.kind.is_creature() || s.was == Some(s.src.feel) || ears.gain(&s) < HEARD {
                 continue;
             }
             ears.slots[i].was = Some(s.src.feel);
@@ -907,9 +918,12 @@ impl Creatures {
                     // Nobody chats over it.
                     self.lull = self.lull.max(6.0);
                 }
-                Feel::Hurt if s.startled <= 0.0 => {
-                    ears.slots[i].startled = 9.0;
-                    self.plan(i, &s, Say::Whimper, 0.25);
+                // Whoever was hurt before the listener came has whimpered already, and tells of it in its small talk.
+                // Of a herd struck down at once a few are heard, one after another.
+                Feel::Hurt if s.was.is_some() && s.sore <= 0.0 && self.pained <= WHIMPERS - 1.0 => {
+                    ears.slots[i].sore = WHIMPER_AGAIN;
+                    self.plan(i, &s, Say::Whimper, 0.25 + 0.6 * self.pained);
+                    self.pained += 1.0;
                 }
                 _ => {}
             }
@@ -956,6 +970,7 @@ impl Creatures {
         for s in &mut ears.slots {
             s.wait -= THOUGHT;
             s.startled -= THOUGHT;
+            s.sore -= THOUGHT;
         }
         for (w, s) in w.iter_mut().zip(&ears.slots) {
             if !s.used || !s.src.kind.is_creature() {

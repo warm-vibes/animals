@@ -84,6 +84,27 @@ pub enum Sting {
     Loss,
 }
 
+impl Sting {
+    /// The sound of a line of the news by its tone, the same in the video and on a viewer's page.
+    #[must_use]
+    pub fn of(tone: &str) -> Self {
+        match tone {
+            "good" => Self::Good,
+            "gold" => Self::Gold,
+            "hell" => Self::Hell,
+            "bad" => Self::Ill,
+            "evolve" => Self::Evolve,
+            "wonder" => Self::Wonder,
+            "loss" => Self::Loss,
+            _ => Self::Born,
+        }
+    }
+}
+
+/// So many stings are taken on one instant. What more has happened before any of them could be heard is left out:
+/// all of it would sound at once.
+const ON_ONE_INSTANT: u8 = 4;
+
 /// A note as it was written, for whoever wants to read the score.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Note {
@@ -142,6 +163,8 @@ pub struct Music {
     buses: Buses,
     started: bool,
     alone: bool,
+    /// The sample the last stings came on, and how many came on it.
+    stung: (u64, u8),
     /// How often the sound had to be begun afresh because a number in it was no number.
     wrecks: u32,
 }
@@ -171,6 +194,7 @@ impl Music {
             buses: Buses::new(),
             started: false,
             alone: false,
+            stung: (0, 0),
             wrecks: 0,
         }
     }
@@ -193,6 +217,10 @@ impl Music {
 
     pub fn sting(&mut self, sting: Sting) {
         self.start();
+        self.stung = if self.stung.0 == self.now { (self.now, self.stung.1.saturating_add(1)) } else { (self.now, 1) };
+        if self.stung.1 > ON_ONE_INSTANT {
+            return;
+        }
         self.scenery.step_back();
         self.composer.sting(sting, &self.c, &self.clock, self.now, &mut self.sink);
     }

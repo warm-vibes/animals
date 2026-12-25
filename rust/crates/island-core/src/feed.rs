@@ -20,6 +20,8 @@ pub const NEWBORN: u8 = 1;
 pub const HURT: u8 = 2;
 pub const DYING: u8 = 3;
 pub const COURTING: u8 = 4;
+/// A hunter that runs for its own life; one that hurries otherwise is after its prey.
+pub const FLEEING: u8 = 5;
 
 /// An animal as a viewer draws it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -34,7 +36,7 @@ pub struct Card {
     /// Its coat against its kind's, a tint: red, green and blue in hundredths.
     pub coat: [u8; 3],
     pub sick: bool,
-    /// `YOUNG` or `OLD`, and one of `NEWBORN`, `HURT`, `DYING`, `COURTING`: for its voice. Told only of those it is
+    /// `YOUNG` or `OLD`, and one of `NEWBORN`, `HURT`, `DYING`, `COURTING`, `FLEEING`: for its voice. Told only of those it is
     /// true of, so that a stretch of the feed stays its size.
     #[serde(default, skip_serializing_if = "usual")]
     pub age: u8,
@@ -92,7 +94,8 @@ pub struct Sky {
 pub enum Said {
     /// What the camera shows, for some seconds.
     Caption { at: f32, text: String, seconds: f32 },
-    /// News: `tone` is "good", "bad", "gold", "hell" or "plain".
+    /// News: `tone` is "good", "bad", "gold", "hell" or "plain"; and for a sound of their own "loss" for one that was
+    /// loved, "evolve" for a kind that has changed, "wonder" for what nobody has seen before.
     News { at: f32, text: String, tone: String },
 }
 

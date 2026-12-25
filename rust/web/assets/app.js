@@ -66,6 +66,7 @@ function draw(t) {
   const dt = Math.min(.1, (t - last) / 1000); last = t
   const begun = performance.now()
   const told = viewer.draw(dt, state && state.live === false ? .3 : 1)
+  sound()
   if (!told) return
   const view = new Uint8ClampedArray(wasm.memory.buffer, viewer.pixels(), viewer.pixels_len())
   g.putImageData(new ImageData(view, canvas.width, canvas.height), 0, 0)
@@ -82,15 +83,19 @@ function draw(t) {
   $('wait').classList.add('gone')
 }
 
-// ---------------------------------------------------------------- the music: made in the viewer, a fifth of a second at a time
+// ---------------------------------------------------------------- the music: made in the viewer, a twentieth of a second at a time
+// It is made between the frames of the picture, so one piece a frame is enough once a little is ready: more at
+// once would hold a slow phone's picture up. Its time is counted as the frame's.
 let audio = null, soundAt = 0
+const ready = () => soundAt - audio.currentTime
 function sound() {
   if (!audio || audio.state !== 'running') return
-  while (soundAt < audio.currentTime + .6) {
-    const n = 8820, mixed = viewer.sound(n), buffer = audio.createBuffer(2, n, 44100), l = buffer.getChannelData(0), r = buffer.getChannelData(1)
+  while (ready() < .6) {
+    const n = 2205, enough = ready() > .15, mixed = viewer.sound(n), buffer = audio.createBuffer(2, n, 44100), l = buffer.getChannelData(0), r = buffer.getChannelData(1)
     for (let i = 0; i < n; i++) { l[i] = mixed[i * 2]; r[i] = mixed[i * 2 + 1] }
     const source = audio.createBufferSource(); source.buffer = buffer; source.connect(audio.destination)
     soundAt = Math.max(soundAt, audio.currentTime + .05); source.start(soundAt); soundAt += n / 44100
+    if (enough && !document.hidden) break
   }
 }
 // On unless the viewer has turned it off: it starts at once where the place allows (Telegram does), and
@@ -100,7 +105,7 @@ try { muted = localStorage.getItem('muted') === '1' } catch (_) {}
 function shown() { $('sound').textContent = muted || !audio || audio.state !== 'running' ? '🔇' : '🔊' }
 async function wake() {
   if (muted) return
-  if (!audio) { audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 }); audio.onstatechange = shown; setInterval(sound, 150) }
+  if (!audio) { audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 }); audio.onstatechange = shown; setInterval(() => { if (document.hidden || ready() < .15) sound() }, 150) }
   if (audio.state !== 'running') try { await audio.resume() } catch (_) {}
   shown()
 }
@@ -119,7 +124,7 @@ function say(kind, text, extra) {
   if (kind === 'cap') { const c = $('caption'); c.textContent = text; c.hidden = !text || !$('card').hidden; clearTimeout(capTimer); capTimer = setTimeout(() => c.hidden = true, 1000 * Math.max(4, +extra)); return }
   const b = $('banner'); b.hidden = true; void b.offsetWidth; b.textContent = text; b.className = 'banner ' + extra; b.hidden = false
   clearTimeout(banTimer); banTimer = setTimeout(() => b.hidden = true, 6000)
-  if (tg && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
+  if (tg && extra !== 'plain') tg.HapticFeedback.notificationOccurred(['good', 'gold', 'evolve', 'wonder'].includes(extra) ? 'success' : 'warning')
 }
 function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, Math.max(3400, text.length * 70)) }
 

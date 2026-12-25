@@ -118,9 +118,11 @@ pub struct Slot {
     pub serial: u32,
     /// What it felt when it was last looked at.
     pub was: Option<Feel>,
-    /// The seconds before it may speak again of its own accord, and before it can be startled again.
+    /// The seconds before it may speak again of its own accord, before it can be startled again, and before a new
+    /// hurt makes it whimper again.
     pub wait: f32,
     pub startled: f32,
+    pub sore: f32,
 }
 
 pub struct Ears {
