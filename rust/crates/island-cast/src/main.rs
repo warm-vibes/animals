@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
-    let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game);
+    let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
     app.dev = var("DEV_KEY", "");
     if !app.dev.is_empty() {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");

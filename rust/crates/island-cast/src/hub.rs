@@ -122,15 +122,4 @@ impl Hub {
     pub fn tv_wanted(&self) -> bool {
         self.targets.read().is_ok_and(|t| !t.is_empty()) || unix().saturating_sub(self.tv_wanted.load(Ordering::Relaxed)) < 90
     }
-
-    /// One more sign of life from a page; how many pages are open now.
-    pub fn here(&self, page: &str) -> usize {
-        let now = unix();
-        let Ok(mut watching) = self.watching.lock() else { return 0 };
-        if !page.is_empty() && watching.len() < 200_000 {
-            watching.insert(page.chars().take(24).collect(), now);
-        }
-        watching.retain(|_, at| now.saturating_sub(*at) < 45);
-        watching.len()
-    }
 }

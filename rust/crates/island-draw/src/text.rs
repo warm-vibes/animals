@@ -19,7 +19,9 @@ impl Pen {
     }
 
     fn glyph(&mut self, c: char, size: u32) -> &(Metrics, Vec<u8>) {
-        self.glyphs.entry((c, size)).or_insert_with(|| self.font.rasterize(c, size as f32))
+        // A letter the font has no shape for is drawn as nothing and takes no room: the font's own stand-in for
+        // it is an empty box, and a name is not to end in boxes.
+        self.glyphs.entry((c, size)).or_insert_with(|| if self.font.lookup_glyph_index(c) == 0 { (Metrics::default(), Vec::new()) } else { self.font.rasterize(c, size as f32) })
     }
 
     /// `text` with its middle at `x` and its foot at `y`; `edge` is the dark border's width, 0 for none.
