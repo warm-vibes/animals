@@ -36,12 +36,18 @@ pub enum Refused {
     Ended,
     /// What it would do is so already.
     Already,
-    /// There are as many as the land bears, or as many such things going on as may.
+    /// There are as many as the land bears.
     Full,
     /// Too few are left for it.
     Few,
     /// It rains: nothing would catch.
     Wet,
+    /// The card has left the table, or was one of a kind and is spent.
+    Gone,
+    /// Nobody hunts them now: there is nothing to shelter them from.
+    Needless,
+    /// As many shelters and revolts go on at once as may.
+    Busy,
 }
 
 impl Power {

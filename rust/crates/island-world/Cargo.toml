@@ -9,6 +9,8 @@ workspace = true
 
 [dependencies]
 island-core = { path = "../island-core" }
-postcard = { version = "1", features = ["use-std"] }
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+postcard = { version = "1", features = ["use-std"] }

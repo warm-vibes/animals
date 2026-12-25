@@ -10,7 +10,7 @@
 
 use crate::art;
 use crate::hub::{unix, Ask, Hub};
-use crate::pay::{is_deed, unfit_deed, Book, Order};
+use crate::pay::{is_deed, unfit_deed, Book, Order, DECK_RESTS, GONE};
 use crate::tg::{Bot, Person};
 use axum::extract::{DefaultBodyLimit, Path as Route, State};
 use axum::http::{header, StatusCode, Uri};
@@ -232,7 +232,7 @@ impl App {
     /// Whether the admins have put the living deck away: `deck` in the book is `off`. No card is then shown or
     /// sold; what is paid for already is carried out all the same.
     fn deck_off(&self) -> bool {
-        let off = self.book.get("deck").as_deref() == Some("off");
+        let off = self.book.deck_off();
         self.hub.deck_off.store(off, Ordering::Relaxed);
         off
     }
@@ -459,13 +459,14 @@ const DEALT_IN: Duration = Duration::from_secs(3);
 /// written down with the order. Whatever becomes of the card from here on, this order does not change.
 async fn sell_deed(app: &App, person: Person, card: &str, gift: bool) -> Response {
     if app.deck_off() && !gift {
-        return say(StatusCode::CONFLICT, "Живые карты отдыхают. Обычные силы на месте");
+        return say(StatusCode::CONFLICT, DECK_RESTS);
     }
     let (reply, answer) = oneshot::channel();
     app.hub.send(Ask::Deal { id: card.to_owned(), reply });
     let deed = match tokio::time::timeout(DEALT_IN, answer).await {
-        Ok(Ok(Ok(deed))) => deed,
-        Ok(Ok(Err(refused))) => return say(StatusCode::CONFLICT, unfit_deed(&refused)),
+        Ok(Ok(Some((deed, Ok(()))))) => deed,
+        Ok(Ok(Some((deed, Err(refused))))) => return say(StatusCode::CONFLICT, unfit_deed(&refused, deed.verb)),
+        Ok(Ok(None)) => return say(StatusCode::CONFLICT, GONE),
         _ => return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
     };
     let id = order_id(&person);
@@ -1069,8 +1070,7 @@ mod tests {
             for ask in asked {
                 let world = theirs.lock().expect("the world");
                 if let Ask::Deal { id, reply } = ask {
-                    let found = world.deck.find(&id).ok_or_else(|| "Gone".to_owned());
-                    let _ = reply.send(found.and_then(|deed| world.fits(deed).map(|_| Box::new(deed.clone())).map_err(|refused| format!("{refused:?}"))));
+                    let _ = reply.send(world.deck.find(&id).map(|deed| (Box::new(deed.clone()), world.payable(deed).map_err(|refused| format!("{refused:?}")))));
                 }
             }
         });
@@ -1125,7 +1125,7 @@ mod tests {
         // Gone from the table for good, or never there: no invoice, whatever else a page may say of it.
         for id in [card.id.as_str(), "deed-ffffffff", "deed-"] {
             let (status, body) = told(&app, id, false).await;
-            assert_eq!((status, &body["error"]), (StatusCode::CONFLICT, &json!("Эта карта уже ушла. На столе новые")), "{id}");
+            assert_eq!((status, &body["error"]), (StatusCode::CONFLICT, &json!(GONE)), "{id}");
         }
         assert_eq!(bills.lock().expect("the bills").len(), 1);
         // The admins put the deck away: nothing is sold and nothing is shown, and a gift is still given.

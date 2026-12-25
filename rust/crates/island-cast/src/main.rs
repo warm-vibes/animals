@@ -126,6 +126,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
+    // Known before the world begins, or it would tell of cards that nobody can see until the first page asks.
+    hub.deck_off.store(book.deck_off(), Ordering::Relaxed);
     let told: Vec<i64> = admins.iter().copied().collect();
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
     app.dev = dev;

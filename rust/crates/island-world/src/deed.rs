@@ -18,9 +18,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// ever takes; and the most of a kind that one stroke may take, as a part of it.
 const KEPT: (usize, usize) = (3, 2);
 const STROKE: u32 = 4;
-/// The most of a kind that a card makes sick at once, and the fewest a kind must be for such a card.
-const SICK_AT_MOST: usize = 40;
+/// Of a hundred of a kind, how many a card of each strength makes sick; the most of them is in `measure`.
+const SICKENS: [usize; 3] = [10, 20, 30];
+/// The fewest a kind must be for a card to sicken it, to strike it, or to bring hungry hunters to it.
 const MANY_ENOUGH: usize = 12;
+/// How many hunters a dark winter turns to ghosts; how long the spores of a star lie, and of a legendary one.
+const SHADOWS: usize = 5;
+const SPORES_LAST: f64 = 120.0;
+const STARFALL_LASTS: f64 = 300.0;
+/// How much farther a legend's stroke reaches than any other.
+const LEGEND_REACH: f32 = 1.5;
 /// Cells on fire past which no card lights more.
 const BURNING: usize = 60;
 /// Shelters and revolts going on at once.
@@ -106,6 +113,10 @@ pub enum Twist {
     Scaring,
     /// Everyone is hungrier.
     Hungry,
+    /// Of a legend only: everyone is hungrier, and some hunters turn to ghosts.
+    Darkness,
+    /// Of a legend only: spores that lie longer.
+    Starfall,
 }
 
 impl Twist {
@@ -119,6 +130,8 @@ impl Twist {
             Self::Spores => "spores",
             Self::Scaring => "scaring",
             Self::Hungry => "hungry",
+            Self::Darkness => "darkness",
+            Self::Starfall => "starfall",
         }
     }
 }
@@ -252,7 +265,8 @@ pub fn measure(verb: Verb, target: Target, good: bool, strength: u8) -> Option<M
         (Verb::Sky, Target::Sky(Force::Drought)) if !good => of(0, [90.0, 120.0, 180.0][n], 0.0),
         (Verb::Sky, Target::Sky(Force::Frost)) if !good => of(0, [40.0, 60.0, 90.0][n], 0.0),
         // Never longer than 55 seconds: 60 take 96 of a health of 100, and 75 were seen to kill nearly all of a kind.
-        (Verb::Plague, _) if !good && own => of([10, 20, 30][n], [30.0, 45.0, 55.0][n], 0.0),
+        // The most it makes sick; of a small kind it takes fewer (`sickens`), and more with each step of strength.
+        (Verb::Plague, _) if !good && own => of([20, 40, 60][n], [30.0, 45.0, 55.0][n], 0.0),
         (Verb::Burn, Target::Place) if !good => of([2, 4, 7][n], 0.0, 250.0),
         (Verb::Strike, Target::Kind(Kind::Deer | Kind::Grouse)) if !good => of(0, 0.0, [120.0, 180.0, 240.0][n]),
         // Hares and grouse live short lives: five of them were seen to leave no line.
@@ -262,7 +276,18 @@ pub fn measure(verb: Verb, target: Target, good: bool, strength: u8) -> Option<M
     }
 }
 
-/// The twists that a deed of this sort may come with.
+/// The same for a card that is here for this reason: a legend's stroke reaches farther than any that is bred.
+#[must_use]
+pub fn measure_for(why: Why, verb: Verb, target: Target, good: bool, strength: u8) -> Option<Measure> {
+    let mut does = measure(verb, target, good, strength)?;
+    if why == Why::Feat && verb == Verb::Strike {
+        does.reach *= LEGEND_REACH;
+    }
+    Some(does)
+}
+
+/// The twists that a deed of this sort may come with. None of them may undo the deed itself, as a healing spring
+/// would a plague; and what only a legend has is not among them.
 #[must_use]
 pub const fn twists(verb: Verb, target: Target, good: bool) -> &'static [Twist] {
     match (verb, target, good) {
@@ -271,7 +296,7 @@ pub const fn twists(verb: Verb, target: Target, good: bool) -> &'static [Twist] 
         (Verb::Sky, Target::Sky(Force::Frost), _) => &[Twist::Mushroom, Twist::Healing, Twist::Hardening, Twist::Hungry],
         (Verb::Sky, ..) => &[Twist::Mushroom, Twist::Healing, Twist::Spores],
         (Verb::Burn | Verb::Strike, ..) => &[Twist::Mushroom, Twist::Healing, Twist::Spores],
-        (Verb::Plague, ..) => &[Twist::Healing, Twist::Hardening, Twist::Hungry],
+        (Verb::Plague, ..) => &[Twist::Hardening, Twist::Hungry],
         (Verb::Come, _, true) => &[Twist::Mushroom, Twist::Scaring],
         (Verb::Come, _, false) => &[Twist::Hungry],
         (Verb::Litter, ..) => &[Twist::Spores, Twist::Scaring],
@@ -323,7 +348,7 @@ impl Deed {
     /// Whether its numbers are ones that a card of its sort can have: one made up or spoiled is not carried out.
     #[must_use]
     pub fn sane(&self) -> bool {
-        let Some(most) = measure(self.verb, self.target, self.good, 3) else { return false };
+        let Some(most) = measure_for(self.why, self.verb, self.target, self.good, 3) else { return false };
         (1..=3).contains(&self.strength)
             && self.many <= most.many
             && (0.0..=most.seconds).contains(&self.seconds)
@@ -401,6 +426,37 @@ impl World {
         self.meant(Target::Kind(kind)).count()
     }
 
+    /// Whether anyone alive hunts any of these. The bold are not hunted at all; a fox takes a weak deer; and the
+    /// fanged leave a kind that is few alone.
+    fn hunted(&self, target: Target) -> bool {
+        let (mut by, mut foxes) = ([false; 5], false);
+        for seen in &self.scratch.seen {
+            foxes |= seen.kind == Kind::Fox;
+            for prey in preys(seen.kind, seen.gift) {
+                by[prey.index()] |= !seen.kind.life().prey.is_empty() || self.plenty(*prey);
+            }
+        }
+        let taken = |kind: Kind, weak: bool| by[kind.index()] || (foxes && weak && kind == Kind::Deer);
+        self.scratch.seen.iter().any(|seen| seen.gift != Gift::Bold && target.covers(seen.kind, seen.gift) && taken(seen.kind, seen.weak))
+    }
+
+    /// How many of these a plague of such a strength takes as things stand: a part of them, up to the most there
+    /// is for it, and always more for a stronger one.
+    pub(crate) fn sickens(&self, target: Target, strength: u8) -> usize {
+        let most = measure(Verb::Plague, target, false, strength).map_or(0, |does| usize::from(does.many));
+        let part = SICKENS[usize::from(strength.clamp(1, 3)) - 1];
+        (self.meant(target).count() * part).div_ceil(100).max(2 + usize::from(strength)).min(most)
+    }
+
+    /// The hunters that a dark winter would turn to ghosts.
+    fn shadows(&self) -> Vec<u32> {
+        let plain = |a: &&Animal| !a.kind.life().prey.is_empty() && a.grown() && a.genes.gift == Gift::Plain;
+        let mut ids: Vec<u32> = self.meant(Target::All).filter(plain).filter(|a| !self.full_of(a.kind, Gift::Ghost)).map(|a| a.id).collect();
+        ids.sort_unstable();
+        ids.truncate(SHADOWS);
+        ids
+    }
+
     /// The burning and the scorched cells within reach of a place.
     fn hot<'a>(&self, cells: &'a BTreeMap<Cell, f32>, at: Vec2, reach: f32) -> impl Iterator<Item = Cell> + 'a {
         cells.keys().copied().filter(move |cell| Land::middle_of(*cell).distance(at) <= reach)
@@ -433,11 +489,25 @@ impl World {
         if !d.sane() {
             return Err(Refused::NoKind);
         }
+        // A card that there is one of is spent when it is sold, whoever else holds an invoice for it.
+        if self.deck.spent(&d.id) {
+            return Err(Refused::Gone);
+        }
+        if d.twist == Twist::Darkness && self.shadows().is_empty() {
+            return Err(Refused::Few);
+        }
         // What is on and lasts for more than half of what the card gives is as good as done: nobody is to pay for
         // the few seconds a second card would add.
         let half = self.time + f64::from(d.seconds) / 2.0;
         match d.verb {
-            Verb::Shelter => self.mood_fits(d, Sort::Guard, half),
+            Verb::Shelter => {
+                let aim = self.mood_fits(d, Sort::Guard, half)?;
+                // Whoever is in revolt is not hunted either.
+                if d.target.kind().is_some_and(|kind| self.deck.revolts(kind, half)) {
+                    return Err(Refused::Already);
+                }
+                if self.hunted(d.target) { Ok(aim) } else { Err(Refused::Needless) }
+            }
             Verb::Heal => {
                 let mut ill: Vec<(bool, f32, u32)> = self.meant(d.target).map(|a| {
                     let needs = a.sick_until > self.time || a.health < 70.0 || a.hunger > 60.0 || a.thirst > 60.0;
@@ -459,6 +529,12 @@ impl World {
                     return Err(Refused::NoneLeft);
                 }
                 self.has_room(d.target, CROWDED)?;
+                // As many carry the gift as may: every one of the young would be born without it.
+                if let Target::Breed(kind, gift) = d.target
+                    && self.full_of(kind, gift)
+                {
+                    return Err(Refused::Already);
+                }
                 mothers.sort_by(|a, b| b.health.total_cmp(&a.health).then(a.id.cmp(&b.id)));
                 mothers.truncate(usize::from(d.many));
                 self.aim(mothers.into_iter().map(|a| a.id).collect(), Refused::NoneLeft)
@@ -470,9 +546,14 @@ impl World {
             Verb::Come => {
                 self.has_room(d.target, OVERRUN)?;
                 let prey = d.target.kind().map_or(&[][..], |kind| kind.life().prey);
-                // Wolves come out at deer while there are any; foxes at whichever stand thickest.
-                let first = prey.first().copied().filter(|kind| *kind == Kind::Deer && self.living(*kind) > 0);
-                let at = self.heart(|a| first.map_or_else(|| prey.contains(&a.kind), |kind| a.kind == kind)).ok_or(Refused::NoneLeft)?;
+                if prey.iter().all(|kind| self.living(*kind) == 0) {
+                    return Err(Refused::NoneLeft);
+                }
+                // The dying are not kicked: a pack set beside the last few of a kind would finish it.
+                let many: Vec<Kind> = prey.iter().copied().filter(|kind| self.living(*kind) >= MANY_ENOUGH).collect();
+                // Wolves come out at deer while there are enough; foxes at whichever stand thickest.
+                let deer = many.contains(&Kind::Deer);
+                let at = self.heart(|a| if deer { a.kind == Kind::Deer } else { many.contains(&a.kind) }).ok_or(Refused::Few)?;
                 Ok(Aim { ids: Vec::new(), at })
             }
             Verb::Quench => {
@@ -494,14 +575,16 @@ impl World {
                     return Err(Refused::Few);
                 }
                 let kept = self.kept();
-                let all = self.meant(d.target).count();
                 let mut may: Vec<&Animal> = self.meant(d.target).filter(|a| a.sick_until <= self.time && a.immune_until <= self.time && a.ward.is_none() && !kept.contains(&a.id)).collect();
-                if may.len() < 3 {
+                // As many as the card says, or fewer where the herd has shrunk since: and never under half of it,
+                // when most have had it lately, for that is not what is paid for.
+                let falls = may.len().min(usize::from(d.many)).min(self.sickens(d.target, d.strength));
+                if falls < 3 || falls * 2 < usize::from(d.many) {
                     return Err(Refused::Already);
                 }
                 let at = self.heart(|a| d.target.covers(a.kind, a.genes.gift)).ok_or(Refused::NoneLeft)?;
                 may.sort_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at)).then(a.id.cmp(&b.id)));
-                may.truncate((all * usize::from(d.many)).div_ceil(100).clamp(3, SICK_AT_MOST));
+                may.truncate(falls);
                 Ok(Aim { ids: may.into_iter().map(|a| a.id).collect(), at })
             }
             Verb::Burn => {
@@ -557,7 +640,7 @@ impl World {
                     return Err(Refused::Few);
                 }
                 if !self.animals.iter().any(|a| a.health > 0.0 && preys(a.kind, a.genes.gift).contains(&kind)) {
-                    return Err(Refused::NoneLeft);
+                    return Err(Refused::Needless);
                 }
                 if self.deck.revolts(kind, self.time) {
                     return Err(Refused::Already);
@@ -577,7 +660,7 @@ impl World {
             return Err(Refused::Already);
         }
         if on().filter(|mood| mood.sort != sort || mood.target != d.target).count() >= MOODS {
-            return Err(Refused::Full);
+            return Err(Refused::Busy);
         }
         self.aim(self.meant(d.target).map(|a| a.id).collect(), Refused::NoneLeft)
     }
@@ -714,6 +797,10 @@ impl World {
 
     /// What comes with a deed besides what it is for.
     fn turn(&mut self, d: &Deed, at: Vec2) {
+        if d.twist == Twist::Darkness {
+            let shadows = self.shadows();
+            self.animals.iter_mut().filter(|a| shadows.contains(&a.id)).for_each(|a| a.genes.gift = Gift::Ghost);
+        }
         let within = |reach: f32| move |a: &&mut Animal| a.health > 0.0 && a.at.distance(at) <= reach;
         match d.twist {
             Twist::None => {}
@@ -742,7 +829,8 @@ impl World {
                     a.genes.thrift = (a.genes.thrift - 0.06).max(a.genes.thrift.min(0.7));
                 }
             }
-            Twist::Spores => self.deck.spores = Some((at, self.time + 120.0)),
+            Twist::Spores => self.deck.spores = Some((at, self.time + SPORES_LAST)),
+            Twist::Starfall => self.deck.spores = Some((at, self.time + STARFALL_LASTS)),
             Twist::Scaring => {
                 let until = self.time + 8.0;
                 for a in self.animals.iter_mut().filter(within(700.0)).filter(|a| !a.kind.life().prey.is_empty()) {
@@ -750,7 +838,7 @@ impl World {
                     (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, a.at + away * 1200.0, None, until);
                 }
             }
-            Twist::Hungry => {
+            Twist::Hungry | Twist::Darkness => {
                 let reach = if d.verb == Verb::Sky { f32::MAX } else { 900.0 };
                 for a in self.animals.iter_mut().filter(within(reach)).filter(|a| a.hunger < 80.0) {
                     a.hunger = (a.hunger + 20.0).min(80.0);
@@ -768,8 +856,9 @@ pub(crate) mod tests {
     /// A deed as the deck would make it, for this world and this moment.
     pub(crate) fn deed(world: &World, verb: Verb, target: Target, good: bool, strength: u8) -> Deed {
         let does = measure(verb, target, good, strength).expect("a deed in the table");
+        let many = if verb == Verb::Plague { world.sickens(target, strength) as u16 } else { does.many };
         Deed {
-            id: "deed-0000test".to_owned(), world: world.number, good, verb, target, strength, twist: Twist::None, many: does.many, seconds: does.seconds, reach: does.reach,
+            id: "deed-0000test".to_owned(), world: world.number, good, verb, target, strength, twist: Twist::None, many, seconds: does.seconds, reach: does.reach,
             place: world.animals.first().map_or(Vec2::ZERO, |a| a.at), name: "Проба".to_owned(), reason: "Проба".to_owned(), effect: "Проба".to_owned(),
             price: price(verb, target, good, strength, Twist::None, Why::Calm), rarity: 0, why: Why::Calm, dry: false, to: To::Subject,
             made_at: world.time, expires_at: world.time + 180.0, line: 0, born_of: String::new(), by: String::new(),
@@ -841,7 +930,7 @@ pub(crate) mod tests {
         world.deck.moods.push(Mood { sort: Sort::Guard, target: Target::All, until: world.time + 100.0 });
         refused(&mut world, &shelter, Refused::Already);
         world.deck.moods = [Kind::Fox, Kind::Wolf, Kind::Hare, Kind::Grouse].map(|kind| Mood { sort: Sort::Guard, target: Target::Kind(kind), until: world.time + 100.0 }).to_vec();
-        refused(&mut world, &shelter, Refused::Full);
+        refused(&mut world, &shelter, Refused::Busy);
         world.deck.moods = vec![Mood { sort: Sort::Revolt, target: deer, until: world.time + 5.0 }];
         let revolt = deed(&world, Verb::Revolt, deer, true, 3);
         refused(&mut world, &revolt, Refused::Already);
@@ -881,7 +970,7 @@ pub(crate) mod tests {
         world.animals.retain(|a| a.kind.life().prey.is_empty());
         world.look();
         let hares = deed(&world, Verb::Revolt, Target::Kind(Kind::Hare), true, 1);
-        refused(&mut world, &hares, Refused::NoneLeft);
+        refused(&mut world, &hares, Refused::Needless);
         // Wolves with nothing to hunt are not sent.
         world.animals.clear();
         world.look();
@@ -918,7 +1007,7 @@ pub(crate) mod tests {
             let kept = world.kept();
             world.enact(&plague, "Петя").expect("a plague");
             let sick: Vec<&Animal> = world.animals.iter().filter(|a| a.sick_until > world.time).collect();
-            assert!((3..=SICK_AT_MOST).contains(&sick.len()) && sick.iter().all(|a| a.kind == Kind::Deer && !kept.contains(&a.id) && a.sick_until <= world.time + 55.0));
+            assert!((3..=60).contains(&sick.len()) && sick.len() <= usize::from(plague.many) && sick.iter().all(|a| a.kind == Kind::Deer && !kept.contains(&a.id) && a.sick_until <= world.time + 55.0));
         }
     }
 
@@ -996,6 +1085,167 @@ pub(crate) mod tests {
             world.look();
         });
         assert!(near(&world, at, 700.0).iter().filter(|a| !a.kind.life().prey.is_empty()).all(|a| a.doing == Doing::Flee));
+    }
+
+    #[test]
+    fn no_twist_undoes_the_deed_it_comes_with() {
+        let mut base = still();
+        base.animals.iter_mut().for_each(|a| a.health = 60.0);
+        let deer = Target::Kind(Kind::Deer);
+        let sky = |force: Force, good: bool| (Verb::Sky, Target::Sky(force), good);
+        let deeds = [
+            (Verb::Shelter, deer, true), (Verb::Heal, deer, true), (Verb::Litter, deer, true), (Verb::Come, deer, true), (Verb::Come, Target::Kind(Kind::Wolf), false),
+            (Verb::Quench, Target::Place, true), (Verb::Burn, Target::Place, false), (Verb::Plague, deer, false), (Verb::Strike, deer, false),
+            sky(Force::Rain, true), sky(Force::Bloom, true), sky(Force::Drought, false), sky(Force::Frost, false),
+        ];
+        let mut seen = 0;
+        for (verb, target, good) in deeds {
+            for twist in twists(verb, target, good) {
+                let mut world = base.clone();
+                let deed = Deed { twist: *twist, ..deed(&world, verb, target, good, 2) };
+                if verb == Verb::Quench {
+                    assert!(world.ignite(deed.place));
+                }
+                let (aim, before) = (world.fits(&deed).expect("it fits"), world.counts());
+                world.enact(&deed, "Вася").expect("done");
+                let every = |is: &dyn Fn(&Animal) -> bool| !aim.ids.is_empty() && world.animals.iter().filter(|a| aim.ids.contains(&a.id)).all(is);
+                let holds = match (verb, target) {
+                    (Verb::Shelter, _) => world.deck.guards(Kind::Deer, Gift::Plain, world.time + 60.0),
+                    (Verb::Heal, _) => every(&|a| a.health > 99.0),
+                    (Verb::Litter, _) => world.births.len() == aim.ids.len(),
+                    (Verb::Come, _) => target.kind().is_some_and(|kind| world.count(kind) == before[kind.index()] + u32::from(deed.many)),
+                    (Verb::Quench, _) => world.fires.is_empty(),
+                    (Verb::Burn, _) => world.fires.len() == usize::from(deed.many),
+                    (Verb::Plague, _) => aim.ids.len() * 2 >= usize::from(deed.many) && every(&|a| a.sick_until > world.time + 40.0),
+                    (Verb::Strike, _) => every(&|a| a.health <= 0.0),
+                    (Verb::Sky, Target::Sky(force)) => world.sky.has(force),
+                    _ => false,
+                };
+                assert!(holds, "{verb:?} undone by {twist:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 20, "{seen}");
+    }
+
+    #[test]
+    fn nobody_is_sheltered_from_no_one() {
+        let base = still();
+        for kind in [Kind::Fox, Kind::Wolf] {
+            for target in [Target::Kind(kind), Target::Breed(kind, Gift::Ember)] {
+                let mut world = base.clone();
+                world.animals.iter_mut().filter(|a| a.kind == kind).take(2).for_each(|a| a.genes.gift = Gift::Ember);
+                world.look();
+                let shelter = deed(&world, Verb::Shelter, target, true, 2);
+                refused(&mut world, &shelter, Refused::Needless);
+            }
+        }
+        // Grazers with hunters about are; the bold are not hunted, and with no hunter left nobody is.
+        let mut world = base;
+        let (deer, all) = (deed(&world, Verb::Shelter, Target::Kind(Kind::Deer), true, 1), deed(&world, Verb::Shelter, Target::All, true, 1));
+        assert!(world.fits(&deer).is_ok() && world.fits(&all).is_ok());
+        world.animals.iter_mut().filter(|a| a.kind == Kind::Deer).for_each(|a| a.genes.gift = Gift::Bold);
+        world.look();
+        refused(&mut world, &deer, Refused::Needless);
+        world.animals.iter_mut().for_each(|a| a.genes.gift = Gift::Plain);
+        world.deck.moods = vec![Mood { sort: Sort::Revolt, target: Target::Kind(Kind::Deer), until: world.time + 60.0 }];
+        world.look();
+        refused(&mut world, &deer, Refused::Already);
+        world.deck.moods.clear();
+        world.animals.retain(|a| a.kind.life().prey.is_empty());
+        world.look();
+        refused(&mut world, &deer, Refused::Needless);
+        refused(&mut world, &all, Refused::Needless);
+    }
+
+    #[test]
+    fn a_plague_takes_as_many_as_it_says_or_is_refused() {
+        let deer = Target::Kind(Kind::Deer);
+        for many in [12, 40, 150, 320] {
+            let mut world = still();
+            world.animals.retain(|a| a.kind != Kind::Deer);
+            world.settle(Kind::Deer, many, None);
+            world.look();
+            let takes = [1, 2, 3].map(|strength| world.sickens(deer, strength));
+            assert!(takes[0] < takes[1] && takes[1] < takes[2] && takes[2] <= 60, "{many}: {takes:?}");
+            let plague = deed(&world, Verb::Plague, deer, false, 3);
+            let falls = world.fits(&plague).expect("it fits").ids.len();
+            assert!(falls * 2 >= takes[2] && falls <= takes[2], "{many}: {falls} of {takes:?}");
+            // Nearly all have had it lately: so few would fall sick that it is not sold.
+            let mut left = takes[2] / 2 - 1;
+            let kept = world.kept();
+            for a in world.animals.iter_mut().filter(|a| a.kind == Kind::Deer && !kept.contains(&a.id)) {
+                a.immune_until = if left > 0 { 0.0 } else { f64::MAX };
+                left = left.saturating_sub(1);
+            }
+            refused(&mut world, &plague, Refused::Already);
+        }
+        // A card made for a large herd takes no more of a small one than its part.
+        let mut world = still();
+        let plague = Deed { many: 40, ..deed(&world, Verb::Plague, deer, false, 3) };
+        world.animals.retain(|a| a.kind != Kind::Deer);
+        world.settle(Kind::Deer, 80, None);
+        world.look();
+        assert_eq!(world.fits(&plague).expect("it fits").ids.len(), 24);
+    }
+
+    #[test]
+    fn a_full_breed_is_sold_no_litter_and_the_last_few_no_hunters() {
+        let mut world = still();
+        let fanged = Target::Breed(Kind::Deer, Gift::Fanged);
+        let deer = world.count(Kind::Deer) as usize;
+        world.animals.iter_mut().filter(|a| a.kind == Kind::Deer).take(deer / 5).for_each(|a| a.genes.gift = Gift::Fanged);
+        // Some of them mothers, whoever came first.
+        world.animals.iter_mut().filter(|a| a.kind == Kind::Deer && a.genes.gift == Gift::Fanged).take(2).for_each(|a| a.female = true);
+        world.look();
+        let litter = deed(&world, Verb::Litter, fanged, false, 3);
+        assert!(world.fits(&litter).is_ok());
+        world.animals.iter_mut().filter(|a| a.kind == Kind::Deer).take(deer / 2).for_each(|a| a.genes.gift = Gift::Fanged);
+        world.look();
+        refused(&mut world, &litter, Refused::Already);
+        // Three deer left: the pack goes to the hares, and with few of them too it is not sent.
+        let mut world = still();
+        world.animals.retain(|a| a.kind != Kind::Hare);
+        world.settle(Kind::Hare, 20, None);
+        let few = |world: &mut World, kind: Kind| {
+            let mut left = 0;
+            world.animals.retain(|a| {
+                left += u32::from(a.kind == kind);
+                a.kind != kind || left <= 3
+            });
+            world.look();
+        };
+        few(&mut world, Kind::Deer);
+        let pack = deed(&world, Verb::Come, Target::Kind(Kind::Wolf), false, 1);
+        let at = world.fits(&pack).expect("there are hares").at;
+        assert!(world.animals.iter().any(|a| a.kind == Kind::Hare && a.at == at));
+        few(&mut world, Kind::Hare);
+        refused(&mut world, &pack, Refused::Few);
+    }
+
+    #[test]
+    fn a_legend_does_what_nothing_bred_can_and_keeps_to_its_bounds() {
+        let mut world = still();
+        run(&mut world, 30.0);
+        world.events.clear();
+        let deer = Target::Kind(Kind::Deer);
+        let star = Deed { why: Why::Feat, twist: Twist::Starfall, reach: 360.0, ..deed(&world, Verb::Strike, deer, false, 3) };
+        let bred = Deed { why: Why::Calm, ..star.clone() };
+        assert!(star.sane() && !bred.sane(), "so far reaches a legend only");
+        let (mut struck, before) = (world.clone(), world.counts());
+        struck.enact(&star, "Петя").expect("a star");
+        for kind in Kind::ALL {
+            assert!(struck.animals.iter().filter(|a| a.kind == kind && a.health <= 0.0).count() as u32 <= before[kind.index()] / 4, "{kind:?}");
+        }
+        assert!(struck.deck.spores.is_some_and(|(_, until)| until > struck.time + 290.0));
+        let winter = Deed { why: Why::Feat, twist: Twist::Darkness, ..deed(&world, Verb::Sky, Target::Sky(Force::Frost), false, 3) };
+        let ghosts = |world: &World| world.bearers(Kind::Fox, Gift::Ghost) + world.bearers(Kind::Wolf, Gift::Ghost);
+        let mut dark = world.clone();
+        dark.enact(&winter, "Петя").expect("a winter");
+        assert!((1..=5).contains(&(ghosts(&dark) - ghosts(&world))) && dark.sky.has(Force::Frost));
+        world.animals.retain(|a| a.kind.life().prey.is_empty());
+        world.look();
+        refused(&mut world, &winter, Refused::Few);
     }
 
     #[test]

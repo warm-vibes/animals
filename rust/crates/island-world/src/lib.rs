@@ -174,9 +174,9 @@ pub(crate) struct Scratch {
 /// must keep its length too: `[u8; 5]` in a save is not read as `[u8; 6]`, so a sixth kind needs more than its name.
 const SAVE_MARK: [u8; 4] = *b"ISLE";
 const SAVE_VERSION: u16 = 2;
-/// Version 1 was bare postcard, which knows a field only by its place. It is read with the world's present
-/// structs, so only until the first field is added to anything saved: a world still kept in it must have been
-/// loaded and saved once by a server from before that.
+/// Version 1 was bare postcard, which knows a field only by its place. Fields have been added to what is saved
+/// since (the gifts, the deck), so no server from here on can read it: a world still kept in it must be loaded and
+/// saved once by a server from before the deck.
 const SAVE_BY_PLACE: u16 = 1;
 
 /// Why a save was not taken.
@@ -186,6 +186,9 @@ pub enum Bad {
     Version,
     /// Cut short, or not holding together.
     Broken,
+    /// A whole world, most likely, of version 1, which only an earlier server can read: never to be given up for
+    /// a new one.
+    ByPlace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,13 +298,14 @@ impl World {
     /// whoever keeps it must set it aside, never write over it.
     ///
     /// # Errors
-    /// `Bad::Version` for a save of another layout, `Bad::Broken` for one that cannot be read or is not whole.
+    /// `Bad::Version` for a save of another layout, `Bad::Broken` for one that cannot be read or is not whole,
+    /// `Bad::ByPlace` for one that an earlier server must first save anew.
     pub fn load(bytes: &[u8]) -> Result<Self, Bad> {
         let body = bytes.strip_prefix(&SAVE_MARK).ok_or(Bad::Version)?;
         let (version, body) = body.split_first_chunk::<2>().ok_or(Bad::Broken)?;
         let mut world: Self = match u16::from_le_bytes(*version) {
             SAVE_VERSION => rmp_serde::from_slice(body).map_err(|_| Bad::Broken)?,
-            SAVE_BY_PLACE => postcard::from_bytes(body).map_err(|_| Bad::Broken)?,
+            SAVE_BY_PLACE => return Err(Bad::ByPlace),
             _ => return Err(Bad::Version),
         };
         let cells = (SECTOR_CELLS * SECTOR_CELLS) as usize;
@@ -1170,7 +1174,7 @@ mod tests {
         assert_eq!(World::load(&saved[..saved.len() / 2]).err(), Some(Bad::Broken));
     }
 
-    /// A save as it was written before version 2.
+    /// A save as it was written before version 2; of the present world, so that the two ways can be compared.
     fn saved_by_place(world: &World) -> Vec<u8> {
         let mut out = SAVE_MARK.to_vec();
         out.extend(SAVE_BY_PLACE.to_le_bytes());
@@ -1201,20 +1205,18 @@ mod tests {
     }
 
     #[test]
-    fn a_save_from_before_the_names_is_read_and_is_saved_with_them() {
+    fn a_save_from_before_the_names_is_known_for_one_and_a_named_one_lives_on() {
         let mut world = a_full_world();
-        let mut old = World::load(&saved_by_place(&world)).expect("a save of version 1");
-        let new = old.save();
+        assert_eq!(World::load(&saved_by_place(&world)).err(), Some(Bad::ByPlace), "not broken, and not to be set aside");
+        let new = world.save();
         assert_eq!(new[..6], *b"ISLE\x02\x00");
-        assert_eq!(new, world.save());
-        let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
-        assert_eq!(ward(&old), Some(("tg:1".to_owned(), "Маша".to_owned())));
-        // However it was kept, it lives on as it would have without having been saved.
+        // It lives on as it would have without having been saved.
         let mut named = World::load(&new).expect("a save of version 2");
-        for world in [&mut world, &mut old, &mut named] {
+        let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
+        assert_eq!(ward(&named), Some(("tg:1".to_owned(), "Маша".to_owned())));
+        for world in [&mut world, &mut named] {
             years(world, 0.1);
         }
-        assert_eq!(old.save(), world.save());
         assert_eq!(named.save(), world.save());
     }
 

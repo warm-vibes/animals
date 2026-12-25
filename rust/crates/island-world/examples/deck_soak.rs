@@ -28,23 +28,27 @@ fn lives(mut world: World, seconds: u64) -> (bool, [u32; 5]) {
 }
 
 /// Tries one card on a copy of the world, by itself: what it did that the world would have been spared without it.
-fn alone(world: &World, card: &Deed) -> Option<String> {
+/// Second, whether it was an ill card that finished a kind of three to eleven. That is told and is no error: with
+/// so few alive anything at all that changes, good or ill, may be the end of them.
+fn alone(world: &World, card: &Deed) -> (Option<String>, Option<String>) {
     let mut with = world.clone();
     if let Err(why) = with.enact(card, "Проба") {
-        return Some(format!("{} was shown and refused: {why:?}", card.name));
+        return (Some(format!("{} was shown and refused: {why:?}", card.name)), None);
     }
     let before = world.counts();
     let (ended, minute) = lives(with, 300);
-    let gone = |after: [u32; 5]| Kind::ALL.into_iter().find(|kind| before[kind.index()] >= 12 && after[kind.index()] == 0);
-    if !ended && gone(minute).is_none() {
-        return None;
+    let gone = |least: u32, most: u32| Kind::ALL.into_iter().find(|kind| (least..=most).contains(&before[kind.index()]) && minute[kind.index()] == 0);
+    let (many, few) = (gone(12, u32::MAX), gone(3, 11).filter(|_| !card.good));
+    if !ended && many.is_none() && few.is_none() {
+        return (None, None);
     }
     // It may have come to that by itself.
     let (ended_too, minute_too) = lives(world.clone(), 300);
+    let few = few.filter(|kind| minute_too[kind.index()] > 0).map(|kind| format!("{} finished {kind:?}, of which there were {}", card.name, before[kind.index()]));
     if ended && !ended_too {
-        return Some(format!("{} ended a world by itself", card.name));
+        return (Some(format!("{} ended a world by itself", card.name)), few);
     }
-    gone(minute).filter(|_| gone(minute_too).is_none()).map(|kind| format!("{} ended {kind:?} by itself", card.name))
+    (many.filter(|kind| minute_too[kind.index()] > 0).map(|kind| format!("{} ended {kind:?} by itself", card.name)), few)
 }
 
 fn main() {
@@ -52,6 +56,7 @@ fn main() {
     let (seeds, years) = (args.first().copied().unwrap_or(8), args.get(1).copied().unwrap_or(5));
     let mut came: BTreeMap<String, u32> = BTreeMap::new();
     let mut wrong: Vec<String> = Vec::new();
+    let mut finished: Vec<String> = Vec::new();
     let mut whole = [0_u32; 4];
     let (mut tried, mut ends, mut mutants, mut heaviest) = (0_u32, 0_u32, 0_u32, 0);
     let (mut deals, mut slow, mut slowest, mut took) = (0_u32, 0_u32, 0.0_f32, 0.0_f32);
@@ -115,7 +120,9 @@ fn main() {
                 let shown: Vec<Deed> = world.offers().cloned().collect();
                 if !shown.is_empty() {
                     tried += 1;
-                    wrong.extend(alone(&world, &shown[rng.below(shown.len())]).map(|what| format!("seed {seed}, {second} s: {what}")));
+                    let (bad, few) = alone(&world, &shown[rng.below(shown.len())]);
+                    wrong.extend(bad.map(|what| format!("seed {seed}, {second} s: {what}")));
+                    finished.extend(few.map(|what| format!("seed {seed}, {second} s: {what}")));
                 }
                 let mut light = world.clone();
                 light.deck = Deck::default();
@@ -156,6 +163,10 @@ fn main() {
     }
     if heaviest > 40_000 {
         wrong.push(format!("the deck is {heaviest} bytes of a save"));
+    }
+    println!("ill cards that by themselves finished a kind of three to eleven: {} of {tried} tried", finished.len());
+    for what in &finished {
+        println!("  {what}");
     }
     for what in &wrong {
         println!("WRONG {what}");

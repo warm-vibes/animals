@@ -46,44 +46,42 @@ fn many(target: Target) -> String {
     }
 }
 
-/// So many cells: «1 клетка», «3 клетки», «11 клеток».
-fn cells(n: u32) -> String {
-    let word = match (n % 10, n % 100) {
-        (_, 11..=14) => "клеток",
-        (1, _) => "клетка",
-        (2..=4, _) => "клетки",
-        _ => "клеток",
-    };
-    format!("{n} {word}")
+/// How large a fire is, by the cells it burns in: a viewer knows of no cells.
+const fn blaze(cells: u32) -> &'static str {
+    match cells {
+        0..=24 => "занялась поляна",
+        25..=59 => "огонь идёт по лесу",
+        _ => "огонь идёт стеной",
+    }
 }
 
-/// What a card with no twist may be called.
+/// What a card with no twist may be called: two words at most, for a third is the number of its strength.
 const fn pool(deed: &Deed) -> &'static [&'static str] {
     match (deed.verb, deed.target) {
         (Verb::Shelter, _) => &["Живая стена", "Тихая поляна", "Под крылом"],
-        (Verb::Heal, _) => &["Лесной лекарь", "Второе дыхание", "Тёплый дождь"],
+        (Verb::Heal, _) => &["Лесной лекарь", "Второе дыхание", "Живая вода"],
         (Verb::Litter, _) => if deed.good { &["Большой выводок", "Новая кровь", "Поздние дети"] } else { &["Дурное семя", "Зубастый выводок"] },
-        (Verb::Come, _) if deed.good => &["Гости из тумана", "Дальняя родня", "Новосёлы"],
+        (Verb::Come, _) if deed.good => &["Туманные гости", "Дальняя родня", "Новосёлы"],
         (Verb::Come, Target::Kind(Kind::Fox)) => &["Лисья ночь", "Рыжая банда", "Лисий набег"],
-        (Verb::Come, _) => &["Голодная стая", "Волчья ночь", "Серые гости"],
-        (Verb::Quench, _) => &["Дождь на пепел", "Мокрый ветер", "Река в огонь"],
-        (Verb::Sky, Target::Sky(Force::Bloom)) => &["Зелёная волна", "Трава по пояс"],
+        (Verb::Come, _) => &["Серая стая", "Волчья ночь", "Серые гости"],
+        (Verb::Quench, _) => &["Большая вода", "Мокрый ветер", "Конец огню"],
+        (Verb::Sky, Target::Sky(Force::Bloom)) => &["Зелёная волна", "Высокая трава"],
         (Verb::Sky, Target::Sky(Force::Drought)) => &["Белое солнце", "Сухой ветер", "Пыльное лето"],
         (Verb::Sky, Target::Sky(Force::Frost)) => &["Ледяная ночь", "Северный ветер", "Мёртвый иней"],
-        (Verb::Sky, _) => &["Большой дождь", "Тучи с моря"],
+        (Verb::Sky, _) => &["Большой дождь", "Морские тучи"],
         (Verb::Plague, _) => &["Чёрный кашель", "Гнилой туман", "Лихорадка"],
-        (Verb::Burn, _) => &["Искра в траве", "Огненный вал", "Красный закат"],
-        (Verb::Strike, _) => &["Гнев неба", "Молния в стадо", "Падающая звезда"],
+        (Verb::Burn, _) => &["Злая искра", "Огненный вал", "Красный закат"],
+        (Verb::Strike, _) => &["Гнев неба", "Небесный удар", "Падающая звезда"],
         (Verb::Awaken, target) => match target.gift() {
             Gift::Plain | Gift::Ember => &["Дети пепла", "Угольная кровь"],
             Gift::Rime => &["Ледяная кровь", "Дети стужи"],
             Gift::Healer => &["Лесные целители", "Целебная кровь"],
-            Gift::Bold => &["Дерзкая порода", "Больше не бегут"],
+            Gift::Bold => &["Дерзкая порода", "Храбрые сердца"],
             Gift::Venom => &["Горькая кровь", "Ядовитая шкура"],
-            Gift::Fanged => &["Проснулись клыки", "Клыки в траве"],
-            Gift::Ghost => &["Тени в лесу", "Бесшумные"],
+            Gift::Fanged => &["Проснулись клыки", "Тихие клыки"],
+            Gift::Ghost => &["Лесные тени", "Бесшумные"],
         },
-        (Verb::Revolt, _) => &["Бунт травоядных", "Охота на охотника", "Общий сбор"],
+        (Verb::Revolt, _) => &["Бунт травоядных", "Рога вперёд", "Общий сбор"],
     }
 }
 
@@ -97,10 +95,11 @@ const fn noun(deed: &Deed) -> (&'static str, usize) {
         (Verb::Sky, Target::Sky(Force::Bloom)) => ("трава", 1),
         (Verb::Sky, Target::Sky(Force::Drought)) => ("сушь", 1),
         (Verb::Sky, Target::Sky(Force::Frost)) => ("стужа", 1),
-        (Verb::Sky | Verb::Quench, _) => ("ливень", 0),
+        (Verb::Sky, _) => ("ливень", 0),
+        (Verb::Quench, _) => ("туман", 0),
         (Verb::Plague, _) => ("мор", 0),
         (Verb::Burn, _) => ("огонь", 0),
-        (Verb::Strike, _) => ("метеорит", 0),
+        (Verb::Strike, _) => ("камень", 0),
         (Verb::Awaken, _) => ("кровь", 1),
         (Verb::Revolt, _) => ("бунт", 0),
     }
@@ -111,10 +110,12 @@ const fn twisted(twist: Twist) -> [&'static str; 3] {
         Twist::None => [""; 3],
         Twist::Mushroom => ["Грибной", "Грибная", "Грибные"],
         Twist::Healing => ["Целебный", "Целебная", "Целебные"],
-        Twist::Hardening => ["Закаляющий", "Закаляющая", "Закаляющие"],
+        Twist::Hardening => ["Суровый", "Суровая", "Суровые"],
         Twist::Spores => ["Звёздный", "Звёздная", "Звёздные"],
         Twist::Scaring => ["Грозный", "Грозная", "Грозные"],
         Twist::Hungry => ["Голодный", "Голодная", "Голодные"],
+        Twist::Darkness => ["Тёмный", "Тёмная", "Тёмные"],
+        Twist::Starfall => ["Чёрный", "Чёрная", "Чёрные"],
     }
 }
 
@@ -176,7 +177,7 @@ pub fn reason(open: &Open, good: bool) -> String {
         Why::Edge if n == 0 => format!("{of_many} на острове больше нет"),
         Why::Edge if open.alone => format!("{of_many} осталось {n}, и пары нет"),
         Why::Edge => format!("{of_many} осталось {n}. Вид на краю"),
-        Why::Blaze => format!("Остров горит: {}", cells(n)),
+        Why::Blaze => format!("Остров горит: {}", blaze(n)),
         Why::Plague => format!("Болеют {}: {n} из {}", open.kind.life().many, open.of),
         Why::Want if open.dry => format!("Жажда: {n}% зверей ищут воду"),
         Why::Want => format!("Голод: {n}% зверей еле стоят"),
@@ -211,7 +212,7 @@ pub fn effect(deed: &Deed) -> String {
         (Verb::Shelter, _) => format!("{big} под защитой: {s} секунд их не тронет ни один хищник"),
         (Verb::Heal, _) if n == u16::MAX => format!("{big}: все сыты, напоены и здоровы"),
         (Verb::Heal, _) => format!("{big}: до {n} самых слабых снова сыты и здоровы"),
-        (Verb::Litter, _) => format!("{big}: детёныши прямо сейчас, выводков до {n}{}", if bred { ". Дар матери переходит чаще всего" } else { "" }),
+        (Verb::Litter, _) => format!("{big}: детёныши прямо сейчас, выводков до {n}{}", if bred { ". Дар часто переходит детям" } else { "" }),
         (Verb::Come, _) if deed.good => format!("{big}: {n} новых выходят из тумана{}", if bred { ", и все с даром" } else { "" }),
         (Verb::Come, _) => format!("Голодные {many}, числом {n}, выходят прямо к добыче"),
         (Verb::Quench, _) if deed.strength >= 3 => "Весь огонь на острове гаснет сразу, гарь зеленеет".to_owned(),
@@ -220,14 +221,7 @@ pub fn effect(deed: &Deed) -> String {
         (Verb::Sky, Target::Sky(Force::Drought)) => format!("{s} секунд озёра мелеют, трава сохнет, огонь злее"),
         (Verb::Sky, Target::Sky(Force::Frost)) => format!("{s} секунд стужи: все голодают быстрее"),
         (Verb::Sky, _) => format!("{s} секунд ливня: озёра полнеют, пожары гаснут"),
-        (Verb::Plague, _) => {
-            let part = match n {
-                0..=10 => "десятый",
-                11..=20 => "пятый",
-                _ => "третий",
-            };
-            format!("Заболевает каждый {part}: {many}. Последних болезнь щадит")
-        }
+        (Verb::Plague, _) => format!("{big}: заболевают сразу до {n}. Последних болезнь щадит"),
         (Verb::Burn, _) => format!("Вспыхивает сразу, мест до {n}. Дальше как повезёт"),
         (Verb::Strike, _) => format!("Удар в самое большое стадо: {many}. Воронка и огонь, но вид выживет"),
         (Verb::Awaken, target) => format!("Мутация: {many}, сразу {n}. {}. Дар переходит детям", forms(target.gift())[2]),
@@ -241,6 +235,8 @@ pub fn effect(deed: &Deed) -> String {
         Twist::Spores => ". Две минуты вокруг чаще рождаются мутанты",
         Twist::Scaring => ". Хищники рядом бегут прочь",
         Twist::Hungry => ". И все вокруг голоднее",
+        Twist::Darkness => ". Все голоднее, а до пяти хищников становятся призраками",
+        Twist::Starfall => ". Воронка шире обычной, и пять минут вокруг чаще рождаются мутанты",
     });
     said
 }
@@ -263,7 +259,7 @@ mod tests {
             for target in &targets {
                 for (good, strength) in [true, false].into_iter().flat_map(|good| (1..=3).map(move |strength| (good, strength))) {
                     let Some(does) = measure(verb, *target, good, strength) else { continue };
-                    for twist in [Twist::None].into_iter().chain([Twist::Mushroom, Twist::Healing, Twist::Hardening, Twist::Spores, Twist::Scaring, Twist::Hungry]) {
+                    for twist in [Twist::None].into_iter().chain([Twist::Mushroom, Twist::Healing, Twist::Hardening, Twist::Spores, Twist::Scaring, Twist::Hungry, Twist::Darkness, Twist::Starfall]) {
                         let mut deed = Deed {
                             id: "deed-0".to_owned(), world: 1, good, verb, target: *target, strength, twist, many: does.many, seconds: does.seconds, reach: does.reach,
                             place: Vec2::ZERO, name: String::new(), reason: String::new(), effect: String::new(), price: 0, rarity: 0, why: Why::Edge, dry: false, to: To::Subject,
@@ -273,7 +269,7 @@ mod tests {
                         for start in 0..4 {
                             deed.name = name(&deed, "", start, |_| false);
                             let letters = deed.name.chars().count();
-                            assert!((1..=NAME).contains(&letters) && deed.name.split(' ').count() <= 4 && !deed.name.contains(['{', '}']), "{}", deed.name);
+                            assert!((1..=NAME).contains(&letters) && deed.name.split(' ').count() <= 3 && !deed.name.contains(['{', '}']), "{}", deed.name);
                             assert_eq!(name(&deed, base(&deed.name), start + 1, |_| true), if twist == Twist::None { deed.name.clone() } else { name(&deed, "", 0, |_| false) });
                         }
                         let said = effect(&deed);
@@ -293,8 +289,34 @@ mod tests {
     }
 
     #[test]
+    fn no_two_sorts_of_cards_on_a_side_share_a_name() {
+        let sky = |force: Force, good: bool| (Verb::Sky, Target::Sky(force), good);
+        let deer = Target::Kind(Kind::Deer);
+        let mut sorts = vec![
+            (Verb::Shelter, deer, true), (Verb::Heal, deer, true), (Verb::Litter, deer, true), (Verb::Litter, deer, false), (Verb::Come, deer, true),
+            (Verb::Come, Target::Kind(Kind::Wolf), false), (Verb::Quench, Target::Place, true), (Verb::Burn, Target::Place, false), (Verb::Plague, deer, false),
+            (Verb::Strike, deer, false), (Verb::Revolt, deer, true), sky(Force::Rain, true), sky(Force::Bloom, true), sky(Force::Drought, false), sky(Force::Frost, false),
+        ];
+        sorts.extend(Gift::ALL.into_iter().filter(|gift| *gift != Gift::Plain).map(|gift| (Verb::Awaken, Target::Breed(Kind::Deer, gift), true)));
+        let mut names: std::collections::BTreeSet<(bool, String)> = [Due::Steam, Due::CleanCold, Due::StarSpores, Due::Ark, Due::Dawn, Due::Winter, Due::Star]
+            .iter()
+            .flat_map(|due| [true, false].map(|good| (good, due_name(*due).to_owned())))
+            .collect();
+        for (verb, target, good) in sorts {
+            let deed = Deed {
+                id: String::new(), world: 1, good, verb, target, strength: 1, twist: Twist::None, many: 1, seconds: 1.0, reach: 1.0, place: Vec2::ZERO,
+                name: String::new(), reason: String::new(), effect: String::new(), price: 0, rarity: 0, why: Why::Calm, dry: false, to: To::Subject,
+                made_at: 0.0, expires_at: 1.0, line: 0, born_of: String::new(), by: String::new(),
+            };
+            let twisted = twists(verb, target, good).iter().map(|twist| name(&Deed { twist: *twist, ..deed.clone() }, "", 0, |_| false));
+            for name in pool(&deed).iter().map(|name| (*name).to_owned()).chain(twisted) {
+                assert!(names.insert((good, name.clone())), "«{name}» is the name of two sorts");
+            }
+        }
+    }
+
+    #[test]
     fn the_words_agree_with_their_numbers() {
-        assert_eq!([1, 3, 5, 11, 21, 112].map(cells), ["1 клетка", "3 клетки", "5 клеток", "11 клеток", "21 клетка", "112 клеток"]);
         assert_eq!(breed(Kind::Deer, Gift::Ember), "угольные олени");
         assert_eq!((base("Большой выводок III"), base("Большой выводок II"), base("Рассвет")), ("Большой выводок", "Большой выводок", "Рассвет"));
         for due in [Due::Steam, Due::CleanCold, Due::StarSpores, Due::Ark, Due::Dawn, Due::Winter, Due::Star] {

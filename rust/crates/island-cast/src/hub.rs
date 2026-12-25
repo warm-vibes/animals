@@ -24,6 +24,9 @@ pub struct Stretch {
     pub patch_json: HashMap<Sector, Vec<u8>>,
 }
 
+/// A card found on the table, and whether it may be paid for now; why not, by the world's name for it.
+pub type OnTable = (Box<Deed>, Result<(), String>);
+
 /// What a viewer may ask of the world. Each is answered: done or not, and why not.
 pub enum Ask {
     /// A paid power, under its order's name. Answered only once the world that carried it out is on the disk, and
@@ -35,9 +38,9 @@ pub enum Ask {
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
     Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
-    /// A card of the living deck by its name, as it stands now, if it can be carried out now.
-    Deal { id: String, reply: oneshot::Sender<Result<Box<Deed>, String>> },
-    /// Whether a card sold earlier can still be carried out.
+    /// A card of the living deck by its name, and whether it may be paid for now; None when it is gone.
+    Deal { id: String, reply: oneshot::Sender<Option<OnTable>> },
+    /// Whether a card an invoice was made for earlier may still be paid for.
     Fits { deed: Box<Deed>, reply: oneshot::Sender<Result<(), String>> },
     /// A paid card, under its order's name: answered and repeated as `Cast` is.
     Enact { order: String, deed: Box<Deed>, by: String, reply: oneshot::Sender<Result<(), String>> },
@@ -121,7 +124,8 @@ pub struct Hub {
     pub watching: Mutex<HashMap<String, u64>>,
     /// The server has been told to stop: the world saves itself and ends its thread.
     pub stop: AtomicBool,
-    /// The admins have put the living deck away: no page shows it, so no card may be held to have been seen.
+    /// The admins have put the living deck away: no page shows it, so no card may be held to have been seen,
+    /// nor is any told of.
     pub deck_off: AtomicBool,
 }
 

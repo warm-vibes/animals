@@ -12,7 +12,7 @@ use island_world::director::Director;
 use island_world::gift::Gift;
 use island_world::power::Refused;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{tell, Event, Power, World, DT, TICKS};
+use island_world::{tell, Bad, Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -247,6 +247,13 @@ fn carry(world: &mut World, data: &Path, order: String, reply: oneshot::Sender<R
     let _ = reply.send(done);
 }
 
+/// With the deck put away its cards can be neither seen nor bought: no one is told of a new one.
+fn hush(events: &mut Vec<Event>, deck_off: bool) {
+    if deck_off {
+        events.retain(|event| !matches!(event, Event::Dealt { .. } | Event::Bred { .. }));
+    }
+}
+
 /// Does what was asked of the world and answers it.
 fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
     match ask {
@@ -255,11 +262,10 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
         }
         Ask::Enact { order, deed, by, reply } => carry(world, data, order, reply, |world| world.enact(&deed, &by)),
         Ask::Deal { id, reply } => {
-            let found = world.deck.find(&id).ok_or_else(|| "Gone".to_owned());
-            let _ = reply.send(found.and_then(|deed| world.fits(deed).map(|_| Box::new(deed.clone())).map_err(|refused| format!("{refused:?}"))));
+            let _ = reply.send(world.deck.find(&id).map(|deed| (Box::new(deed.clone()), world.payable(deed).map_err(|refused| format!("{refused:?}")))));
         }
         Ask::Fits { deed, reply } => {
-            let _ = reply.send(world.fits(&deed).map(|_| ()).map_err(|refused| format!("{refused:?}")));
+            let _ = reply.send(world.payable(&deed).map_err(|refused| format!("{refused:?}")));
         }
         Ask::Carried { order, reply } => {
             if order.is_empty() || world.last_order != order {
@@ -319,6 +325,11 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         Ok(bytes) => match World::load(&bytes) {
             Ok(world) => world,
+            Err(Bad::ByPlace) => {
+                // No fault of the save: a world is in it, and to begin another would take it off the air.
+                eprintln!("world: {} is a save of version 1, which this server cannot read. It is left as it is and nothing is begun. Start the server from before the living deck on this folder, let it save (it does each minute and when stopped), then start this one again.", save_path(data).display());
+                return;
+            }
             Err(bad) => {
                 // A save that makes no sense is set aside, never written over: its wards and paid-for land are in it.
                 let aside = data.join(format!("world.bin.{}.bad", crate::hub::unix()));
@@ -359,7 +370,8 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
             answer(&mut world, &director, data, ask);
         }
         world.step();
-        let events = std::mem::take(&mut world.events);
+        let mut events = std::mem::take(&mut world.events);
+        hush(&mut events, hub.deck_off.load(Ordering::Relaxed));
         director.update(&world, &events, DT);
         gathered.hear(&world, &events, &mut director);
         if world.ended {
@@ -522,11 +534,15 @@ mod tests {
             answer(world, &director, &data, Ask::Fits { deed: Box::new(deed.clone()), reply });
             heard.try_recv().expect("an answer")
         };
-        assert_eq!(deal(&mut world, &card.id), Ok(Box::new(card.clone())));
-        assert_eq!(deal(&mut world, "deed-ffffffff"), Err("Gone".to_owned()));
+        let shown = Box::new(card.clone());
+        assert_eq!(deal(&mut world, &card.id), Some((shown.clone(), Ok(()))));
+        assert_eq!(deal(&mut world, "deed-ffffffff"), None);
         assert_eq!(fits(&mut world, &card), Ok(()));
+        // An invoice kept until long after its card's time is not paid for.
+        let late = Deed { expires_at: world.time - 600.0, ..card.clone() };
+        assert_eq!(fits(&mut world, &late), Err("Gone".to_owned()));
         world.ended = true;
-        assert_eq!((deal(&mut world, &card.id), fits(&mut world, &card)), (Err("Ended".to_owned()), Err("Ended".to_owned())));
+        assert_eq!((deal(&mut world, &card.id), fits(&mut world, &card)), (Some((shown, Err("Ended".to_owned()))), Err("Ended".to_owned())));
     }
 
     #[test]
@@ -545,6 +561,28 @@ mod tests {
         world.ended = true;
         assert!(now_of(&world, 2, 1).deck.is_empty() && world.deck.find(&card.id).is_some());
         assert!(said_of_deck(&world).starts_with("deck: good 0 ill 0 "));
+    }
+
+    #[test]
+    fn no_card_is_told_of_while_the_deck_is_put_away() {
+        let all = || vec![Event::Dealt { name: "Живая стена".to_owned(), reason: String::new(), good: true }, Event::Bred { name: "Мор".to_owned(), by: "Вася".to_owned() }, Event::VoteOpen];
+        let (mut told, mut hushed) = (all(), all());
+        hush(&mut told, false);
+        hush(&mut hushed, true);
+        assert_eq!((told, hushed), (all(), vec![Event::VoteOpen]));
+    }
+
+    #[test]
+    fn a_save_only_an_earlier_server_can_read_is_left_alone_and_no_world_is_begun() {
+        let data = folder("byplace");
+        std::fs::create_dir_all(&data).expect("a folder");
+        let old = b"ISLE\x01\x00a world of before";
+        std::fs::write(save_path(&data), old).expect("written");
+        let (asks, asked) = std::sync::mpsc::channel();
+        run(&Arc::new(Hub::new(asks)), &asked, &data);
+        assert_eq!(std::fs::read(save_path(&data)).expect("the save"), old);
+        assert_eq!(std::fs::read_dir(&data).expect("the folder").count(), 1, "nothing is set aside or written beside it");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

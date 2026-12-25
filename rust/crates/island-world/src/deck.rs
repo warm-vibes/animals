@@ -8,9 +8,10 @@
 //!
 //! No chance is taken from the world's own source: the deck throws its own, so that dealing a card moves no animal.
 
-use crate::deed::{self, measure, twists, Deed, Target, To, Twist, Verb, Why};
+use crate::deed::{self, measure_for, twists, Deed, Target, To, Twist, Verb, Why};
 use crate::gift::{preys, Gift};
 use crate::sky::{Force, Sky};
+use crate::power::Refused;
 use crate::{words, Event, Stage, World, NATURE, TICKS, VOTE};
 use island_core::{Kind, Land, Sector, Vec2, SECTOR};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,10 @@ const OF_A_REASON: usize = 2;
 const APART: f64 = 10.0;
 const LINGERS: f64 = 25.0;
 const GRACE: f64 = 30.0;
+/// How long after a card's time an invoice for it may still be paid; and how long a card that there is one of is
+/// remembered as spent, which is past the time any invoice for it could be paid.
+const PAYING: f64 = 150.0;
+const SPENT: f64 = 1800.0;
 /// One card of a recipe in so many comes twisted.
 const TWISTED: u64 = 8;
 /// Lines kept, the most a line's standing can be, what a sale adds to it, and for how many seconds of viewers'
@@ -108,8 +113,8 @@ impl Due {
             Self::StarSpores => 200,
             Self::Ark => 400,
             Self::Dawn => 300,
-            Self::Winter => 350,
-            Self::Star => 450,
+            Self::Winter => 300,
+            Self::Star => 400,
         }
     }
 
@@ -251,6 +256,8 @@ pub struct Deck {
     /// Breeds seen from the sky already, and breeds told of as risen.
     starred: BTreeSet<(Kind, Gift)>,
     risen: BTreeSet<(Kind, Gift)>,
+    /// Legendary and combined cards that were sold, and when: there is one of each, whoever holds an invoice.
+    spent: Vec<(String, f64)>,
     pub fared: Fared,
     /// Milliseconds the last dealing took.
     #[serde(skip)]
@@ -308,6 +315,12 @@ impl Deck {
     #[must_use]
     pub fn find(&self, id: &str) -> Option<&Deed> {
         self.cards.iter().map(|card| &card.deed).find(|deed| deed.id == id)
+    }
+
+    /// Whether a card that there is one of has been sold.
+    #[must_use]
+    pub fn spent(&self, id: &str) -> bool {
+        self.spent.iter().any(|(spent, _)| spent == id)
     }
 
     /// The deck in the world that follows: the lines go on and the ends are counted, and nothing on the table,
@@ -374,6 +387,20 @@ impl World {
     /// The cards that can be bought at this moment, each sure to be carried out if it were.
     pub fn offers(&self) -> impl Iterator<Item = &Deed> {
         self.deck.cards.iter().map(|card| &card.deed).filter(|deed| deed.expires_at > self.time && self.fits(deed).is_ok())
+    }
+
+    /// Whether a card may be paid for now: it can be carried out, its time was not up long ago, and one made
+    /// cheaper for a kind on the edge has not left the table with that kind well again. Asked before stars are
+    /// taken only: a card that was let through is carried out if it can be, however late it comes.
+    ///
+    /// # Errors
+    /// Why it may not be, by name.
+    pub fn payable(&self, deed: &Deed) -> Result<(), Refused> {
+        self.fits(deed)?;
+        let late = self.time > deed.expires_at + PAYING;
+        let on_edge = || self.deck.open.iter().any(|open| open.why == Why::Edge && Some(open.kind) == deed.target.kind());
+        let mended = deed.why == Why::Edge && self.deck.find(&deed.id).is_none() && !on_edge();
+        if late || mended { Err(Refused::Gone) } else { Ok(()) }
     }
 
     /// Looks the world over and brings the table up to it: at most one card a side.
@@ -608,16 +635,24 @@ impl World {
         match (open.why, good) {
             (Why::Edge, true) if open.number == 0 => found.push((Verb::Come, To::Subject, PLAIN)),
             (Why::Edge, true) => {
-                found.extend([(Verb::Shelter, To::Subject, PLAIN), (Verb::Litter, To::Subject, PLAIN), (Verb::Come, To::Subject, PLAIN)]);
+                found.extend([(Verb::Litter, To::Subject, PLAIN), (Verb::Come, To::Subject, PLAIN)]);
+                // Nobody hunts a hunter: what helps it is food and health, not shelter.
                 if grazes {
-                    found.extend([(Verb::Awaken, To::Subject, Gift::Bold), (Verb::Awaken, To::Subject, Gift::Venom)]);
+                    found.extend([(Verb::Shelter, To::Subject, PLAIN), (Verb::Awaken, To::Subject, Gift::Bold), (Verb::Awaken, To::Subject, Gift::Venom)]);
+                } else {
+                    found.push((Verb::Heal, To::Subject, PLAIN));
                 }
             }
             // The dying are not kicked.
             (Why::Edge, false) => {}
             (Why::Blaze, true) => found.extend([(Verb::Quench, To::Place, PLAIN), sky(Force::Rain), (Verb::Awaken, To::Subject, Gift::Ember)]),
             (Why::Blaze, false) => found.push(sky(Force::Drought)),
-            (Why::Plague, true) => found.extend([(Verb::Heal, To::Subject, PLAIN), (Verb::Awaken, To::Subject, Gift::Healer), (Verb::Shelter, To::Subject, PLAIN)]),
+            (Why::Plague, true) => {
+                found.extend([(Verb::Heal, To::Subject, PLAIN), (Verb::Awaken, To::Subject, Gift::Healer)]);
+                if grazes {
+                    found.push((Verb::Shelter, To::Subject, PLAIN));
+                }
+            }
             (Why::Plague, false) => found.push(sky(Force::Frost)),
             (Why::Want, true) => {
                 found.extend([(Verb::Heal, To::Subject, PLAIN), sky(if open.dry { Force::Rain } else { Force::Bloom })]);
@@ -651,7 +686,13 @@ impl World {
             // A breed that hunts is itself the danger, and the more of it the worse.
             (Why::Breed, true) if matches!(open.gift, Gift::Fanged | Gift::Ghost) => found.extend([(Verb::Revolt, To::Grazer, PLAIN), (Verb::Shelter, To::Grazer, PLAIN)]),
             (Why::Breed, false) if matches!(open.gift, Gift::Fanged | Gift::Ghost) => found.push((Verb::Litter, To::Breed, PLAIN)),
-            (Why::Breed, true) => found.extend([(Verb::Litter, To::Breed, PLAIN), (Verb::Shelter, To::Breed, PLAIN)]),
+            (Why::Breed, true) => {
+                found.push((Verb::Litter, To::Breed, PLAIN));
+                // No hunter dares touch the bold as it is.
+                if grazes && open.gift != Gift::Bold {
+                    found.push((Verb::Shelter, To::Breed, PLAIN));
+                }
+            }
             (Why::Breed, false) => found.push((Verb::Plague, To::Breed, PLAIN)),
             (Why::Calm, true) => {
                 found.extend([(Verb::Litter, To::Rarest, PLAIN), sky(Force::Bloom), (Verb::Revolt, To::Grazer, PLAIN)]);
@@ -764,8 +805,8 @@ impl World {
             Due::StarSpores => (Verb::Awaken, gift(Gift::Fanged), 3, Twist::Spores),
             Due::Ark => (Verb::Come, Some(Target::Breed(self.rarest(), Gift::Healer)), 3, Twist::None),
             Due::Dawn => (Verb::Shelter, Some(Target::All), 3, Twist::Healing),
-            Due::Winter => (Verb::Sky, Some(Target::Sky(Force::Frost)), 3, Twist::Hungry),
-            Due::Star => (Verb::Strike, Some(Target::Kind(owed.kind)), 3, Twist::Spores),
+            Due::Winter => (Verb::Sky, Some(Target::Sky(Force::Frost)), 3, Twist::Darkness),
+            Due::Star => (Verb::Strike, Some(Target::Kind(owed.kind)), 3, Twist::Starfall),
         };
         let Some(target) = target else { return false };
         let why = if owed.due.legend() { Why::Feat } else { Why::Combo };
@@ -782,7 +823,7 @@ impl World {
 
     /// Makes a card of a draft and lays it on the table, if it can be done now.
     fn mint(&mut self, draft: &Draft, open: &Open, due: Option<Due>, reason: String, lives: f64) -> bool {
-        let Some(does) = measure(draft.verb, draft.target, draft.good, draft.strength) else { return false };
+        let Some(does) = measure_for(draft.why, draft.verb, draft.target, draft.good, draft.strength) else { return false };
         let mut deed = Deed {
             id: String::new(),
             world: self.number,
@@ -791,7 +832,7 @@ impl World {
             target: draft.target,
             strength: draft.strength,
             twist: draft.twist,
-            many: does.many,
+            many: if draft.verb == Verb::Plague { self.sickens(draft.target, draft.strength) as u16 } else { does.many },
             seconds: does.seconds,
             reach: does.reach,
             place: draft.place,
@@ -809,8 +850,10 @@ impl World {
             born_of: draft.born_of.clone(),
             by: draft.by.clone(),
         };
-        if self.fits(&deed).is_err() {
-            return false;
+        let Ok(aim) = self.fits(&deed) else { return false };
+        // Its words say how many would fall sick now, and not how many of a herd that has had it lately.
+        if deed.verb == Verb::Plague {
+            deed.many = aim.ids.len() as u16;
         }
         deed.id = loop {
             let id = format!("deed-{:08x}", self.throw() as u32);
@@ -873,6 +916,8 @@ impl World {
             card.deed.expires_at = card.deed.expires_at.min(time);
         }
         if matches!(deed.why, Why::Combo | Why::Feat) {
+            self.deck.spent.retain(|(_, at)| time - at < SPENT);
+            self.deck.spent.push((deed.id.clone(), time));
             return;
         }
         let by: String = by.chars().take(BY_AT_MOST).collect();
@@ -1319,6 +1364,84 @@ mod tests {
             deck = deck.outlived();
             assert_eq!(deck.owed.iter().any(|owed| owed.due == Due::Winter), end % 3 == 0, "end {end}");
         }
+    }
+
+    #[test]
+    fn a_card_that_there_is_one_of_is_sold_once_and_no_invoice_outlives_its_card() {
+        let mut world = well(4);
+        world.settle(Kind::Deer, 30, None);
+        world.look();
+        let gift = Gift::Rime;
+        world.deck.owe(Due::Star, Kind::Deer, gift, world.time);
+        deals(&mut world, 1);
+        let star = table(&world, false).into_iter().find(|deed| deed.why == Why::Feat).expect("a star");
+        assert_eq!((star.price, star.twist, star.reach), (400, Twist::Starfall, 360.0));
+        assert_eq!(world.payable(&star), Ok(()));
+        world.enact(&star, "Петя").expect("done");
+        // Whoever else holds an invoice for it: not let through, and given back if let through before.
+        assert_eq!((world.payable(&star), world.enact(&star, "Вася")), (Err(Refused::Gone), Err(Refused::Gone)));
+        let loaded = World::load(&world.save()).expect("a save");
+        assert_eq!(loaded.payable(&star), Err(Refused::Gone), "nor after a restart");
+        // An ordinary card may be paid for by several, and for a while after its time; then no more.
+        let mut world = well(4);
+        let bloom = deed(&world, Verb::Sky, Target::Sky(Force::Bloom), true, 1);
+        world.time = bloom.expires_at + PAYING - 1.0;
+        assert_eq!(world.payable(&bloom), Ok(()));
+        world.time += 2.0;
+        assert_eq!((world.payable(&bloom), world.fits(&bloom).is_ok()), (Err(Refused::Gone), true), "paid in time, it is still carried out");
+        // A rescue is not to be had at a rescue's price once the kind is well and the card has gone.
+        let mut world = well(4);
+        let whole = world.animals.clone();
+        keep(&mut world, Kind::Hare, 6);
+        deals(&mut world, 1);
+        let rescue = Deed { why: Why::Edge, ..deed(&world, Verb::Come, Target::Kind(Kind::Hare), true, 1) };
+        assert_eq!(world.payable(&rescue), Ok(()));
+        world.animals = whole;
+        world.look();
+        deals(&mut world, 1);
+        assert_eq!((world.payable(&rescue), world.fits(&rescue).is_ok()), (Err(Refused::Gone), true));
+    }
+
+    #[test]
+    fn no_shelter_is_dealt_to_a_hunter_and_no_legend_is_had_as_a_common_card() {
+        let world = well(4);
+        let whys = [Why::Edge, Why::Blaze, Why::Plague, Why::Want, Why::Breed, Why::Golden, Why::Tinder, Why::Crowd, Why::Calm];
+        for why in whys {
+            for kind in Kind::ALL {
+                for gift in [Gift::Plain].into_iter().chain(Gift::ALL.into_iter().filter(|gift| gift.is_for(kind))) {
+                    let open = Open { why, kind, gift, number: 5, ..world.nothing() };
+                    for good in [true, false] {
+                        for (verb, to, given) in world.recipes(&open, good) {
+                            let Some(target) = world.resolve(verb, to, given, &open) else { continue };
+                            assert!(verb != Verb::Shelter || target.kind().is_some_and(|kind| kind.life().prey.is_empty()), "{why:?}: a shelter for {target:?}");
+                            // An ark's: newcomers with a gift.
+                            assert!(verb != Verb::Come || matches!(target, Target::Kind(_)), "{why:?}: {target:?}");
+                        }
+                    }
+                }
+            }
+        }
+        for (verb, target, good, twist) in [
+            (Verb::Shelter, Target::All, true, Twist::Healing),
+            (Verb::Sky, Target::Sky(Force::Frost), false, Twist::Darkness),
+            (Verb::Strike, Target::Kind(Kind::Deer), false, Twist::Starfall),
+        ] {
+            assert!(!twists(verb, target, good).contains(&twist), "{verb:?} {twist:?}");
+        }
+        // And on a table: wolves at the edge, and sick foxes.
+        let mut world = well(4);
+        keep(&mut world, Kind::Wolf, 3);
+        let until = world.time + 9000.0;
+        world.animals.iter_mut().filter(|a| a.kind == Kind::Fox).for_each(|a| a.sick_until = until);
+        let mut seen = 0;
+        for _ in 0..200 {
+            deals(&mut world, 1);
+            for deed in table(&world, true).iter().filter(|deed| matches!(deed.why, Why::Edge | Why::Plague)) {
+                seen += 1;
+                assert!(deed.verb != Verb::Shelter, "{deed:?}");
+            }
+        }
+        assert!(seen > 0);
     }
 
     #[test]
