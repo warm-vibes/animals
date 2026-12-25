@@ -187,20 +187,30 @@ function openItem(it) {
 async function openStreams() {
   const sheet = $('sheet'), box = document.createElement('div'), now = await post('streams', {})
   if (now.error) return toast(now.error)
-  box.innerHTML = '<h2>Эфир</h2><p></p><textarea placeholder="rtmp://a.rtmp.youtube.com/live2/КЛЮЧ&#10;rtmps://live.twitch.tv/app/КЛЮЧ"></textarea>'
-  box.children[1].textContent = `Заработано: ${me.earned ? me.earned.stars : 0} ⭐ за ${me.earned ? me.earned.orders : 0} вмешательств. Сейчас видео идёт на: ${(now.targets || []).join(', ') || 'никуда'}. Вставь адреса трансляции с ключом, по одному в строке: видео пойдёт туда сразу. Пустое поле выключает.`
-  const save = document.createElement('button'); save.className = 'go'; save.textContent = 'Сохранить'
-  save.onclick = async () => {
-    const r = await post('streams', { targets: box.querySelector('textarea').value.split('\n').map(s => s.trim()).filter(Boolean) }); if (r.error) return toast(r.error)
-    // A line that was not taken is named by its number: the server never says a key back.
-    const refused = (r.refused || []).length ? `. Не приняты строки: ${r.refused.join(', ')}. Адрес начинается с rtmp:// или rtmps://, без пробелов и кавычек, адресов не больше шести` : ''
-    sheet.hidden = true; toast(`Видео идёт на: ${r.targets.join(', ') || 'никуда'}${refused}`)
-  }
-  // The player's switch acts at once and by itself: «Сохранить» with an empty field turns the streams off.
-  const open = document.createElement('label'), tick = document.createElement('input'), words = document.createElement('span')
-  open.className = 'check'; tick.type = 'checkbox'; tick.checked = !!now.open; words.textContent = 'Плеер по ссылке /tv/live.m3u8: делать видео и без трансляций, пока его кто-то смотрит'
+  const going = r => `Видео идёт на: ${(r.targets || []).join(', ') || 'никуда'}`
+  box.innerHTML = '<h2>Эфир</h2><p></p><label class="check"><input type="checkbox"><span></span></label><p></p><textarea placeholder="rtmp://a.rtmp.youtube.com/live2/КЛЮЧ&#10;rtmps://live.twitch.tv/app/КЛЮЧ"></textarea>'
+  const [, earned, open, hint, field] = box.children, tick = open.firstChild
+  earned.textContent = `Заработано: ${me.earned ? me.earned.stars : 0} ⭐ за ${me.earned ? me.earned.orders : 0} вмешательств. ${going(now)}.`
+  // The player's switch acts at once and by itself, and says so: it stands above the field, apart from its button.
+  tick.checked = !!now.open; open.lastChild.textContent = 'Плеер по ссылке /tv/live.m3u8: делать видео и без трансляций, пока его кто-то смотрит. Применяется сразу, «Сохранить» для этого не нужно'
   tick.onchange = async () => { const r = await post('streams', { open: tick.checked }); if (r.error) { tick.checked = !tick.checked; return toast(r.error) }; toast(r.open ? 'Плеер открыт' : 'Плеер закрыт') }
-  open.append(tick, words); box.append(save, open); sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
+  hint.textContent = 'Новые адреса трансляции с ключом, по одному в строке. «Сохранить» заменит ими нынешние, и видео пойдёт туда сразу.'
+  // The field's lines go as they stand, the empty ones too, so that a line not taken is named by its number in
+  // the field: the server never says a key back. With one line not taken nothing is changed, and the sheet stays.
+  const set = async targets => {
+    const r = await post('streams', { targets }); if (r.error) return toast(r.error)
+    if ((r.refused || []).length) return toast(`Ничего не изменено: не приняты строки ${r.refused.join(', ')}. Адрес начинается с rtmp:// или rtmps://, без пробелов и кавычек, адресов не больше шести`)
+    sheet.hidden = true; toast(going(r))
+  }
+  // Keys are never shown back, so the field opens empty: saved so, it would end every broadcast. From an empty
+  // field nothing is saved, and turning the streams off is a button of its own, pressed twice.
+  const save = document.createElement('button'); save.className = 'go'; save.textContent = 'Сохранить'; save.disabled = true
+  field.oninput = () => { save.disabled = !field.value.trim() }
+  save.onclick = () => set(field.value.split('\n'))
+  box.append(save)
+  if ((now.targets || []).length) { const off = document.createElement('button'); off.className = 'go'; off.textContent = 'Выключить трансляции'
+    off.onclick = () => { if (off.dataset.sure) return set([]); off.dataset.sure = '1'; off.textContent = 'Точно выключить? Нажми ещё раз' }; box.append(off) }
+  sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
 }
 
 // A drag moves the viewer's own camera, a pinch or the wheel draws it nearer; a tap picks an animal.
