@@ -97,7 +97,7 @@ impl Power {
             Self::Heal => ("Исцеление", "Все сыты, напоены и здоровы. Мор уходит"),
             Self::Litter => ("Выводок", "У десяти самок вида прямо сейчас рождаются детёныши"),
             Self::Ark => ("Ковчег", "Шесть зверей вида приходят на остров, даже если вид вымер"),
-            Self::NewLand => ("Новые земли", "Туман отступает: мир становится больше"),
+            Self::NewLand => ("Новые земли", "Туман отступает: новая земля и звери на ней"),
             Self::Drought => ("Сушь", "Две минуты озёра мелеют, трава сохнет, пожары злее"),
             Self::Frost => ("Стужа", "Минуту все голодают втрое быстрее"),
             Self::Plague => ("Мор", "Болезнь у вида: слабеют, заражают своих"),
@@ -158,13 +158,7 @@ impl World {
             }
             Power::NewLand => {
                 // The world has all the land it can keep alive: refused, so that whoever paid has it back.
-                if !self.can_grow() {
-                    return Err(Refused::NoLand);
-                }
-                let sector = self.frontier().ok_or(Refused::NoLand)?;
-                self.open_sector(sector);
-                place = Vec2::new(sector.0 as f32 + 0.5, sector.1 as f32 + 0.5) * island_core::SECTOR;
-                self.events.push(Event::NewLand { sector, by: Some(by.to_owned()) });
+                place = island_core::Land::hex_middle(self.grow_land(Some(by)).ok_or(Refused::NoLand)?);
             }
             Power::Drought => self.sky.bring(Force::Drought, time + 120.0),
             Power::Frost => self.sky.bring(Force::Frost, time + 60.0),
@@ -262,9 +256,9 @@ mod tests {
         world.step();
         assert!(world.animals.iter().filter(|a| a.kind == Kind::Deer).count() >= deer + 10);
         assert_eq!(world.cast(Power::Litter, None, "Вася", at), Err(Refused::NoKind));
-        let open = world.open.len();
+        let open = world.hexes.len();
         world.cast(Power::NewLand, None, "Вася", at).expect("land beside");
-        assert_eq!(world.open.len(), open + 1);
+        assert_eq!(world.hexes.len(), open + 1);
         world.animals.retain(|a| a.kind != Kind::Wolf);
         assert_eq!(world.cast(Power::Litter, Some(Kind::Wolf), "Вася", at), Err(Refused::NoneLeft));
         world.cast(Power::Ark, Some(Kind::Wolf), "Вася", at).expect("an ark");

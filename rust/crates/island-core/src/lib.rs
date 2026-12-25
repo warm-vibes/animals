@@ -11,6 +11,6 @@ pub mod rng;
 
 pub use glam::Vec2;
 pub use kinds::Kind;
-pub use land::{Ground, Land, Sector, CELL, SECTOR, SECTOR_CELLS};
+pub use land::{Ground, Hex, Land, Sector, CELL, HEX, HEX_INNER, SECTOR, SECTOR_CELLS};
 pub use mark::Mark;
 pub use rng::Rng;
