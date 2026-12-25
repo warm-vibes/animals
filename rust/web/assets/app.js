@@ -134,7 +134,7 @@ function showState() {
   ;[...$('counts').children].forEach((b, n) => { const c = state.counts[n]; b.children[1].textContent = c; b.classList.toggle('low', c < 6); b.classList.toggle('mine', team === n) })
   const mood = $('mood'); mood.className = 'mood' + (state.stage === 1 ? ' gold' : state.stage === 2 ? ' hell' : '')
   mood.children[0].style.width = `${state.mood}%`; mood.children[1].textContent = state.stage === 1 ? 'ЗОЛОТОЙ ВЕК' : state.stage === 2 ? 'АД' : `гармония ${state.mood}%`
-  $('sky').textContent = `${SEASON[state.season]}, год ${state.year} · мир №${state.number}` + (state.watching > 1 ? ` · смотрят ${state.watching}` : '')
+  $('sky').textContent = `${SEASON[state.season]}, год ${state.year} · ${state.breeds && state.breeds.length && Date.now() % 16000 < 8000 ? state.breeds[0] : `мир №${state.number}`}` + (state.watching > 1 ? ` · смотрят ${state.watching}` : '')
   const box = $('vote'), v = state.vote, key = v ? v[1].map(c => c[0]).join() : ''
   if (key !== voteKey) { voteKey = key; voted = -1; box.replaceChildren(...(v ? v[1] : []).map(([name], n) => { const b = document.createElement('button')
     b.append(name, document.createElement('b')); b.onclick = async () => { if (await ask('vote', { choice: n })) { voted = n; showState() } }; return b })) }

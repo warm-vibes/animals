@@ -5,7 +5,7 @@
 
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
-use island_core::{Kind, Land, Sector, SECTOR_CELLS};
+use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::Doing;
 use island_world::director::Director;
 use island_world::sky::{Sky as Weather, Spell};
@@ -89,6 +89,10 @@ impl Gathered {
                 ward: a.ward.as_ref().map_or_else(String::new, |w| w.1.clone()),
                 coat: a.genes.coat.map(|c| (c * 100.0).clamp(40.0, 160.0) as u8),
                 sick: a.sick_until > world.time,
+                mark: a.genes.mark as u8,
+                aura: world.aura(a),
+                fresh: a.genes.mark != Mark::Plain && a.age < 8.0,
+                noted: world.noted(a),
             });
         }
     }
@@ -152,6 +156,7 @@ impl Gathered {
             stage: world.stage as u8,
             flashes: std::mem::take(&mut self.flashes),
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
+            breeds: breeds_of(world),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
@@ -167,6 +172,11 @@ fn herds_of(world: &World) -> Vec<[i32; 4]> {
         *sum = (sum.0 + a.at.x, sum.1 + a.at.y, sum.2 + 1);
     }
     sums.into_iter().map(|((_, _, kind), (x, y, n))| [(x / n as f32) as i32, (y / n as f32) as i32, i32::from(kind), n]).collect()
+}
+
+/// The breeds alive, the largest first, as they are written beside the counts: «белые олени 14».
+fn breeds_of(world: &World) -> Vec<String> {
+    world.breeds().into_iter().take(3).map(|(kind, mark, count)| format!("{} {count}", mark.breed(kind))).collect()
 }
 
 fn now_of(world: &World, seq: u64, first: u64) -> Now {
@@ -187,6 +197,7 @@ fn now_of(world: &World, seq: u64, first: u64) -> Now {
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
         menu: menu().into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
         sectors: world.open.len(),
+        breeds: breeds_of(world),
         ended: world.ended,
     }
 }

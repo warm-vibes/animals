@@ -56,6 +56,8 @@ pub struct Timeline {
     pub follow: Option<u32>,
     /// The herds as last told: `[x, y, kind, how many]`.
     pub herds: Vec<[i32; 4]>,
+    /// The breeds alive, in words, the largest first.
+    pub breeds: Vec<String>,
     stretches: VecDeque<Laid>,
     said: VecDeque<Said>,
     flashes: VecDeque<(f32, Vec2)>,
@@ -75,6 +77,7 @@ impl Timeline {
         let from = self.laid;
         (self.seed, self.number, self.mood, self.stage, self.counts, self.follow) = (beat.seed, beat.number, beat.mood, beat.stage, beat.counts, beat.follow);
         self.sky = beat.sky.clone();
+        self.breeds.clone_from(&beat.breeds);
         self.open = beat.open.iter().copied().collect();
         for (index, shot) in beat.shots.iter().enumerate() {
             let mut animals = HashMap::new();
@@ -244,7 +247,7 @@ mod tests {
     #[test]
     fn stretches_lie_end_to_end_and_news_comes_in_its_time() {
         let mut patch = Patch { looks: vec![vec![7, 10, 20, 2], vec![7, 30, 20, 2]], grass: "f0a".into(), fire: vec![1, 2], ..Patch::default() };
-        patch.who.insert(7, Card { kind: 1, size: 98, name: "Шалун".into(), ward: String::new(), coat: [100; 3], sick: false });
+        patch.who.insert(7, Card { kind: 1, size: 98, name: "Шалун".into(), coat: [100; 3], ..Card::default() });
         let mut line = Timeline::default();
         assert!(!line.lay(&beat(5, false), &[((0, 0), &patch)]));
         assert!(!line.lay(&beat(5, false), &[((0, 0), &patch)]));

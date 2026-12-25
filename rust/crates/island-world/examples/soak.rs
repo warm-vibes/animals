@@ -1,9 +1,11 @@
 //! Worlds left to themselves for years, as fast as they step: `soak <seeds> <years>`. A line a year for the first
 //! seed, then each seed's end: every kind's number now and at its least, the most animals at once, deaths by
-//! thirst and how many of them fell beside water, how close the animals stand, and what a tick cost.
+//! thirst and how many of them fell beside water, how close the animals stand, and what a tick cost. Under it the
+//! world's saga: marks born and borne, breeds, legends, each sort of drama a year, and how long a watcher waits.
 
-use island_core::Kind;
+use island_core::{Kind, Mark};
 use island_world::animal::Cause;
+use island_world::saga::Told;
 use island_world::{Event, World, DT, YEAR};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -28,6 +30,9 @@ fn main() {
         let (mut most, mut most_cost) = (0, 0.0);
         let (mut thirst, mut beside_water, mut back) = (0_u32, 0_u32, Vec::new());
         let (mut heaps, mut looks) = (0.0, 0);
+        let (mut sorts, mut arose, mut lines) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+        // When the last new mark and the last drama were, and the longest anyone waited for the next.
+        let (mut mark_at, mut drama_at, mut mark_wait, mut drama_wait) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
         for year in 1..=years {
             let year_begun = Instant::now();
             let mut most_this_year = 0;
@@ -43,6 +48,26 @@ fn main() {
                             }
                         }
                         Event::Back(kind) => back.push(format!("{kind:?} in year {year}")),
+                        Event::Saga(told) => {
+                            *sorts.entry(told.sort()).or_insert(0_u32) += 1;
+                            if let Told::Mutant { mark, .. } = told {
+                                *arose.entry(mark).or_insert(0_u32) += 1;
+                                mark_wait = mark_wait.max(world.time - mark_at);
+                                mark_at = world.time;
+                            } else {
+                                drama_wait = drama_wait.max(world.time - drama_at);
+                                drama_at = world.time;
+                            }
+                            match told {
+                                Told::Breed { .. } | Told::Rules { .. } | Told::BreedGone { .. } | Told::Legend { .. } | Told::LegendDied { .. } | Told::Returned { .. } => {
+                                    let event = Event::Saga(told);
+                                    if let Some((text, _)) = island_world::tell::tell(&event, &world) {
+                                        lines.push(format!("{year}: {text}"));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -81,6 +106,17 @@ fn main() {
             heaps / looks.max(1) as f32,
             begun.elapsed().as_secs_f32() * 1e6 / ticks
         );
+        let minutes = f64::from(years as f32 * YEAR) / 60.0;
+        let marks: u32 = arose.values().sum();
+        let dramas = sorts.iter().filter(|(sort, _)| **sort != "mutant").map(|(_, n)| n).sum::<u32>();
+        let a_year: Vec<String> = sorts.iter().map(|(sort, n)| format!("{sort} {:.1}", *n as f32 / years as f32)).collect();
+        println!("  born {} · new marks {arose:?}, one in {:.1} min, longest wait {:.1} · dramas one in {:.1} min, longest wait {:.1}", world.tally.born, minutes / f64::from(marks.max(1)), mark_wait / 60.0, minutes / f64::from(dramas.max(1)), drama_wait / 60.0);
+        println!("  a year: {}", a_year.join(", "));
+        let shares: Vec<String> = Kind::ALL.iter().map(|k| format!("{k:?} {:?}", Mark::RARE.map(|m| world.bearers(*k, m)))).collect();
+        let alive: Vec<String> = world.breeds().iter().map(|(k, m, n)| format!("{} {n}", m.breed(*k))).collect();
+        println!("  bearers of {:?}: {} · breeds alive {alive:?}", Mark::RARE, shares.join(", "));
+        lines.truncate(16);
+        println!("  {}", lines.join("\n  "));
     }
     println!("alive at the end, of {seeds} worlds: {:?} {alive_at_end:?}", Kind::ALL);
 }

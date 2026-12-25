@@ -1,9 +1,10 @@
 //! One animal: what it needs, what it decides a few times a second, how it moves.
 
+use crate::saga::Tale;
 use crate::sky::Rates;
 use crate::{Event, World, DT, STUBBLE};
 use island_core::kinds::Company;
-use island_core::{names, Kind, Land, Rng, Vec2};
+use island_core::{names, Kind, Land, Mark, Rng, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Ticks between an animal's decisions; each decides on its own tick.
@@ -18,6 +19,11 @@ const SPACE: f32 = 56.0;
 /// long it then keeps from choosing the place again.
 const GIVE_UP: f32 = 5.0;
 const SHUN: f64 = 60.0;
+/// One animal in so many is hardy.
+const HARDY: u64 = 60;
+/// How often two of one mark have a young one of that mark; the rest are throwbacks, which keep a breed from
+/// ever being the whole of its kind.
+const TRUE_BRED: f32 = 0.95;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Doing {
@@ -52,15 +58,24 @@ pub struct Genes {
     pub thrift: f32,
     pub size: f32,
     pub coat: [f32; 3],
+    /// A rare large change on top of these, handed on whole or not at all.
+    #[serde(default)]
+    pub mark: Mark,
 }
 
 impl Genes {
     pub fn first(rng: &mut Rng) -> Self {
         let mut one = || rng.about(1.0, 0.08);
-        Self { speed: one(), sense: one(), thrift: one(), size: one(), coat: [one(), one(), one()] }
+        Self { speed: one(), sense: one(), thrift: one(), size: one(), coat: [one(), one(), one()], mark: Mark::Plain }
     }
 
     pub fn child(a: &Self, b: &Self, rng: &mut Rng) -> Self {
+        // Two of one mark breed nearly true; else each parent's is handed on to about half of its young.
+        let mark = if a.mark == b.mark {
+            if a.mark == Mark::Plain || rng.chance(TRUE_BRED) { a.mark } else { Mark::Plain }
+        } else {
+            [a.mark, b.mark].into_iter().find(|mark| *mark != Mark::Plain && rng.chance(0.5)).unwrap_or(Mark::Plain)
+        };
         let mut mixed = |x: f32, y: f32, low: f32, high: f32| (rng.about((x + y) / 2.0, 0.07)).clamp(low, high);
         Self {
             speed: mixed(a.speed, b.speed, 0.7, 1.4),
@@ -68,6 +83,7 @@ impl Genes {
             thrift: mixed(a.thrift, b.thrift, 0.7, 1.4),
             size: mixed(a.size, b.size, 0.7, 1.4),
             coat: [0, 1, 2].map(|c| mixed(a.coat[c], b.coat[c], 0.55, 1.45)),
+            mark,
         }
     }
 }
@@ -94,7 +110,7 @@ pub struct Animal {
     pub prey: Option<u32>,
     /// Since when it has chased, and until when it is too spent to chase again or still running from a fright.
     chase_from: f64,
-    busy_until: f64,
+    pub(crate) busy_until: f64,
     strike_at: f64,
     pub sick_until: f64,
     pub immune_until: f64,
@@ -112,6 +128,9 @@ pub struct Animal {
     shun: Vec<(Vec2, f64)>,
     /// Having found no water, when it looks for some again.
     seek_water_at: f64,
+    /// What has happened to it that is worth telling.
+    #[serde(default)]
+    pub tale: Tale,
 }
 
 /// What a dead animal leaves.
@@ -157,12 +176,30 @@ impl Animal {
             held_up: 0.0,
             shun: Vec::new(),
             seek_water_at: 0.0,
+            tale: Tale::default(),
         }
     }
 
+    /// A legend goes by its title, one with a mark by a name of that mark, the rest by their kind's names.
     #[must_use]
-    pub fn name(&self) -> &'static str {
-        names::name(self.kind, self.female, self.id)
+    pub fn name(&self) -> &str {
+        if self.tale.title.is_empty() {
+            self.genes.mark.name(self.female, self.id).unwrap_or_else(|| names::name(self.kind, self.female, self.id))
+        } else {
+            &self.tale.title
+        }
+    }
+
+    /// How long it lives against its kind: one in many is hardy, and may outlive the usual age twice over.
+    #[must_use]
+    pub fn span(&self) -> f32 {
+        if island_core::rng::mix(u64::from(self.id) ^ 0x0A6E).is_multiple_of(HARDY) { 2.3 } else { 1.0 }
+    }
+
+    /// Past the age its kind grows old at: slower to dodge, and it may die of it any day.
+    #[must_use]
+    pub fn old(&self) -> bool {
+        self.age > self.kind.life().old_at * self.span()
     }
 
     #[must_use]
@@ -176,12 +213,12 @@ impl Animal {
         let life = self.kind.life();
         let by_age = if self.age < life.grown_at {
             0.62 + 0.38 * self.age / life.grown_at
-        } else if self.age > life.old_at {
+        } else if self.old() {
             1.06
         } else {
             1.0
         };
-        by_age * self.genes.size
+        by_age * self.genes.size * self.genes.mark.size()
     }
 
     fn hunts(&self) -> bool {
@@ -208,7 +245,7 @@ impl World {
         a.age += DT;
         a.breed_in -= DT;
         let resting = if a.doing == Doing::Rest { 0.6 } else { 1.0 };
-        a.hunger = (a.hunger + life.hunger * rates.metabolism * a.genes.thrift * resting * DT).min(100.0);
+        a.hunger = (a.hunger + life.hunger * rates.metabolism * a.genes.thrift * a.genes.mark.eats() * resting * DT).min(100.0);
         a.thirst = (a.thirst + life.thirst * rates.thirst * DT).min(100.0);
         if a.hunger >= 100.0 {
             a.harm(1.4 * DT, if rates.metabolism > 1.5 { Cause::Cold } else { Cause::Hunger });
@@ -225,7 +262,7 @@ impl World {
         if a.hunger < 60.0 && a.thirst < 60.0 && !sick {
             a.health = (a.health + DT).min(100.0);
         }
-        if a.age > life.dies_by || (a.age > life.old_at && self.rng.chance(0.004 * DT)) {
+        if a.age > life.dies_by * a.span() || (a.old() && self.rng.chance(0.004 * DT)) {
             a.harm(1000.0, Cause::Age);
         }
         if a.health <= 0.0 {
@@ -338,6 +375,14 @@ impl World {
                 a.seek_water_at = time + 4.0;
             }
         }
+        // What a drama has it do comes before its meals, unless it starves.
+        if let Some(led) = a.tale.led {
+            if time < led.until && a.hunger < 88.0 {
+                (a.doing, a.goal, a.prey) = (if led.run { Doing::Flee } else { Doing::Roam }, led.to, None);
+                return;
+            }
+            a.tale.led = None;
+        }
         if a.hunts() {
             if self.think_of_meat(a) {
                 return;
@@ -406,6 +451,7 @@ impl World {
                     return true;
                 }
                 _ => {
+                    self.scratch.escaped.extend(a.prey);
                     (a.doing, a.prey, a.busy_until) = (Doing::Rest, None, time + 10.0);
                     return true;
                 }
@@ -428,7 +474,12 @@ impl World {
             self.near(a.at, life.sight * a.genes.sense, |seen| {
                 let fawn = a.kind == Kind::Fox && seen.kind == Kind::Deer && seen.weak;
                 if life.prey.contains(&seen.kind) || fawn {
-                    let far = seen.at.distance(a.at) * if seen.weak { 0.6 } else { 1.0 };
+                    let straight = seen.at.distance(a.at);
+                    // One that its coat hides is not made out at all until the hunter is near.
+                    if straight / seen.shows > life.sight * a.genes.sense {
+                        return;
+                    }
+                    let far = straight * if seen.weak { 0.6 } else { 1.0 } / seen.shows;
                     if choice.is_none_or(|(_, _, c)| far < c) && within_reach(seen.at) {
                         choice = Some((seen.id, seen.at, far));
                     }
@@ -525,7 +576,7 @@ impl World {
         if a.stamina < 15.0 && running {
             pace = life.walk;
         }
-        pace *= a.genes.speed * if sick { 0.7 } else { 1.0 } * if a.grown() { 1.0 } else { 0.88 };
+        pace *= a.genes.speed * a.genes.mark.pace() * if sick { 0.7 } else { 1.0 } * if a.grown() { 1.0 } else { 0.88 };
         // A hunter runs its prey down, and one going to drink walks on until water stops it: the place it goes
         // to is in the lake, and it drinks at the shore before it, wherever that is today. The rest stop a
         // little short of their place.
@@ -597,13 +648,14 @@ impl World {
     /// It has come no nearer for long enough, or has no way on at all: what it was going to cannot be reached
     /// from here. It lets it go, and water, meat or prey it keeps from choosing again for a while; one that
     /// grazes eats where it stands.
-    fn give_up(&self, a: &mut Animal) {
+    fn give_up(&mut self, a: &mut Animal) {
         if matches!(a.doing, Doing::Drink | Doing::Eat | Doing::Hunt) {
             a.shun.push((a.goal, self.time + SHUN));
             if a.shun.len() > 4 {
                 a.shun.remove(0);
             }
             if a.doing == Doing::Hunt {
+                self.scratch.escaped.extend(a.prey);
                 (a.doing, a.prey, a.busy_until) = (Doing::Rest, None, self.time + 10.0);
             } else {
                 a.doing = Doing::Idle;
@@ -639,7 +691,10 @@ impl World {
                 }
             });
         }
-        let odds = prey.kind.life().caught.max(0.3) * if prey.weak { 1.45 } else { 1.0 } + f32::min(with, 0.3);
+        // A coat that hides the hunted hides the hunter too, if less.
+        let (snow, night) = self.scratch.shade;
+        let unseen = 1.0 + 0.3 * (1.0 - a.genes.mark.seen(snow, night));
+        let odds = (prey.kind.life().caught.max(0.3) * if prey.weak { 1.45 } else { 1.0 } + f32::min(with, 0.3)) * prey.shows * unseen;
         if self.rng.chance(odds) {
             self.scratch.strikes.push((a.id, prey.id));
         }

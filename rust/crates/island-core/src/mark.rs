@@ -1,0 +1,208 @@
+//! Marks: the rare large changes an animal may be born with. A mark is seen at a glance, is a gain in one thing
+//! and a loss in another, and is handed on to about half of the young. The marks of one kind that spread through
+//! it become a breed, whose name is made here by rule.
+
+use crate::rng::mix;
+use crate::Kind;
+use serde::{Deserialize, Serialize};
+
+/// Saved by its name and sent by its number: a new one goes at the end, and none is renamed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Mark {
+    #[default]
+    Plain,
+    White,
+    Black,
+    Golden,
+    Giant,
+    Dwarf,
+    Swift,
+}
+
+/// How many marks there are, the plain one counted.
+pub const MARKS: usize = 7;
+
+/// How a mark is said of an animal: «белый», «белые», «белого», «белых»; or a word after its kind, «олень-великан».
+enum Word {
+    Before([&'static str; 4]),
+    After([&'static str; 4]),
+}
+
+impl Mark {
+    /// Every mark but the plain one.
+    pub const RARE: [Self; MARKS - 1] = [Self::White, Self::Black, Self::Golden, Self::Giant, Self::Dwarf, Self::Swift];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The mark of a number in the feed; one this build does not know is drawn as plain.
+    #[must_use]
+    pub fn of(index: u8) -> Self {
+        Self::RARE.into_iter().find(|m| *m as u8 == index).unwrap_or(Self::Plain)
+    }
+
+    #[must_use]
+    pub const fn size(self) -> f32 {
+        match self {
+            Self::Giant => 1.45,
+            Self::Dwarf => 0.65,
+            _ => 1.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn pace(self) -> f32 {
+        match self {
+            Self::Swift => 1.2,
+            Self::Giant => 0.96,
+            Self::Dwarf => 0.94,
+            _ => 1.0,
+        }
+    }
+
+    /// Hunger against a plain one's: the large and the swift are the first to starve in a bare year.
+    #[must_use]
+    pub const fn eats(self) -> f32 {
+        match self {
+            Self::Giant => 1.3,
+            Self::Swift => 1.18,
+            Self::Dwarf => 0.85,
+            _ => 1.0,
+        }
+    }
+
+    /// Its weight in a fight between two of a kind.
+    #[must_use]
+    pub const fn might(self) -> f32 {
+        match self {
+            Self::Giant => 1.6,
+            Self::Dwarf => 0.7,
+            _ => 1.0,
+        }
+    }
+
+    /// How easily it is seen and brought down against a plain one: a white coat is lost in snow and shines on
+    /// grass, a black one is lost at night and shines on snow, gold is seen from afar at any time.
+    #[must_use]
+    pub const fn seen(self, snow: bool, night: bool) -> f32 {
+        match self {
+            Self::White => if snow { 0.3 } else { 1.7 },
+            Self::Black => if night { 0.4 } else if snow { 1.8 } else { 1.1 },
+            Self::Golden => 1.3,
+            Self::Giant => 0.85,
+            Self::Dwarf => 0.7,
+            Self::Plain | Self::Swift => 1.0,
+        }
+    }
+
+    /// What the kind's picture is multiplied by, over 256, to be of this mark's colour: each kind's own art needs
+    /// its own numbers to come out white. None for a mark that is not a colour.
+    #[must_use]
+    pub const fn tint(self, kind: Kind) -> Option<[u32; 3]> {
+        let row = match self {
+            Self::White => [[600, 930, 1080], [420, 1150, 1150], [480, 490, 500], [560, 760, 850], [980, 930, 640]],
+            Self::Black => [[90, 120, 170], [84, 130, 190], [90, 96, 120], [96, 130, 170], [110, 100, 80]],
+            Self::Golden => [[560, 640, 230], [440, 600, 200], [520, 400, 150], [540, 560, 200], [960, 700, 170]],
+            Self::Plain | Self::Giant | Self::Dwarf | Self::Swift => return None,
+        };
+        Some(row[kind.index()])
+    }
+
+    /// The light under one while its mark is rare.
+    #[must_use]
+    pub const fn aura(self) -> [u8; 3] {
+        match self {
+            Self::Plain => [0; 3],
+            Self::White => [196, 226, 255],
+            Self::Black => [150, 92, 236],
+            Self::Golden => [255, 206, 74],
+            Self::Giant => [255, 138, 62],
+            Self::Dwarf => [136, 240, 150],
+            Self::Swift => [96, 222, 255],
+        }
+    }
+
+    /// The name one of this mark goes by, picked by its number; none for a plain one, which has its kind's.
+    #[must_use]
+    pub fn name(self, female: bool, id: u32) -> Option<&'static str> {
+        let names: [[&str; 5]; 2] = match self {
+            Self::Plain => return None,
+            Self::White => [["Белянка", "Снежка", "Жемчужина", "Метелица", "Льдинка"], ["Беляк", "Снежок", "Иней", "Мороз", "Белый"]],
+            Self::Black => [["Чернушка", "Ночка", "Смуглянка", "Сажа", "Полночь"], ["Уголёк", "Чернец", "Ворон", "Мрак", "Дёготь"]],
+            Self::Golden => [["Злата", "Зорька", "Искра", "Янтарка", "Заряна"], ["Золотой", "Янтарь", "Луч", "Златогор", "Червонец"]],
+            Self::Giant => [["Громада", "Глыба", "Гора", "Буря", "Лавина"], ["Великан", "Исполин", "Богатырь", "Утёс", "Гора"]],
+            Self::Dwarf => [["Кроха", "Малышка", "Крошка", "Кнопка", "Бусинка"], ["Малыш", "Карапуз", "Мизинчик", "Гномик", "Горошек"]],
+            Self::Swift => [["Стрела", "Молния", "Искорка", "Ласточка", "Пуля"], ["Вихрь", "Стриж", "Ветер", "Скороход", "Сапсан"]],
+        };
+        let list = names[usize::from(!female)];
+        Some(list[(mix(u64::from(id)) % list.len() as u64) as usize])
+    }
+
+    const fn word(self) -> Word {
+        match self {
+            Self::Plain => Word::Before([""; 4]),
+            Self::White => Word::Before(["белый", "белые", "белого", "белых"]),
+            Self::Black => Word::Before(["чёрный", "чёрные", "чёрного", "чёрных"]),
+            Self::Golden => Word::Before(["золотой", "золотые", "золотого", "золотых"]),
+            Self::Giant => Word::After(["великан", "великаны", "великана", "великанов"]),
+            Self::Dwarf => Word::Before(["крошечный", "крошечные", "крошечного", "крошечных"]),
+            Self::Swift => Word::Before(["быстроногий", "быстроногие", "быстроногого", "быстроногих"]),
+        }
+    }
+
+    fn say(self, form: usize, noun: &str) -> String {
+        match self.word() {
+            Word::Before(forms) if forms[form].is_empty() => noun.to_owned(),
+            Word::Before(forms) => format!("{} {noun}", forms[form]),
+            Word::After(forms) => format!("{noun}-{}", forms[form]),
+        }
+    }
+
+    /// The breed: «белые олени», «зайцы-великаны».
+    #[must_use]
+    pub fn breed(self, kind: Kind) -> String {
+        self.say(1, kind.life().many)
+    }
+
+    /// Of the breed: «белых оленей», «зайцев-великанов».
+    #[must_use]
+    pub fn of_breed(self, kind: Kind) -> String {
+        self.say(3, kind.life().of_many)
+    }
+
+    /// A newborn one: «белый оленёнок»; and as the one borne: «белого оленёнка».
+    #[must_use]
+    pub fn young(self, kind: Kind) -> [String; 2] {
+        let (young, borne) = match kind {
+            Kind::Deer => ("оленёнок", "оленёнка"),
+            Kind::Fox => ("лисёнок", "лисёнка"),
+            Kind::Wolf => ("волчонок", "волчонка"),
+            Kind::Hare => ("зайчонок", "зайчонка"),
+            Kind::Grouse => ("птенец", "птенца"),
+        };
+        [self.say(0, young), self.say(2, borne)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_breed_is_named_by_rule_and_a_number_is_a_mark() {
+        assert_eq!(Mark::White.breed(Kind::Deer), "белые олени");
+        assert_eq!(Mark::Giant.breed(Kind::Hare), "зайцы-великаны");
+        assert_eq!(Mark::Black.of_breed(Kind::Wolf), "чёрных волков");
+        assert_eq!(Mark::Giant.of_breed(Kind::Fox), "лис-великанов");
+        assert_eq!(Mark::Golden.young(Kind::Fox), ["золотой лисёнок", "золотого лисёнка"]);
+        assert_eq!(Mark::Plain.breed(Kind::Deer), "олени");
+        for mark in Mark::RARE {
+            assert_eq!(Mark::of(mark as u8), mark);
+            assert!(mark.name(true, 7).is_some() && mark.aura() != [0; 3] && mark.index() < MARKS);
+        }
+        assert_eq!((Mark::of(0), Mark::of(200)), (Mark::Plain, Mark::Plain));
+    }
+}

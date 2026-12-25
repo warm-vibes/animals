@@ -13,7 +13,7 @@ pub const HURRYING: i32 = 2;
 pub const RESTING: i32 = 3;
 
 /// An animal as a viewer draws it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card {
     /// `Kind` by its index.
     pub kind: u8,
@@ -25,6 +25,31 @@ pub struct Card {
     /// Its coat against its kind's, a tint: red, green and blue in hundredths.
     pub coat: [u8; 3],
     pub sick: bool,
+    /// The rare change it was born with, a `Mark` by its number; 0 for none. What follows is told only of the few
+    /// it is true of, so that a stretch of the feed stays its size.
+    #[serde(default, skip_serializing_if = "nought")]
+    pub mark: u8,
+    /// The light under it, red, green and blue; black is no light.
+    #[serde(default, skip_serializing_if = "dark")]
+    pub aura: [u8; 3],
+    /// Just born, and marked: it sparkles.
+    #[serde(default, skip_serializing_if = "no")]
+    pub fresh: bool,
+    /// Its name is written over it: a legend, or one something is happening to.
+    #[serde(default, skip_serializing_if = "no")]
+    pub noted: bool,
+}
+
+const fn nought(n: &u8) -> bool {
+    *n == 0
+}
+
+const fn dark(colour: &[u8; 3]) -> bool {
+    matches!(colour, [0, 0, 0])
+}
+
+const fn no(said: &bool) -> bool {
+    !*said
 }
 
 /// One sector for one stretch: where its animals were at each look, and its ground.
@@ -107,4 +132,7 @@ pub struct Beat {
     /// Told every third stretch; untold, the last telling holds.
     #[serde(default)]
     pub herds: Option<Vec<[i32; 4]>>,
+    /// The breeds that live now with their numbers, the largest first: «белые олени 14».
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breeds: Vec<String>,
 }
