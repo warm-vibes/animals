@@ -32,7 +32,7 @@ async function feed() {
     try {
       if (!next) {
         if (!state || !state.live) { await pause(1000); continue }
-        next = state.seq - 2; looks = []; laid = 0; head = 0; said = []
+        next = Math.max(state.seq - 2, state.first || 0); looks = []; laid = 0; head = 0; said = []
       }
       if (laid - head > 9 && !document.hidden) { await pause(300); continue }
       const c = await get(`/live/${next}.json`)
@@ -48,7 +48,7 @@ async function feed() {
       laid += c.long; next++; misses = 0
       if (!head) head = Math.max(.01, laid - c.long)
     } catch (e) {
-      if (++misses > 14) { next = 0; misses = 0 }    // too far behind, or the island began anew: from its newest
+      if (++misses > 5) { next = 0; misses = 0; await readNow() }    // too far behind, or the island began anew: from its newest
       await pause(misses < 3 ? 350 : 900)
     }
   }

@@ -64,6 +64,8 @@ var link := ViewerLink.new()
 var selection: Dictionary = {}
 var config: Dictionary = {}
 var _seq := 0
+## The first chunk this run writes: older ones went with the run before.
+var _first := 0
 var _behind := 0.0
 var _autosave_ticks := 2160
 var _looks: Array = []
@@ -119,6 +121,7 @@ func _initialize() -> void:
 	_autosave_ticks = maxi(1, int(float(config.get("autosave_seconds", 120.0)) * manager.tick_rate))
 	# Chunk numbers grow over restarts too, so a cache never answers with an older world's.
 	_seq = int(Time.get_unix_time_from_system() / 2.0)
+	_first = _seq + 1
 	_chunk_from = manager.simulation_time
 	_speed_from = [Time.get_ticks_msec(), manager.simulation_time]
 	_write("world.json", {"bounds": [view.bounds.size.x, view.bounds.size.y], "seed": manager.seed, "species": SPECIES,
@@ -266,7 +269,7 @@ func _write_status() -> void:
 	var menu: Dictionary = config.get("donations", {}).get("menu", {})
 	for power in menu.keys():
 		cooling[power] = maxf(0.0, float(manager.world_state.player.budget.get(power, {}).get("cooldown_until", 0.0)) - now)
-	_write("status.json", {"at": Time.get_unix_time_from_system(), "seq": _seq, "speed": snappedf(_speed, 0.01),
+	_write("status.json", {"at": Time.get_unix_time_from_system(), "seq": _seq, "first": _first, "speed": snappedf(_speed, 0.01),
 		"step_ms": snappedf(_step_ms, 0.1), "counts": session.census(), "lost": session.lost, "sky": _sky(), "vote": vote,
 		"teams": session.book.active_teams(maxf(0.0, session._teams_counted_at)), "cooling": cooling, "menu": menu,
 		"waiting": session.donations.waiting, "done": session.donations.done.slice(-60), "told": _told})
