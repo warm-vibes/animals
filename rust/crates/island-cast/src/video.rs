@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SIZE: (usize, usize) = (1280, 720);
-const RATE: u32 = 30;
+/// Frames a second: enough for a world of walking animals, and a sixth cheaper to make than thirty.
+const RATE: u32 = 25;
 /// How far behind the newest of the feed the picture runs, in seconds.
 const BEHIND: f32 = 3.0;
 /// Samples of sound to a frame of picture, a side.
@@ -49,10 +50,13 @@ fn let_in(door: &TcpListener) -> Option<TcpStream> {
     None
 }
 
+/// How much of a fire's sound is let through until it has a sound worth hearing.
+const FIRE_HEARD: f32 = 0.3;
+
 /// What the music should know of the world just now, heard from where the camera is: a fire far off is silent.
 fn mood_of(line: &Timeline, camera: Option<(island_core::Vec2, f32)>) -> Mood {
     let sky = &line.sky;
-    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0));
+    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0) * FIRE_HEARD);
     Mood {
         harmony: line.mood / 100.0,
         stage: line.stage,
@@ -75,13 +79,15 @@ fn ffmpeg(hls: &Path, targets: &[String], sound: u16) -> std::io::Result<Child> 
     let size = format!("{}x{}", SIZE.0, SIZE.1);
     let rate = RATE.to_string();
     let gop = (RATE * 2).to_string();
+    // The server is shared and has no graphics card: the cheapest encoding unless told otherwise (`X264_PRESET`).
+    let preset = std::env::var("X264_PRESET").unwrap_or_else(|_| "ultrafast".to_owned());
     Command::new("ffmpeg")
         // The sound is the first input: ffmpeg opens its inputs in turn, and it would wait at the picture's pipe
         // for a frame that is not written before it has come for the sound.
         .args(["-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-thread_queue_size", "512"])
         .args(["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", &format!("tcp://127.0.0.1:{sound}")])
         .args(["-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"])
-        .args(["-map", "1:v", "-map", "0:a", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"])
+        .args(["-map", "1:v", "-map", "0:a", "-c:v", "libx264", "-preset", &preset, "-tune", "zerolatency", "-pix_fmt", "yuv420p"])
         .args(["-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k", "-g", &gop, "-keyint_min", &gop, "-sc_threshold", "0", "-threads", "2"])
         .args(["-c:a", "aac", "-b:a", "128k", "-flags", "+global_header", "-f", "tee", &outs.join("|")])
         .stdin(Stdio::piped())

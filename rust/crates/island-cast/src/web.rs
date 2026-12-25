@@ -188,6 +188,13 @@ impl App {
         })
     }
 
+    /// Whether video is being made just now: by this server, or by one that follows it and writes the video's
+    /// list into the folder both share, which is then never more than a few seconds old.
+    fn tv_live(&self) -> bool {
+        self.hub.tv_on.load(Ordering::Relaxed) == 1
+            || std::fs::metadata(self.data.join("hls/live.m3u8")).and_then(|list| list.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() < 12))
+    }
+
     /// Who is asking, if Telegram vouches for them and they are not asking too often.
     fn person(&self, body: &Value) -> Result<Person, Response> {
         let init = body["init"].as_str().unwrap_or_default();
@@ -337,7 +344,9 @@ async fn now(State(app): State<Arc<App>>) -> Response {
     body["live"] = json!(unix() as f64 - state.at < 15.0);
     body["bot"] = json!(app.book.get("bot").unwrap_or_default());
     body["watching"] = json!(app.watching(None));
-    body["tv"] = json!(app.hub.tv_on.load(Ordering::Relaxed) == 1);
+    body["tv"] = json!(app.tv_live());
+    // For a server that follows this one to make the video: whether a player here has asked for it of late.
+    body["tv_want"] = json!(unix().saturating_sub(app.hub.tv_wanted.load(Ordering::Relaxed)) < 90);
     body["kinds"] = json!(Kind::ALL.map(|k| json!({"art": k.life().art, "one": k.life().one, "many": k.life().many})));
     ([(header::CACHE_CONTROL, "public, max-age=1")], Json(body)).into_response()
 }
@@ -365,7 +374,7 @@ async fn tv(State(app): State<Arc<App>>, Route(name): Route<String>) -> Response
     // The list is asked for before the first seconds of video are made: asked again in a moment.
     let soon = || (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "3"), (header::CACHE_CONTROL, "no-store")], "").into_response();
     // Between two runs of video the last run's files may still lie there: they are not the world as it is.
-    if app.hub.tv_on.load(Ordering::Relaxed) != 1 {
+    if !app.tv_live() {
         return if list { soon() } else { missing() };
     }
     match tokio::fs::read(app.data.join("hls").join(&name)).await {

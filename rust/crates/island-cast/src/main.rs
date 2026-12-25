@@ -5,8 +5,13 @@
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
 //! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`.
+//!
+//! Video may be made by a second server that only follows the first, so that a stream lives through the first
+//! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
+//! and the same `DATA_DIR`. A follower keeps no world, takes no payments and speaks to no bot.
 
 mod art;
+mod follow;
 mod hub;
 mod pay;
 mod run;
@@ -82,14 +87,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");
     }
     let app = Arc::new(app);
-    let world = {
+    let follow = var("FOLLOW", "");
+    let world = if follow.is_empty() {
         let (hub, data) = (hub.clone(), data.clone());
-        std::thread::Builder::new().name("world".into()).spawn(move || {
+        Some(std::thread::Builder::new().name("world".into()).spawn(move || {
             let _watch = Watch(hub.clone());
             run::run(&hub, &asked, &data);
-        })?
+        })?)
+    } else {
+        None
     };
-    {
+    if var("VIDEO", "on") != "off" {
         let (hub, data, game, book, origin) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone());
         // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
         // word with Telegram, which is later than this.
@@ -102,8 +110,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let port: u16 = var("PORT", "3000").parse()?;
     let fell = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
-        let mut speaking = tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin));
-        let mut settling = tokio::spawn(pay::settle(hub.clone(), book, bot, told));
+        // A follower's one task is to follow; it has no part in money.
+        let (mut speaking, mut settling) = if follow.is_empty() {
+            (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin)), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
+        } else {
+            (tokio::spawn(follow::run(hub.clone(), book, follow)), tokio::spawn(std::future::pending::<()>()))
+        };
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
         println!("web: port {port}");
         let fell = Arc::new(AtomicBool::new(false));
@@ -145,14 +157,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok::<bool, Box<dyn Error>>(fell.load(Ordering::Relaxed))
     })?;
     // The world saves itself when told to stop, and the server does not leave before it has.
-    let until = Instant::now() + WORLD_STOPS;
-    while !world.is_finished() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
+    if let Some(world) = world {
+        let until = Instant::now() + WORLD_STOPS;
+        while !world.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !world.is_finished() {
+            return Err("the world did not stop in time; its last minute may not be saved".into());
+        }
+        world.join().map_err(|_| "the world fell while it was stopping")?;
     }
-    if !world.is_finished() {
-        return Err("the world did not stop in time; its last minute may not be saved".into());
-    }
-    world.join().map_err(|_| "the world fell while it was stopping")?;
     if fell {
         return Err("the bot's or the orders' task fell".into());
     }
