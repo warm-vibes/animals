@@ -184,7 +184,8 @@ fn now_of(world: &World, seq: u64, first: u64) -> Now {
         year: Weather::year(world.time),
         vote,
         next_vote: (world.crowd.next_vote - world.time).max(0.0) as f32,
-        menu: menu(),
+        // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
+        menu: menu().into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
         sectors: world.open.len(),
         ended: world.ended,
     }
