@@ -148,10 +148,18 @@ pub(crate) struct Scratch {
     pub land: f32,
 }
 
-/// What a save begins with, and the version of its layout: raised whenever anything saved changes its shape, with
-/// the old shape kept to be read and turned into the new one.
+/// What a save begins with, and the version of how it is written.
+///
+/// Version 2 is MessagePack with every field and every variant by its name, so a save outlives change: a field
+/// added later with `#[serde(default)]` is filled in when an older save has none, and a variant added later
+/// disturbs no older one. Nothing saved is ever renamed or removed, since its name is how it is found. An array
+/// must keep its length too: `[u8; 5]` in a save is not read as `[u8; 6]`, so a sixth kind needs more than its name.
 const SAVE_MARK: [u8; 4] = *b"ISLE";
-const SAVE_VERSION: u16 = 1;
+const SAVE_VERSION: u16 = 2;
+/// Version 1 was bare postcard, which knows a field only by its place. It is read with the world's present
+/// structs, so only until the first field is added to anything saved: a world still kept in it must have been
+/// loaded and saved once by a server from before that.
+const SAVE_BY_PLACE: u16 = 1;
 
 /// Why a save was not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,10 +276,11 @@ impl World {
     pub fn load(bytes: &[u8]) -> Result<Self, Bad> {
         let body = bytes.strip_prefix(&SAVE_MARK).ok_or(Bad::Version)?;
         let (version, body) = body.split_first_chunk::<2>().ok_or(Bad::Broken)?;
-        if u16::from_le_bytes(*version) != SAVE_VERSION {
-            return Err(Bad::Version);
-        }
-        let mut world: Self = postcard::from_bytes(body).map_err(|_| Bad::Broken)?;
+        let mut world: Self = match u16::from_le_bytes(*version) {
+            SAVE_VERSION => rmp_serde::from_slice(body).map_err(|_| Bad::Broken)?,
+            SAVE_BY_PLACE => postcard::from_bytes(body).map_err(|_| Bad::Broken)?,
+            _ => return Err(Bad::Version),
+        };
         let cells = (SECTOR_CELLS * SECTOR_CELLS) as usize;
         let whole = world.grass.len() == world.open.len() && world.grass.iter().all(|(sector, grass)| world.open.contains(sector) && grass.len() == cells);
         if !whole || world.animals.iter().any(|a| !a.at.is_finite()) {
@@ -286,12 +295,15 @@ impl World {
         Ok(world)
     }
 
-    /// The world as bytes: a mark, the layout's version, the world. Empty when it could not be written.
+    /// The world as bytes: a mark, the version, the world by its fields' names. Empty when it could not be written.
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
         let mut out = SAVE_MARK.to_vec();
         out.extend(SAVE_VERSION.to_le_bytes());
-        postcard::to_extend(self, out).unwrap_or_default()
+        match rmp_serde::encode::write_named(&mut out, self) {
+            Ok(()) => out,
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Learns a sector's ground and where in it there is water to drink: in each cell the deepest of five places,
@@ -1097,6 +1109,134 @@ mod tests {
         assert_eq!(World::load(&saved).err(), Some(Bad::Version), "a save of another layout is not read as this one");
         let saved = a.save();
         assert_eq!(World::load(&saved[..saved.len() / 2]).err(), Some(Bad::Broken));
+    }
+
+    /// A save as it was written before version 2.
+    fn saved_by_place(world: &World) -> Vec<u8> {
+        let mut out = SAVE_MARK.to_vec();
+        out.extend(SAVE_BY_PLACE.to_le_bytes());
+        postcard::to_extend(world, out).expect("a save by place")
+    }
+
+    /// A world with something in every part of it that is saved: fire, sickness, forces, votes, wards, an order.
+    fn a_full_world() -> World {
+        let mut world = World::new(11, 1);
+        years(&mut world, 0.6);
+        let at = world.animals[0].at;
+        assert!(world.adopt("tg:1", "Маша", world.animals[0].id));
+        world.cheer("tg:2", Kind::Wolf);
+        world.crowd.vote = Some(crowd::Vote { choices: vec![Power::Rain, Power::Frost], closes: world.time + 60.0, ballots: BTreeMap::new() });
+        assert!(world.vote("tg:3", 1));
+        for (power, kind) in [(Power::Fire, None), (Power::Frost, None), (Power::Plague, Some(Kind::Deer)), (Power::Litter, Some(Kind::Hare))] {
+            world.cast(power, kind, "Вася", at).expect("cast");
+        }
+        world.last_order = "order-7".to_owned();
+        world.lost.insert(Kind::Grouse);
+        // Cells and sectors on both sides of nought, and one of each map whatever the fire did.
+        world.fires.insert((-5, 3), 2.5);
+        world.scorched.insert((-70, -1), 9.0);
+        world.bodies.push(Body { at, kind: Kind::Fox, meat: 3.0, whole: 5.0, until: world.time + 20.0 });
+        world.events.clear();
+        assert!(!world.births.is_empty() && !world.sky.forces.is_empty() && world.animals.iter().any(|a| a.sick_until > world.time));
+        world
+    }
+
+    #[test]
+    fn a_save_from_before_the_names_is_read_and_is_saved_with_them() {
+        let mut world = a_full_world();
+        let mut old = World::load(&saved_by_place(&world)).expect("a save of version 1");
+        let new = old.save();
+        assert_eq!(new[..6], *b"ISLE\x02\x00");
+        assert_eq!(new, world.save());
+        let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
+        assert_eq!(ward(&old), Some(("tg:1".to_owned(), "Маша".to_owned())));
+        // However it was kept, it lives on as it would have without having been saved.
+        let mut named = World::load(&new).expect("a save of version 2");
+        for world in [&mut world, &mut old, &mut named] {
+            years(world, 0.1);
+        }
+        assert_eq!(old.save(), world.save());
+        assert_eq!(named.save(), world.save());
+    }
+
+    #[test]
+    fn a_save_keeps_every_part_of_the_world() {
+        let world = a_full_world();
+        let back = World::load(&world.save()).expect("a save");
+        // Compared by the other way of writing, so that a fault of this one could not hide itself.
+        assert_eq!(saved_by_place(&back), saved_by_place(&world));
+        assert_eq!((back.fires.get(&(-5, 3)), back.scorched.get(&(-70, -1))), (Some(&2.5), Some(&9.0)));
+        assert_eq!(back.open, world.open);
+    }
+
+    /// A thing that is saved, as it is before a change and after it.
+    mod before {
+        use super::*;
+
+        #[derive(Serialize, Deserialize)]
+        pub enum Mood {
+            Calm,
+            Afraid { of: u32 },
+        }
+
+        #[derive(Serialize, Deserialize)]
+        pub struct Beast {
+            pub name: String,
+            pub moods: Vec<Mood>,
+            pub places: BTreeMap<Cell, f32>,
+        }
+    }
+
+    mod after {
+        use super::*;
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        pub enum Mood {
+            Calm,
+            Afraid { of: u32 },
+            InLove(String),
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        pub struct Beast {
+            pub name: String,
+            /// Added in the middle, where a save by place would be thrown out of step.
+            #[serde(default)]
+            pub songs: Vec<String>,
+            pub moods: Vec<Mood>,
+            pub places: BTreeMap<Cell, f32>,
+        }
+    }
+
+    #[test]
+    fn a_save_outlives_a_field_and_a_variant_added_after_it() {
+        let places = BTreeMap::from([((-3, 4), 0.5), ((7, -8), 1.5)]);
+        let beast = before::Beast { name: "Искра".to_owned(), moods: vec![before::Mood::Calm, before::Mood::Afraid { of: 9 }], places: places.clone() };
+        let old = rmp_serde::to_vec_named(&beast).expect("written");
+        let mut beast: after::Beast = rmp_serde::from_slice(&old).expect("the older save");
+        let moods = vec![after::Mood::Calm, after::Mood::Afraid { of: 9 }];
+        assert_eq!(beast, after::Beast { name: "Искра".to_owned(), songs: Vec::new(), moods, places });
+        // And what only the newer one knows is kept by it.
+        beast.songs.push("у-у".to_owned());
+        beast.moods.push(after::Mood::InLove("Уголёк".to_owned()));
+        let new = rmp_serde::to_vec_named(&beast).expect("written");
+        assert_eq!(rmp_serde::from_slice::<after::Beast>(&new).expect("the newer save"), beast);
+    }
+
+    #[test]
+    fn a_save_with_names_in_it_stays_small() {
+        let mut world = World::new(3, 1);
+        while world.animals.len() < 600 {
+            world.settle(Kind::ALL[world.animals.len() % 5], 1, None);
+        }
+        world.look();
+        seconds(&mut world, 5.0);
+        let begun = std::time::Instant::now();
+        let named = world.save();
+        let took = begun.elapsed();
+        let by_place = saved_by_place(&world);
+        println!("{} animals, {} sectors: {} bytes by place, {} with names, written in {took:?}", world.animals.len(), world.open.len(), by_place.len(), named.len());
+        assert!(named.len() < by_place.len() * 4 && named.len() < 1_000_000, "{} bytes, {} by place", named.len(), by_place.len());
     }
 
     #[test]
