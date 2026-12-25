@@ -94,6 +94,20 @@ pub(crate) struct Scratch {
     pub land: f32,
 }
 
+/// What a save begins with, and the version of its layout: raised whenever anything saved changes its shape, with
+/// the old shape kept to be read and turned into the new one.
+const SAVE_MARK: [u8; 4] = *b"ISLE";
+const SAVE_VERSION: u16 = 1;
+
+/// Why a save was not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bad {
+    /// Not a save of this layout.
+    Version,
+    /// Cut short, or not holding together.
+    Broken,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct World {
     pub land: Land,
@@ -122,6 +136,9 @@ pub struct World {
     pub crowd: crowd::Crowd,
     pub ended: bool,
     pub tally: Tally,
+    /// The paid order carried out last, kept with the world it changed: asked for again after a restart, it is
+    /// not carried out twice.
+    pub last_order: String,
     /// Mothers about to bear, and how many young each: kept with the world, so that what was promised is born.
     pub(crate) births: Vec<(u32, usize)>,
     #[serde(skip)]
@@ -158,6 +175,7 @@ impl World {
             crowd: crowd::Crowd::default(),
             ended: false,
             tally: Tally::default(),
+            last_order: String::new(),
             births: Vec::new(),
             events: Vec::new(),
             scratch: Scratch::default(),
@@ -178,21 +196,37 @@ impl World {
         world
     }
 
-    /// From a save; None when it is not one of this version.
-    #[must_use]
-    pub fn load(bytes: &[u8]) -> Option<Self> {
-        let mut world: Self = postcard::from_bytes(bytes).ok()?;
+    /// From a save. A file of another version, or one that does not hold together, is refused and said to be so:
+    /// whoever keeps it must set it aside, never write over it.
+    ///
+    /// # Errors
+    /// `Bad::Version` for a save of another layout, `Bad::Broken` for one that cannot be read or is not whole.
+    pub fn load(bytes: &[u8]) -> Result<Self, Bad> {
+        let body = bytes.strip_prefix(&SAVE_MARK).ok_or(Bad::Version)?;
+        let (version, body) = body.split_first_chunk::<2>().ok_or(Bad::Broken)?;
+        if u16::from_le_bytes(*version) != SAVE_VERSION {
+            return Err(Bad::Version);
+        }
+        let mut world: Self = postcard::from_bytes(body).map_err(|_| Bad::Broken)?;
+        let cells = (SECTOR_CELLS * SECTOR_CELLS) as usize;
+        let whole = world.grass.len() == world.open.len() && world.grass.iter().all(|(sector, grass)| world.open.contains(sector) && grass.len() == cells);
+        if !whole || world.animals.iter().any(|a| !a.at.is_finite()) {
+            return Err(Bad::Broken);
+        }
         let open: Vec<Sector> = world.open.iter().copied().collect();
         for sector in open {
             world.know(sector);
         }
         world.look();
-        Some(world)
+        Ok(world)
     }
 
+    /// The world as bytes: a mark, the layout's version, the world. Empty when it could not be written.
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
-        postcard::to_allocvec(self).unwrap_or_default()
+        let mut out = SAVE_MARK.to_vec();
+        out.extend(SAVE_VERSION.to_le_bytes());
+        postcard::to_extend(self, out).unwrap_or_default()
     }
 
     fn know(&mut self, sector: Sector) {
@@ -294,7 +328,7 @@ impl World {
         }
         for ring in 1..=(reach / 60.0) as i32 {
             for turn in 0..16 {
-                let p = near + Vec2::from_angle(turn as f32 * 0.3927) * (ring as f32 * 60.0);
+                let p = near + Vec2::from_angle(turn as f32 * std::f32::consts::FRAC_PI_8) * (ring as f32 * 60.0);
                 if self.walkable(p) {
                     return Some(p);
                 }
@@ -758,7 +792,12 @@ mod tests {
         years(&mut c, 0.2);
         assert_eq!(a.counts(), c.counts());
         assert_eq!(a.save(), c.save());
-        assert!(World::load(b"junk").is_none());
+        assert_eq!(World::load(b"junk").err(), Some(Bad::Version));
+        let mut saved = a.save();
+        saved[4] ^= 0xFF;
+        assert_eq!(World::load(&saved).err(), Some(Bad::Version), "a save of another layout is not read as this one");
+        let saved = a.save();
+        assert_eq!(World::load(&saved[..saved.len() / 2]).err(), Some(Bad::Broken));
     }
 
     #[test]

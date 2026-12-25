@@ -25,11 +25,18 @@ fn save_path(data: &Path) -> PathBuf {
     data.join("world.bin")
 }
 
-fn save(world: &World, data: &Path) {
+/// The world to its file, whole or not at all: written beside it, put on the disk, then renamed over it.
+fn save(world: &World, data: &Path) -> bool {
+    use std::io::Write;
+    let bytes = world.save();
     let part = data.join("world.bin.part");
-    if std::fs::write(&part, world.save()).is_ok() {
-        let _ = std::fs::rename(part, save_path(data));
+    let written = !bytes.is_empty()
+        && std::fs::File::create(&part).and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all())).is_ok()
+        && std::fs::rename(&part, save_path(data)).is_ok();
+    if !written {
+        eprintln!("world: the save could not be written");
     }
+    written
 }
 
 fn menu() -> Vec<Item> {
@@ -202,7 +209,16 @@ fn seed_now() -> u64 {
 
 /// Runs the world for good. Never returns.
 pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
-    let mut world = std::fs::read(save_path(data)).ok().and_then(|bytes| World::load(&bytes)).unwrap_or_else(|| World::new(seed_now(), 1));
+    let mut world = match std::fs::read(save_path(data)) {
+        Err(_) => World::new(seed_now(), 1),
+        Ok(bytes) => World::load(&bytes).unwrap_or_else(|bad| {
+            // A save that cannot be read is set aside, never written over: its wards and paid-for land are in it.
+            let aside = data.join(format!("world.bin.{}.bad", crate::hub::unix()));
+            eprintln!("world: the save is not readable ({bad:?}); kept as {} and a new world begun", aside.display());
+            let _ = std::fs::rename(save_path(data), aside);
+            World::new(seed_now(), 1)
+        }),
+    };
     let mut director = Director::new(&world);
     let mut gathered = Gathered::default();
     // Stretch numbers grow over restarts too, so nothing kept anywhere answers with an older world's.
