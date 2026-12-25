@@ -56,6 +56,16 @@ pub struct Card {
     /// Its name is written over it: a legend, or one something is happening to.
     #[serde(default, skip_serializing_if = "no")]
     pub noted: bool,
+    /// The marking of its breed; no pattern for one of none.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub dress: Dress,
+}
+
+/// A marking over a coat: its colour, and where it is: 1 the back, 2 the legs, 3 the head; 0 for none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dress {
+    pub colour: [u8; 3],
+    pub pattern: u8,
 }
 
 const fn dark(colour: &[u8; 3]) -> bool {
@@ -79,6 +89,13 @@ pub struct Patch {
     /// `[column, row]` in the sector of each cell on fire, and of each scorched.
     pub fire: Vec<u8>,
     pub scorched: Vec<u8>,
+    /// `[column, row, how trodden 0..255]` of each cell of path, as cells on fire are told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<u8>,
+    /// `[x, y, sort, how much of it in hundredths, whose]` of each thing that stands on it, by `Sort`; whose is a kind by its
+    /// index, or -1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

@@ -3,9 +3,10 @@
 
 use crate::frame::{Frame, Picture};
 use crate::ground::{Ground, Paint, LIFT};
+use crate::sites;
 use crate::timeline::{curve, Spot, Timeline};
 use crate::weather;
-use island_core::feed::{EATING, HURRYING, RESTING};
+use island_core::feed::{Dress, EATING, HURRYING, RESTING};
 use island_core::land::Prop;
 use island_core::rng::{mix, unit};
 use island_core::{Kind, Land, Mark, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
@@ -24,6 +25,9 @@ const BARE: f32 = 0.03;
 const DOTS: [[u8; 4]; 5] = [[186, 118, 66, 255], [244, 132, 40, 255], [220, 222, 232, 255], [240, 220, 176, 255], [92, 120, 232, 255]];
 /// A picture of the scenery sheet: its size, and how many stand in a row.
 const PROP: (usize, usize, usize) = (52, 66, 8);
+/// The first so many pictures are trees, and so many rows of one are its crown.
+const TREES: usize = 8;
+const CROWN: usize = 48;
 
 /// The game's own pictures: each kind's sheet and its body's, the shadow, the scenery.
 pub struct Art {
@@ -60,6 +64,19 @@ impl View {
     pub fn world(&self, screen: Vec2) -> Vec2 {
         Vec2::new(screen.x / self.k + self.left, screen.y / self.k + self.top)
     }
+}
+
+/// A picture of the scenery with its foot where it stands, each of its colours multiplied by `tint` over 256.
+fn stand(frame: &mut Frame, view: View, art: &Art, prop: Prop, tint: [u32; 3]) {
+    let (w, h) = (PROP.0 as f32 * prop.scale * ART * view.k, PROP.1 as f32 * prop.scale * ART * view.k);
+    let foot = view.place(prop.at);
+    let picture = usize::from(prop.picture);
+    let (left, top) = (picture % PROP.2 * PROP.0, picture / PROP.2 * PROP.1);
+    // Of a tree in another colour only the crown is so: its trunk and the earth at its foot are as they are.
+    let crown = if picture < TREES && tint != [256; 3] { CROWN } else { PROP.1 };
+    let part = h * crown as f32 / PROP.1 as f32;
+    frame.draw_tinted(&art.props, [left, top, PROP.0, crown], [foot.x - w / 2.0, foot.y - h, w, part], 255, tint);
+    frame.draw(&art.props, [left, top + crown, PROP.0, PROP.1 - crown], [foot.x - w / 2.0, foot.y - h + part, w, h - part], 255);
 }
 
 /// A name to write over an animal, and where; `ward` is who cares for it.
@@ -99,8 +116,10 @@ enum Moving {
 }
 
 enum Thing {
-    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3], aura: [u8; 3], fresh: bool },
+    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3], aura: [u8; 3], fresh: bool, dress: Dress, shape: [f32; 2] },
     Prop(Prop),
+    /// A picture of the scenery in another colour: what has come up since the world began.
+    Grown(Prop, [u32; 3]),
     Fire(Vec2, u64),
 }
 
@@ -140,6 +159,9 @@ impl Scene {
         // Trees stand out of the mist as it lifts.
         let clear = |p: Vec2| line.hexes.get(&Land::hex_of(p)).is_some_and(|opened| head >= opened + LIFT * 0.4);
         let mut things: Vec<(f32, Thing)> = Vec::new();
+        if !far {
+            sites::paths(frame, view, &line.fields);
+        }
         let land = Land { seed: line.seed };
         for sx in (view.left / SECTOR).floor() as i32..=(right / SECTOR).floor() as i32 {
             for sy in (view.top / SECTOR).floor() as i32..=((bottom + 400.0) / SECTOR).floor() as i32 {
@@ -153,6 +175,10 @@ impl Scene {
                     }
                 }
                 let Some(field) = line.fields.get(&sector) else { continue };
+                for site in sites::told(field).filter(|site| view.k >= BARE && inside(site.at, sites::WIDE) && clear(site.at)) {
+                    sites::lying(frame, view, site);
+                    things.extend(sites::standing(site).into_iter().map(|(prop, tint)| (prop.at.y, Thing::Grown(prop, tint))));
+                }
                 for body in field.bodies.as_chunks::<4>().0 {
                     let (Some(kind), Ok(stage)) = (Kind::of(body[2] as usize), usize::try_from(body[3])) else { continue };
                     let side = SIDE as f32 * kind.life().scale * ART * view.k;
@@ -188,17 +214,21 @@ impl Scene {
             };
             let tint = if card.sick { [150, 256, 150] } else { Mark::of(card.mark).tint(kind).unwrap_or_else(|| card.coat.map(|c| u32::from(c) * 256 / 100)) };
             let size = f32::from(card.size) / 100.0;
-            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint, aura: card.aura, fresh: card.fresh }));
+            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint, aura: card.aura, fresh: card.fresh, dress: card.dress, shape: Mark::of(card.mark).shape() }));
             if !card.ward.is_empty() || card.noted || line.follow == Some(id) {
                 let above = SIDE as f32 * life.scale * ART * size * 0.5;
                 drawn.labels.push(Label { id, at: view.place(at - Vec2::new(0.0, above)), name: card.name.clone(), ward: card.ward.clone() });
             }
         }
         things.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut shining = Vec::new();
         for (_, thing) in &things {
             if let Thing::Animal { id, at, kind, size, aura, .. } = thing {
                 let scale = Kind::ALL[*kind].life().scale * ART * size * view.k;
                 let foot = view.place(*at + Vec2::new(0.0, 9.0 * ART * Kind::ALL[*kind].life().scale * size));
+                if *aura == Mark::Glowing.aura() {
+                    shining.push((foot, scale, *id));
+                }
                 if *aura != [0; 3] {
                     self.halo(frame, foot, scale, *aura, *id);
                 }
@@ -207,21 +237,26 @@ impl Scene {
         }
         for (_, thing) in things {
             match thing {
-                Thing::Animal { id, at, row, column, kind, size, tint, fresh, .. } => {
+                Thing::Animal { id, at, row, column, kind, size, tint, fresh, dress, shape, .. } => {
                     let side = SIDE as f32 * Kind::ALL[kind].life().scale * ART * size * view.k;
                     let middle = view.place(at);
-                    frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [middle.x - side / 2.0, middle.y - side / 2.0, side, side], 255, tint);
+                    // Long legs lift it off its feet: they stay where they are.
+                    let (wide, tall) = (side * shape[0], side * shape[1]);
+                    let (left, top) = (middle.x - wide / 2.0, middle.y + side * 0.4 - tall * 0.9);
+                    frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [left, top, wide, tall], 255, tint);
+                    // The marking of its breed, over the same picture.
+                    if let Some((from, rows, dye)) = sites::marking(dress, Kind::ALL[kind]) {
+                        let row_tall = tall / SIDE as f32;
+                        let at = [left, top + from as f32 * row_tall, wide, rows as f32 * row_tall];
+                        frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE + from, SIDE, rows], at, 200, dye);
+                    }
                     drawn.animals.push((id, middle, side / 2.0));
                     if fresh {
                         self.sparkle(frame, middle - Vec2::new(0.0, side * 0.45), side, id);
                     }
                 }
-                Thing::Prop(prop) => {
-                    let (w, h) = (PROP.0 as f32 * prop.scale * ART * view.k, PROP.1 as f32 * prop.scale * ART * view.k);
-                    let foot = view.place(prop.at);
-                    let picture = usize::from(prop.picture);
-                    frame.draw(&art.props, [picture % PROP.2 * PROP.0, picture / PROP.2 * PROP.1, PROP.0, PROP.1], [foot.x - w / 2.0, foot.y - h, w, h], 255);
-                }
+                Thing::Prop(prop) => stand(frame, view, art, prop, [256; 3]),
+                Thing::Grown(prop, tint) => stand(frame, view, art, prop, tint),
                 Thing::Fire(at, seed) => self.flame(frame, view.place(at), view.k, seed),
             }
         }
@@ -229,6 +264,12 @@ impl Scene {
             self.herds(frame, line, view, art, &mut drawn);
         }
         weather::over(frame, &line.sky, line.stage, self.clock, self.flash);
+        // A coat that shines shines the more the darker it is: its light is laid over the night, not under it.
+        if line.sky.light[1] < 0.7 {
+            for (foot, scale, id) in shining {
+                self.halo(frame, foot, scale, Mark::Glowing.aura(), id);
+            }
+        }
         drawn
     }
 

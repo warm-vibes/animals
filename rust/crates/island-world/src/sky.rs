@@ -37,6 +37,8 @@ pub struct Rates {
     pub births: f32,
     /// Harmony the weather itself takes away.
     pub gloom: f32,
+    /// How cold it is: 0 but in a winter and a frost.
+    pub cold: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +148,7 @@ impl Sky {
             fire: [0.9, 1.25, 1.0, 0.35][season as usize],
             births: [1.3, 1.0, 0.5, 0.0][season as usize],
             gloom: 0.0,
+            cold: if season == 3 { 0.15 } else { 0.0 },
         };
         match self.spell {
             Spell::Rain => (r.growth, r.fire) = (r.growth * 1.3, r.fire * 0.25),
@@ -158,7 +161,7 @@ impl Sky {
                 Force::Rain => (r.growth, r.fire) = (r.growth * 1.5, 0.02),
                 Force::Bloom => r.growth *= 4.5,
                 Force::Drought => (r.growth, r.wilt, r.thirst, r.fire, r.gloom) = (r.growth * 0.15, 0.0022, 1.8, r.fire * 2.2, r.gloom + 12.0),
-                Force::Frost => (r.metabolism, r.growth, r.births, r.gloom) = (r.metabolism * 2.6, r.growth * 0.2, 0.0, r.gloom + 12.0),
+                Force::Frost => (r.metabolism, r.growth, r.births, r.gloom, r.cold) = (r.metabolism * 2.6, r.growth * 0.2, 0.0, r.gloom + 12.0, 1.0),
             }
         }
         r

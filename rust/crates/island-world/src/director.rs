@@ -82,7 +82,10 @@ impl Director {
             Told::Rescue { fawn: (id, name, _), fox } => (*id, 1.2, 11.0, format!("Стадо закрывает собой: {name}. {fox} бежит")),
             Told::Last { id, kind, name } => (*id, 1.2, 15.0, format!("{name}: больше {} нет", kind.life().of_many)),
             Told::Returned { id, kind, mark, .. } => (*id, 1.1, 14.0, format!("Вернулись из тумана: {}", mark.breed(*kind))),
-            Told::BreedGone { .. } | Told::LegendDied { .. } => return None,
+            Told::Strain { id, name, .. } => (*id, 1.0, 12.0, format!("Новая порода: {name}")),
+            Told::StrainSpread { id, name, .. } => (*id, 0.75, 9.0, format!("{} расселились", capital(name))),
+            Told::StrainRules { id, name } | Told::StrainWon { id, name, .. } => (*id, 0.75, 12.0, format!("{} берут верх", capital(name))),
+            Told::BreedGone { .. } | Told::StrainGone { .. } | Told::LegendDied { .. } => return None,
         };
         Some(Scene { id, wide, seconds, caption, from: world.time })
     }
@@ -114,6 +117,12 @@ impl Director {
                     }
                     let of = kind.map_or_else(String::new, |k| format!(": {}", k.life().many));
                     self.caption = Some((format!("{}{of} · {by}", power.words().0), 9.0));
+                }
+                // What has come up is looked at once, unless something is on already.
+                Event::Arose { what, at, kind, .. } if self.hold.is_none() && self.weight < 3 => {
+                    self.hold = Some((*at, 1.1, time + 9.0));
+                    self.follow = None;
+                    self.caption = Some((what.first(*kind).1.to_owned(), 8.0));
                 }
                 Event::NewLand { hex, .. } => {
                     self.hold = Some((Land::hex_middle(*hex), 0.4, time + 12.0));

@@ -68,6 +68,12 @@ fn saga(told: &Told) -> (String, &'static str) {
         Told::Rescue { fawn: (_, fawn, female), fox } => (format!("Олени встали стеной: {fox} бежит, {fawn} {}", by(*female, "цела", "цел")), "good"),
         Told::Last { kind, name, .. } => (format!("{} {}: {name}", if *kind == Kind::Fox { "Осталась последняя" } else { "Остался последний" }, kind.life().one), "bad"),
         Told::Returned { kind, mark, names: [a, b], .. } => (format!("Из тумана вернулись {}: {a} и {b}", mark.breed(*kind)), "good"),
+        Told::Strain { name, why, count, .. } => (format!("Новая порода: {name}, их {count}. {}", capital(why)), "gold"),
+        Told::StrainSpread { name, count, .. } => (format!("{} расселились по острову: их уже {count}", capital(name)), "good"),
+        Told::StrainRules { name, .. } => (format!("{} берут верх: их уже половина", capital(name)), "gold"),
+        Told::StrainWon { kind, name, .. } => (format!("{} победили: теперь все {} такие", capital(name), kind.life().many), "gold"),
+        Told::StrainGone { name, last, female } if !last.is_empty() => (format!("{} больше нет. Последн{} {last}", capital(name), by(*female, "ей была", "им был")), "bad"),
+        Told::StrainGone { name, .. } => (format!("{} больше нет", capital(name)), "bad"),
     }
 }
 
@@ -115,6 +121,9 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
             (format!("Радость в роду ({shown}): {name} и {count}: {first}{and}"), "good")
         }
         Event::Saga(told) => saga(told),
+        Event::Arose { what, kind, first: true, .. } => (what.first(*kind).0.to_owned(), "good"),
+        Event::Arose { what, .. } => (what.again().to_owned(), "good"),
+        Event::Burnt { .. } => ("Великое дерево сгорело. На острове стало пустынно".to_owned(), "bad"),
         Event::End => ("Остров погиб. Рождается новый мир".to_owned(), "hell"),
         Event::Died { .. } | Event::Slept { .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
     })

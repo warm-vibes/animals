@@ -39,6 +39,9 @@ pub struct Field {
     pub scorched: HashSet<(u8, u8)>,
     /// `[x, y, kind, how eaten]` of each body.
     pub bodies: Vec<i32>,
+    /// Each cell of path and how trodden it is; `[x, y, sort, how much, whose]` of each thing that stands on it.
+    pub paths: Vec<(u8, u8, u8)>,
+    pub sites: Vec<i32>,
 }
 
 #[derive(Debug, Default)]
@@ -104,6 +107,8 @@ impl Timeline {
             field.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
             field.scorched = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
             field.bodies.clone_from(&patch.bodies);
+            field.paths = patch.paths.as_chunks::<3>().0.iter().map(|c| (c[0], c[1], c[2])).collect();
+            field.sites.clone_from(&patch.sites);
         }
         // A sector with no patch this stretch has nothing alive or burning in it.
         let told: HashSet<Sector> = patches.iter().map(|(s, _)| *s).collect();
@@ -178,6 +183,8 @@ impl Timeline {
             field.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
             field.scorched = patch.scorched.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
             field.bodies.clone_from(&patch.bodies);
+            field.paths = patch.paths.as_chunks::<3>().0.iter().map(|c| (c[0], c[1], c[2])).collect();
+            field.sites.clone_from(&patch.sites);
             self.revision += 1;
         }
     }

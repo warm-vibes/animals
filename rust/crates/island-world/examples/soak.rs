@@ -4,10 +4,12 @@
 //! number, that many viewers keep an animal each and stay: how far their lines came, and how much news they made.
 //! Under it the world's saga: marks born and borne, breeds, legends, each sort of drama a year, and how long a watcher waits.
 
-use island_core::{Kind, Mark};
+use island_core::{Kind, Mark, Vec2};
 use island_world::animal::Cause;
+use island_world::places::PATH;
 use island_world::saga::Told;
-use island_world::{Event, World, DT, YEAR};
+use island_world::traits::NAMES;
+use island_world::{Event, Power, World, DT, NATURE, YEAR};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -15,6 +17,30 @@ use std::time::Instant;
 fn heaped(world: &World, near: f32) -> f32 {
     let close = world.animals.iter().filter(|a| world.animals.iter().any(|b| b.id != a.id && b.kind == a.kind && b.at.distance(a.at) < near)).count();
     100.0 * close as f32 / world.animals.len().max(1) as f32
+}
+
+/// What a tick costs in a world as large as one grows, with all the animals it can keep.
+fn at_its_largest() {
+    let mut world = World::new(1, 1);
+    while world.can_grow() && world.cast(Power::NewLand, None, NATURE, Vec2::ZERO).is_ok() {}
+    for _ in 0..4 {
+        for kind in Kind::ALL {
+            let room = (world.room(kind) as usize).saturating_sub(world.count(kind) as usize);
+            world.settle(kind, room, None);
+        }
+        for _ in 0..600 {
+            world.step();
+        }
+    }
+    world.events.clear();
+    let (begun, mut worst, ticks) = (Instant::now(), 0.0_f32, 3000);
+    for _ in 0..ticks {
+        let tick = Instant::now();
+        world.step();
+        worst = worst.max(tick.elapsed().as_secs_f32() * 1e3);
+        world.events.clear();
+    }
+    println!("at its largest: {} hexes, {} animals, {} sites, {:.0} µs a tick, the longest {worst:.1} ms, a save of {} bytes", world.hexes.len(), world.animals.len(), world.places.sites.len(), begun.elapsed().as_secs_f32() * 1e6 / ticks as f32, world.save().len());
 }
 
 fn main() {
@@ -41,6 +67,7 @@ fn main() {
         let (mut sorts, mut arose, mut lines) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
         // When the last new mark and the last drama were, and the longest anyone waited for the next.
         let (mut mark_at, mut drama_at, mut mark_wait, mut drama_wait) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut new, mut firsts) = (BTreeMap::new(), Vec::new());
         for year in 1..=years {
             let year_begun = Instant::now();
             let mut most_this_year = 0;
@@ -68,6 +95,12 @@ fn main() {
                             if cause == Cause::Thirst {
                                 thirst += 1;
                                 beside_water += u32::from(world.water_within(at, 150.0));
+                            }
+                        }
+                        Event::Arose { what, first, .. } => {
+                            *new.entry(what).or_insert(0_u32) += 1;
+                            if first {
+                                firsts.push(format!("{what:?} in year {year}"));
                             }
                         }
                         Event::Back(kind) => back.push(format!("{kind:?} in year {year}")),
@@ -106,6 +139,13 @@ fn main() {
             if most_this_year > most {
                 (most, most_cost) = (most_this_year, year_begun.elapsed().as_secs_f32() * 1e6 / (YEAR / DT));
             }
+            if seed <= 2 && matches!(year, 1 | 4 | 8 | 12) {
+                for kind in Kind::ALL {
+                    let (mean, spread) = world.traits_of(kind);
+                    let told: Vec<String> = NAMES.iter().zip(mean.iter().zip(spread)).map(|(name, (mean, spread))| format!("{name} {mean:.2}±{spread:.2}")).collect();
+                    println!("    year {year:>2} {kind:?}: {}", told.join(" "));
+                }
+            }
             moods.push(world.mood);
             stages[world.stage as usize] += 1;
             if world.ended && ended == 0 {
@@ -131,6 +171,14 @@ fn main() {
         );
         let generations: Vec<u16> = world.lines.values().map(|line| line.generation).collect();
         println!("  family news {news:?} · lines {} led {} the furthest in generation {:?} · {} feuds · a save of {} bytes", generations.len(), world.lines.values().filter(|line| line.bearer.is_some()).count(), generations.iter().max(), world.feuds().len(), world.save().len());
+        let mut standing: BTreeMap<_, u32> = BTreeMap::new();
+        for site in &world.places.sites {
+            *standing.entry(site.what).or_default() += 1;
+        }
+        let paths = world.places.wear.values().filter(|worn| **worn >= PATH).count();
+        println!("  new on the land: {} · rare ones and firsts {new:?} · standing now {standing:?} · {paths} cells of path of {} trodden", firsts.join(", "), world.places.wear.len());
+        let strains: Vec<String> = world.strains.alive.iter().map(|s| format!("{} {}", s.name, s.count)).collect();
+        println!("  breeds by descent: {} found, alive {strains:?}", world.strains.minted);
         let minutes = f64::from(years as f32 * YEAR) / 60.0;
         let marks: u32 = arose.values().sum();
         let dramas = sorts.iter().filter(|(sort, _)| **sort != "mutant").map(|(_, n)| n).sum::<u32>();
@@ -143,5 +191,6 @@ fn main() {
         lines.truncate(16);
         println!("  {}", lines.join("\n  "));
     }
+    at_its_largest();
     println!("alive at the end, of {seeds} worlds: {:?} {alive_at_end:?}", Kind::ALL);
 }

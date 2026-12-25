@@ -4,6 +4,7 @@
 //! timetable, and rests a while after it has been, so that no one of them fills the news or wears a kind out.
 
 use crate::animal::{Animal, Cause, Doing, Genes};
+use crate::lives::nothing;
 use crate::{Event, World, STUBBLE, TICKS, YEAR};
 use island_core::{Kind, Land, Mark, Vec2};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How seldom a new mark arises, one birth in so many, in the kinds' order: the more a kind bears, the seldomer
 /// in it, so that a rare wolf is met about as often as a rare hare.
 const NEW_MARK: [f32; 5] = [16.0, 8.0, 8.0, 40.0, 45.0];
+/// How much likelier it is of a mother that ate of the mushrooms.
+const CHARMED: f32 = 5.0;
 /// Seconds after a new mark before another may arise.
 const MARK_REST: f64 = 75.0;
 /// So many alive with one mark, and it is a breed: of the grazers, and of the hunters, who are few.
@@ -35,19 +38,29 @@ pub struct Led {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tale {
+    #[serde(skip_serializing_if = "nothing")]
     pub mother: u32,
+    #[serde(skip_serializing_if = "nothing")]
     pub young: u16,
+    #[serde(skip_serializing_if = "nothing")]
     pub kills: u16,
     /// Hunts it came out of alive, and until when one more is counted as the same hunt.
+    #[serde(skip_serializing_if = "nothing")]
     pub escapes: u16,
+    #[serde(skip_serializing_if = "nothing")]
     escaped_until: f64,
     /// A legend's title; empty for all the others.
+    #[serde(skip_serializing_if = "nothing")]
     pub title: String,
+    #[serde(skip_serializing_if = "nothing")]
     pub orphan: bool,
     /// The winner of a rut has the herd's young until then.
+    #[serde(skip_serializing_if = "nothing")]
     pub champion_until: f64,
     /// Until when its name is written over it.
+    #[serde(skip_serializing_if = "nothing")]
     noted_until: f64,
+    #[serde(skip_serializing_if = "nothing")]
     pub led: Option<Led>,
 }
 
@@ -128,6 +141,12 @@ pub enum Told {
     Rescue { fawn: (u32, String, bool), fox: String },
     Last { id: u32, kind: Kind, name: String },
     Returned { id: u32, kind: Kind, mark: Mark, names: [String; 2] },
+    /// A breed by descent is found; spreads; is half of its kind; is all of it; ends. `last` is who of it died last.
+    Strain { id: u32, name: String, why: &'static str, count: u32 },
+    StrainSpread { id: u32, name: String, count: u32 },
+    StrainRules { id: u32, name: String },
+    StrainWon { id: u32, kind: Kind, name: String },
+    StrainGone { name: String, last: String, female: bool },
 }
 
 impl Told {
@@ -152,6 +171,11 @@ impl Told {
             Self::Rescue { .. } => "rescue",
             Self::Last { .. } => "last of kind",
             Self::Returned { .. } => "return",
+            Self::Strain { .. } => "strain",
+            Self::StrainSpread { .. } => "strain spreads",
+            Self::StrainRules { .. } => "strain rules",
+            Self::StrainWon { .. } => "strain won",
+            Self::StrainGone { .. } => "strain gone",
         }
     }
 }
@@ -217,7 +241,7 @@ fn roman(mut n: u32) -> String {
 }
 
 impl World {
-    fn told(&mut self, told: Told) {
+    pub(crate) fn told(&mut self, told: Told) {
         self.events.push(Event::Saga(told));
     }
 
@@ -259,7 +283,7 @@ impl World {
             [255, 214, 96]
         } else if a.tale.orphan {
             [150, 176, 226]
-        } else if mark != Mark::Plain && self.scratch.marks[a.kind.index()][mark.index()] <= RARE {
+        } else if mark == Mark::Glowing || (mark != Mark::Plain && self.scratch.marks[a.kind.index()][mark.index()] <= RARE) {
             mark.aura()
         } else {
             [0; 3]
@@ -281,8 +305,8 @@ impl World {
     }
 
     /// At a birth: now and then a mark that neither parent has. True when one arose.
-    pub(crate) fn mutates(&mut self, genes: &mut Genes, kind: Kind) -> bool {
-        if genes.mark != Mark::Plain || self.time < self.saga.rests.mark || !self.rng.chance(1.0 / NEW_MARK[kind.index()]) {
+    pub(crate) fn mutates(&mut self, genes: &mut Genes, kind: Kind, charmed: bool) -> bool {
+        if genes.mark != Mark::Plain || (self.time < self.saga.rests.mark && !charmed) || !self.rng.chance(if charmed { CHARMED } else { 1.0 } / NEW_MARK[kind.index()]) {
             return false;
         }
         self.saga.rests.mark = self.time + MARK_REST;
@@ -319,6 +343,9 @@ impl World {
     pub(crate) fn mourn(&mut self, a: &Animal) {
         if let Some(breed) = self.saga.breeds.get_mut(&(a.kind, a.genes.mark)) {
             breed.last = (a.name().to_owned(), a.female);
+        }
+        if let Some(strain) = self.strains.alive.iter_mut().find(|s| s.id == a.strain) {
+            strain.last = (a.name().to_owned(), a.female);
         }
         if !a.tale.title.is_empty() {
             let rested = self.time + 1.5 * f64::from(YEAR);
@@ -746,7 +773,7 @@ mod tests {
         assert!((430..570).contains(&whites), "{whites}");
         assert!((0..50).all(|_| Genes::child(&plain, &plain, &mut rng).mark == Mark::Plain));
         let bred = (0..1000).filter(|_| Genes::child(&white, &white, &mut rng).mark == Mark::White).count();
-        assert!((860..940).contains(&bred), "{bred}");
+        assert!((900..980).contains(&bred), "{bred}");
     }
 
     /// Two stags and a doe on dry land in an autumn, the first a giant.

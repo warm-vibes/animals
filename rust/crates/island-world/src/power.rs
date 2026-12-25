@@ -216,6 +216,7 @@ impl World {
                     self.ignite(at + around);
                 }
                 self.ignite(at);
+                self.crater(at);
             }
         }
         if by == crate::NATURE || by == crate::VOTE {

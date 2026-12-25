@@ -3,7 +3,8 @@
 use crate::lives::{nothing, Past};
 use crate::saga::Tale;
 use crate::sky::Rates;
-use crate::{Event, World, DT, STUBBLE};
+use crate::traits::Nature;
+use crate::{Event, World, DT};
 use island_core::kinds::Company;
 use island_core::{names, Kind, Land, Mark, Rng, Vec2};
 use serde::{Deserialize, Serialize};
@@ -62,12 +63,15 @@ pub struct Genes {
     /// A rare large change on top of these, handed on whole or not at all.
     #[serde(default)]
     pub mark: Mark,
+    /// What it is beyond its build.
+    #[serde(default)]
+    pub nature: Nature,
 }
 
 impl Genes {
     pub fn first(rng: &mut Rng) -> Self {
         let mut one = || rng.about(1.0, 0.08);
-        Self { speed: one(), sense: one(), thrift: one(), size: one(), coat: [one(), one(), one()], mark: Mark::Plain }
+        Self { speed: one(), sense: one(), thrift: one(), size: one(), coat: [one(), one(), one()], mark: Mark::Plain, nature: Nature::first(rng) }
     }
 
     pub fn child(a: &Self, b: &Self, rng: &mut Rng) -> Self {
@@ -85,6 +89,7 @@ impl Genes {
             size: mixed(a.size, b.size, 0.7, 1.4),
             coat: [0, 1, 2].map(|c| mixed(a.coat[c], b.coat[c], 0.55, 1.45)),
             mark,
+            nature: Nature::child(&a.nature, &b.nature, rng),
         }
     }
 }
@@ -137,6 +142,19 @@ pub struct Animal {
     /// What has happened to it that is worth telling.
     #[serde(default)]
     pub tale: Tale,
+    /// How well it is fed and guarded until it is grown, of the usual: its mother's care, and a den's.
+    #[serde(default = "usual")]
+    pub nurture: f32,
+    /// The breed it is of, by its number; 0 for none.
+    #[serde(default)]
+    pub strain: u32,
+    /// Until when it is under the spell of mushrooms.
+    #[serde(default)]
+    pub(crate) charmed_until: f64,
+}
+
+const fn usual() -> f32 {
+    1.0
 }
 
 /// What a dead animal leaves.
@@ -185,6 +203,9 @@ impl Animal {
             co_keepers: Vec::new(),
             past: Past::default(),
             tale: Tale::default(),
+            nurture: 1.0,
+            strain: 0,
+            charmed_until: 0.0,
         }
     }
 
@@ -198,10 +219,11 @@ impl Animal {
         }
     }
 
-    /// How long it lives against its kind: one in many is hardy, and may outlive the usual age twice over.
+    /// How long it lives against its kind: by what it has from its parents; and one in many is hardy, and may outlive
+    /// the usual age twice over.
     #[must_use]
     pub fn span(&self) -> f32 {
-        if island_core::rng::mix(u64::from(self.id) ^ 0x0A6E).is_multiple_of(HARDY) { 2.3 } else { 1.0 }
+        if island_core::rng::mix(u64::from(self.id) ^ 0x0A6E).is_multiple_of(HARDY) { 2.3 * self.genes.nature.years } else { self.genes.nature.years }
     }
 
     /// Past the age its kind grows old at: slower to dodge, and it may die of it any day.
@@ -212,15 +234,31 @@ impl Animal {
 
     #[must_use]
     pub fn grown(&self) -> bool {
-        self.age >= self.kind.life().grown_at
+        self.age >= self.grown_at()
+    }
+
+    /// The age it is grown at: those that live long are long in growing up.
+    #[must_use]
+    pub fn grown_at(&self) -> f32 {
+        self.kind.life().grown_at * self.genes.nature.years
+    }
+
+    /// How well it is looked after, of the usual: until it is grown.
+    fn looked_after(&self) -> f32 {
+        if self.grown() { 1.0 } else { self.nurture }
+    }
+
+    /// How easily a strike brings it down for what it is itself.
+    pub(crate) fn brittle(&self) -> f32 {
+        self.genes.brittle() / self.looked_after()
     }
 
     /// Its size against a grown one of its kind: the young small, the old a little heavier.
     #[must_use]
     pub fn size(&self) -> f32 {
-        let life = self.kind.life();
-        let by_age = if self.age < life.grown_at {
-            0.62 + 0.38 * self.age / life.grown_at
+        let grown_at = self.grown_at();
+        let by_age = if self.age < grown_at {
+            0.62 + 0.38 * self.age / grown_at
         } else if self.old() {
             1.06
         } else {
@@ -253,13 +291,22 @@ impl World {
         a.age += DT;
         a.breed_in -= DT;
         let resting = if a.doing == Doing::Rest { 0.6 } else { 1.0 };
-        a.hunger = (a.hunger + life.hunger * rates.metabolism * a.genes.thrift * a.genes.mark.eats() * resting * DT).min(100.0);
-        a.thirst = (a.thirst + life.thirst * rates.thirst * DT).min(100.0);
+        let shelter = self.shelter(a.at);
+        let (hungry, thirsty) = a.genes.weather(rates, shelter);
+        a.hunger = (a.hunger + life.hunger * hungry * a.genes.upkeep() * a.genes.mark.eats() / a.looked_after() * resting * DT).min(100.0);
+        a.thirst = (a.thirst + life.thirst * thirsty * DT).min(100.0);
         if a.hunger >= 100.0 {
             a.harm(1.4 * DT, if rates.metabolism > 1.5 { Cause::Cold } else { Cause::Hunger });
         }
         if a.thirst >= 100.0 {
             a.harm(4.0 * DT, Cause::Thirst);
+        }
+        let (cold, heat) = a.genes.exposed(rates, shelter);
+        if cold > 0.0 {
+            a.harm(cold * DT, Cause::Cold);
+        }
+        if heat > 0.0 {
+            a.harm(heat * DT, Cause::Thirst);
         }
         if sick {
             a.harm(1.6 * DT, Cause::Sickness);
@@ -300,9 +347,11 @@ impl World {
         // hunter that is not running: else a pack asleep by a lake kills the herd that dares not drink there.
         let parched = a.thirst > 80.0;
         let mut nearest: Option<(Vec2, f32)> = None;
-        self.near(a.at, a.kind.life().sight * a.genes.sense, |seen| {
-            let heed = if parched || seen.resting { 0.2 } else { 0.5 };
-            let noticed = seen.running || seen.at.distance_squared(a.at) < (a.kind.life().sight * heed).powi(2);
+        // The bold let danger come nearer, and heed a hunter at a run only when it is well within their sight.
+        let (sight, bold) = (a.kind.life().sight, a.genes.nature.bold);
+        self.near(a.at, sight * a.genes.eyes(self.scratch.shade.1), |seen| {
+            let heed = if seen.running { 1.3 } else if parched || seen.resting { 0.2 } else { 0.5 };
+            let noticed = seen.at.distance_squared(a.at) < (sight * heed / bold).powi(2);
             let hunted = seen.kind.life().prey.contains(&a.kind) || (seen.kind == Kind::Fox && a.kind == Kind::Deer && !a.grown());
             if noticed && hunted {
                 let far = seen.at.distance_squared(a.at);
@@ -350,8 +399,8 @@ impl World {
         }
         // Water has risen about it, as it does about a herd at the shore when the lakes fill: before anything
         // else it wades out to the nearest land, and drinks as it goes if the water is fresh.
-        if !self.walkable(a.at) {
-            if self.land.is_lake(a.at, self.sky.level) {
+        if !self.goes(a, a.at) {
+            if self.fresh(a.at) {
                 a.thirst = (a.thirst - 30.0 * DT * THINK as f32).max(0.0);
             }
             if let Some(shore) = self.nearest_land(a.at, 600.0) {
@@ -363,7 +412,7 @@ impl World {
         }
         if let Some(from) = self.fright(a) {
             let away = (a.at - from).normalize_or(Vec2::X);
-            (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, a.at + away * 520.0, None, time + 2.5);
+            (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, a.at + away * 520.0, None, time + 2.5 / f64::from(a.genes.nature.bold));
             return;
         }
         if a.doing == Doing::Flee && time < a.busy_until {
@@ -371,7 +420,7 @@ impl World {
         }
         if a.thirst > 62.0 || (a.doing == Doing::Drink && a.thirst > 8.0) {
             // On its way to water that is still water: it keeps to the place it chose.
-            if a.doing == Doing::Drink && self.land.is_lake(a.goal, self.sky.level) {
+            if a.doing == Doing::Drink && self.fresh(a.goal) {
                 return;
             }
             if time >= a.seek_water_at {
@@ -397,13 +446,18 @@ impl World {
             }
         } else if a.hunger > 30.0 || (a.doing == Doing::Graze && a.hunger > 6.0) {
             if a.kind == Kind::Grouse
-                && a.hunger > 40.0
+                && a.hunger > 40.0 / a.genes.nature.diet
                 && let Some(body) = self.body_near(a, 600.0)
             {
                 (a.doing, a.goal) = (Doing::Eat, body);
                 return;
             }
-            if self.grass_at(Land::cell_of(a.at)) <= STUBBLE + 0.04 || a.doing != Doing::Graze {
+            if let Some(treat) = self.treat(a) {
+                (a.doing, a.goal) = (Doing::Graze, treat);
+                self.breed(a);
+                return;
+            }
+            if self.grass_at(Land::cell_of(a.at)) <= a.genes.bite().0 + 0.04 || a.doing != Doing::Graze {
                 a.goal = self.pasture(a);
             }
             a.doing = Doing::Graze;
@@ -423,7 +477,7 @@ impl World {
         a.doing = Doing::Idle;
         if life.company != Company::Alone
             && let Some(&(_, middle, _)) = self.scratch.groups.get(&a.group)
-            && middle.distance(a.at) > 240.0
+            && middle.distance(a.at) > 240.0 / a.genes.nature.kin
         {
             // Each to its own place about the middle, or the whole herd would stand on one point.
             a.goal = middle + Vec2::from_angle(a.id as f32 * 2.4) * (40.0 + (a.id % 7) as f32 * 20.0);
@@ -443,7 +497,7 @@ impl World {
             return false;
         }
         if a.hunger > 12.0
-            && let Some(body) = self.body_near(a, if a.hunger > 55.0 { 1700.0 } else { 700.0 })
+            && let Some(body) = self.body_near(a, if a.hunger > 55.0 { 1700.0 } else { 700.0 } * a.genes.nature.diet)
         {
             (a.doing, a.goal, a.prey) = (Doing::Eat, body, None);
             return true;
@@ -469,7 +523,7 @@ impl World {
             return false;
         }
         // Prey standing in water, or where it has just failed to come, is no prey: it cannot be reached.
-        let within_reach = |at: Vec2| self.walkable(at) && !a.shun.iter().any(|(given_up, _)| given_up.distance_squared(at) < 250.0 * 250.0);
+        let within_reach = |at: Vec2| self.goes(a, at) && !a.shun.iter().any(|(given_up, _)| given_up.distance_squared(at) < 250.0 * 250.0);
         let mut choice: Option<(u32, Vec2, f32)> = self
             .scratch
             .hunts
@@ -479,12 +533,13 @@ impl World {
             .filter(|p| p.at.distance(a.at) < life.sight * 1.4 && within_reach(p.at))
             .map(|p| (p.id, p.at, 0.0));
         if choice.is_none() {
-            self.near(a.at, life.sight * a.genes.sense, |seen| {
+            let sight = life.sight * a.genes.eyes(self.scratch.shade.1);
+            self.near(a.at, sight, |seen| {
                 let fawn = a.kind == Kind::Fox && seen.kind == Kind::Deer && seen.weak;
                 if life.prey.contains(&seen.kind) || fawn {
                     let straight = seen.at.distance(a.at);
                     // One that its coat hides is not made out at all until the hunter is near.
-                    if straight / seen.shows > life.sight * a.genes.sense {
+                    if straight / seen.shows > sight {
                         return;
                     }
                     let far = straight * if seen.weak { 0.6 } else { 1.0 } / seen.shows;
@@ -533,11 +588,12 @@ impl World {
     /// The best grass of a few places about: the fullest sward for the walk it takes, with no water on the
     /// straight way there. A place across a bay is worth nothing to one that cannot swim.
     fn pasture(&mut self, a: &Animal) -> Vec2 {
-        let mut best = (a.at, self.grass_at(Land::cell_of(a.at)) - STUBBLE);
+        let least = a.genes.bite().0;
+        let mut best = (a.at, self.grass_at(Land::cell_of(a.at)) - least);
         for _ in 0..7 {
             let p = a.at + Vec2::new(self.rng.between(-1.0, 1.0), self.rng.between(-1.0, 1.0)) * 520.0;
-            let worth = (self.grass_at(Land::cell_of(p)) - STUBBLE) / (1.0 + p.distance(a.at) / 400.0);
-            if worth > best.1 && self.walkable(p) && self.walkable(a.at.lerp(p, 1.0 / 3.0)) && self.walkable(a.at.lerp(p, 2.0 / 3.0)) {
+            let worth = (self.grass_at(Land::cell_of(p)) - least) / (1.0 + p.distance(a.at) / 400.0);
+            if worth > best.1 && self.walkable(p) && self.goes(a, a.at.lerp(p, 1.0 / 3.0)) && self.goes(a, a.at.lerp(p, 2.0 / 3.0)) {
                 best = (p, worth);
             }
         }
@@ -562,8 +618,9 @@ impl World {
         if !mate {
             return;
         }
-        let young = (self.rng.about(life.litter.0, 1.2).round().max(1.0) as usize).min(life.litter.1);
-        a.breed_in = life.breeds_every * self.rng.between(0.8, 1.25);
+        // Those that care for each young one bear few, and those that bear many leave them to themselves.
+        let young = (self.rng.about(life.litter.0 / a.genes.nature.care, 1.2).round().max(1.0) as usize).min(life.litter.1 + usize::from(a.genes.nature.care < 0.8));
+        a.breed_in = life.breeds_every * a.genes.nature.years * self.rng.between(0.8, 1.25);
         a.hunger += 14.0;
         self.births.push((a.id, young));
     }
@@ -584,7 +641,11 @@ impl World {
         if a.stamina < 15.0 && running {
             pace = life.walk;
         }
-        pace *= a.genes.speed * a.genes.mark.pace() * if sick { 0.7 } else { 1.0 } * if a.grown() { 1.0 } else { 0.88 };
+        pace *= a.genes.pace() * a.genes.mark.pace() * if sick { 0.7 } else { 1.0 } * if a.grown() { 1.0 } else { 0.88 };
+        // A trodden path is easier going than grass, for whoever walks.
+        if !running && self.on_path(a.at) {
+            pace *= 1.14;
+        }
         // A hunter runs its prey down, and one going to drink walks on until water stops it: the place it goes
         // to is in the lake, and it drinks at the shore before it, wherever that is today. The rest stop a
         // little short of their place.
@@ -594,8 +655,9 @@ impl World {
         if far <= 26.0 {
             match a.doing {
                 Doing::Graze => {
-                    if self.graze(Land::cell_of(a.at), life.grazes.0 * a.size() * DT) {
-                        a.hunger = (a.hunger - life.grazes.1 * DT).max(0.0);
+                    let (least, good) = a.genes.bite();
+                    if self.graze(Land::cell_of(a.at), life.grazes.0 * a.size() * DT, least) {
+                        a.hunger = (a.hunger - life.grazes.1 * good * DT).max(0.0);
                     } else {
                         a.goal = self.pasture(a);
                     }
@@ -621,20 +683,22 @@ impl World {
         }
         let next = a.at + a.velocity * DT;
         // On land it goes where land is; in water that rose about it, wherever is open, towards the shore.
-        if self.walkable(next) || (!self.walkable(a.at) && self.is_open(next)) {
+        // One that wades would walk on into its water: it drinks at the first of it like the rest.
+        let drinks = a.doing == Doing::Drink && a.genes.wades() > 0.0 && self.fresh(next);
+        if !drinks && (self.goes(a, next) || (!self.goes(a, a.at) && self.is_open(next))) {
             a.at = next;
             if settled {
                 a.goal = next;
             }
             return;
         }
-        if a.doing == Doing::Drink && self.land.is_lake(next, self.sky.level) {
+        if a.doing == Doing::Drink && self.fresh(next) {
             a.thirst = (a.thirst - 30.0 * DT).max(0.0);
             // Standing at its water it comes no nearer to the place in the lake, and is not held up.
             (a.velocity, a.held_up) = (Vec2::ZERO, 0.0);
             // Those drinking shoulder to shoulder move along the bank as they drink.
             let along = a.at + shove * DT;
-            if shove != Vec2::ZERO && self.walkable(along) {
+            if shove != Vec2::ZERO && self.goes(a, along) {
                 a.at = along;
             }
             return;
@@ -643,7 +707,7 @@ impl World {
         for turn in [0.7_f32, -0.7, 1.4, -1.4, 2.4, -2.4] {
             wish = Vec2::from_angle(turn).rotate(a.velocity);
             let aside = a.at + wish * DT;
-            if self.walkable(aside) {
+            if self.goes(a, aside) {
                 a.at = aside;
                 a.velocity = wish;
                 return;
@@ -686,7 +750,7 @@ impl World {
     }
 
     /// A strike at its prey: the weak, the spent and the outnumbered fall soonest.
-    fn strike(&mut self, a: &Animal) {
+    fn strike(&mut self, a: &mut Animal) {
         let Some(prey) = a.prey.and_then(|id| self.scratch.by_id.get(&id)).map(|&i| self.scratch.seen[i as usize]) else { return };
         if prey.at.distance(a.at) > 66.0 {
             return;
@@ -702,9 +766,21 @@ impl World {
         // A coat that hides the hunted hides the hunter too, if less.
         let (snow, night) = self.scratch.shade;
         let unseen = 1.0 + 0.3 * (1.0 - a.genes.mark.seen(snow, night));
-        let odds = (prey.kind.life().caught.max(0.3) * if prey.weak { 1.45 } else { 1.0 } + f32::min(with, 0.3)) * prey.shows * unseen;
+        // Those that keep together are pulled out of the middle of their own the harder.
+        let mut about = 0.0;
+        if prey.group != 0 {
+            self.near(prey.at, 170.0, |seen| about += f32::from(u8::from(seen.group == prey.group && seen.id != prey.id)));
+        }
+        let together = 1.0 - (0.02 * about * prey.kin).min(0.3);
+        let (nature, size) = (&a.genes.nature, a.genes.size);
+        let strength = (0.8 + 0.2 * nature.bold) * (0.8 + 0.2 * size) * (1.04 - 0.04 * nature.diet);
+        let odds = (prey.kind.life().caught.max(0.3) * if prey.weak { 1.45 } else { 1.0 } + f32::min(with * nature.kin, 0.36)) * prey.shows * unseen * prey.brittle * strength * together;
         if self.rng.chance(odds) {
             self.scratch.strikes.push((a.id, prey.id));
+        } else if prey.kind == Kind::Deer && !prey.weak {
+            // Hooves: the bolder the hunter, the nearer it was to them. They hurt, and never kill.
+            let hurt = 7.0 * a.genes.nature.bold;
+            a.health = (a.health - hurt).max(a.health.min(20.0));
         }
     }
 }

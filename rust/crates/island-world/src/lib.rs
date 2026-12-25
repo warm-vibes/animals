@@ -9,15 +9,18 @@ pub mod director;
 mod legacy;
 pub mod lines;
 pub mod lives;
+pub mod places;
 pub mod power;
 pub mod saga;
 pub mod sky;
+pub mod strains;
 pub mod tell;
+pub mod traits;
 
 use animal::{Animal, Body, Cause, Doing, Genes};
 use island_core::land::{Cell, HEX_WAYS};
 use island_core::mark::{Mark, MARKS};
-use island_core::{Ground, Hex, Kind, Land, Rng, Sector, Vec2, CELL, HEX, HEX_INNER, SECTOR_CELLS};
+use island_core::{Ground, Hex, Kind, Land, Rng, Sector, Sort, Vec2, CELL, HEX, HEX_INNER, SECTOR_CELLS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -89,6 +92,10 @@ pub enum Event {
     Woke { to: u32, key: String, shown: String, name: String, generation: u16 },
     LineWaits { key: String, shown: String, kind: Kind },
     Saga(saga::Told),
+    /// Something the world did not have stands on it: the first of its sort in this world, or one more of a rare one.
+    Arose { what: Sort, at: Vec2, kind: Option<Kind>, first: bool },
+    /// One of them is lost to a fire.
+    Burnt { what: Sort, at: Vec2 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +123,9 @@ pub(crate) struct Seen {
     pub sick: bool,
     /// How easily it is seen and caught against a plain one of its kind: its mark, the snow and the hour.
     pub shows: f32,
+    /// How easily a strike brings it down for what it is itself, and how close it keeps to its own.
+    pub brittle: f32,
+    pub kin: f32,
 }
 
 /// A hash for the small whole-number keys of the world's own maps, which are asked for every animal every tick.
@@ -144,7 +154,7 @@ impl Hasher for Plain {
     }
 }
 
-type Map<K, V> = HashMap<K, V, BuildHasherDefault<Plain>>;
+pub(crate) type Map<K, V> = HashMap<K, V, BuildHasherDefault<Plain>>;
 
 /// A place to drink at.
 #[derive(Debug, Clone, Copy)]
@@ -179,6 +189,7 @@ pub(crate) struct Scratch {
     /// Whether snow lies, and whether it is night: what a coat is seen against.
     pub shade: (bool, bool),
     pub strikes: Vec<(u32, u32)>,
+    pub survey: places::Survey,
     /// Prey whose hunter gave up this tick.
     pub escaped: Vec<u32>,
     /// How much dry land is open, in sectors of it.
@@ -249,6 +260,11 @@ pub struct World {
     /// Breeds, legends and dramas under way.
     #[serde(default)]
     pub saga: saga::Saga,
+    /// What has come to stand on the land, and the breeds that live.
+    #[serde(default)]
+    pub places: places::Places,
+    #[serde(default)]
+    pub strains: strains::Strains,
     /// The open hexes: a place is open when its hex is, a cell when the hex its middle lies in is. None in a save
     /// from before them, whose open sectors are turned into them as it is loaded.
     #[serde(default)]
@@ -297,6 +313,8 @@ impl World {
             last_order: String::new(),
             births: Vec::new(),
             saga: saga::Saga::default(),
+            places: places::Places::default(),
+            strains: strains::Strains::default(),
             hexes: BTreeSet::new(),
             chronicle: chronicle::Chronicle::default(),
             lines: BTreeMap::new(),
@@ -353,6 +371,7 @@ impl World {
             world.chart();
         }
         world.mend_lives();
+        world.survey();
         world.look();
         Ok(world)
     }
@@ -567,7 +586,7 @@ impl World {
     /// its own middle and into its bays first, and prefers a hex with less water in it.
     #[must_use]
     pub fn frontier(&self) -> Option<Hex> {
-        let middle = self.hexes.iter().map(|hex| Land::hex_middle(*hex)).sum::<Vec2>() / self.hexes.len().max(1) as f32;
+        let middle = self.middle();
         let beside: BTreeSet<Hex> = self.hexes.iter().flat_map(|hex| Land::hexes_beside(*hex)).filter(|hex| !self.hexes.contains(hex)).collect();
         let mut best: Option<(Hex, f32)> = None;
         for hex in beside {
@@ -579,6 +598,11 @@ impl World {
             }
         }
         best.map(|(hex, _)| hex)
+    }
+
+    /// The middle of the open land.
+    pub(crate) fn middle(&self) -> Vec2 {
+        self.hexes.iter().map(|hex| Land::hex_middle(*hex)).sum::<Vec2>() / self.hexes.len().max(1) as f32
     }
 
     /// How many of a kind the open land carries.
@@ -605,13 +629,13 @@ impl World {
     /// Whether an animal may stand there: open land, not water.
     #[must_use]
     pub fn walkable(&self, p: Vec2) -> bool {
-        self.is_open(p) && !self.land.is_water(p, self.sky.level)
+        self.is_open(p) && !self.land.is_water(p, self.sky.level) && !self.in_crater(p)
     }
 
     /// Whether there is a lake to drink from within `reach` of a place, looked for ring by ring as land is.
     #[must_use]
     pub fn water_within(&self, near: Vec2, reach: f32) -> bool {
-        let wet = |p: Vec2| self.is_open(p) && self.land.is_lake(p, self.sky.level);
+        let wet = |p: Vec2| self.is_open(p) && self.fresh(p);
         wet(near) || (1..=(reach / 30.0) as i32).any(|ring| (0..16).any(|turn| wet(near + Vec2::from_angle(turn as f32 * std::f32::consts::FRAC_PI_8) * (ring as f32 * 30.0))))
     }
 
@@ -624,13 +648,14 @@ impl World {
         self.grass.get(&Land::sector_of_cell(cell)).map_or(0.0, |g| g[Self::cell_index(cell)])
     }
 
-    pub(crate) fn graze(&mut self, cell: Cell, bite: f32) -> bool {
+    /// Takes a bite of a cell's grass, down to `least`, the lowest whoever bites can crop; false when it is there.
+    pub(crate) fn graze(&mut self, cell: Cell, bite: f32, least: f32) -> bool {
         let Some(grass) = self.grass.get_mut(&Land::sector_of_cell(cell)) else { return false };
         let sward = &mut grass[Self::cell_index(cell)];
-        if *sward <= STUBBLE + 0.01 {
+        if *sward <= least + 0.01 {
             return false;
         }
-        *sward = (*sward - bite).max(STUBBLE);
+        *sward = (*sward - bite).max(least);
         true
     }
 
@@ -809,10 +834,12 @@ impl World {
                 group: a.group,
                 running: matches!(a.doing, Doing::Hunt) && a.velocity.length_squared() > life.walk * life.walk * 1.4,
                 resting: a.doing == Doing::Rest,
-                weak: a.age < life.grown_at || a.old() || a.health < 50.0 || a.sick_until > self.time,
-                grown_male: !a.female && a.age >= life.grown_at,
+                weak: !a.grown() || a.old() || a.health < 50.0 || a.sick_until > self.time,
+                grown_male: !a.female && a.grown(),
                 sick: a.sick_until > self.time,
-                shows: a.genes.mark.seen(snow, night),
+                shows: a.genes.mark.seen(snow, night) * self.places.cover(&s.survey, a.at, !a.grown()),
+                brittle: a.brittle(),
+                kin: a.genes.nature.kin,
             });
             s.marks[a.kind.index()][a.genes.mark.index()] += 1;
             s.by_id.insert(a.id, index as u32);
@@ -888,6 +915,10 @@ impl World {
                 }
             }
         };
+        for &at in &self.scratch.survey.craters {
+            // One of these never goes dry.
+            offer(&mut best, &Water { at, dries_at: f32::MIN, isle: self.isle_at(at) });
+        }
         for y in sy - 1..=sy + 1 {
             for x in sx - 1..=sx + 1 {
                 for spot in self.scratch.water.get(&(x, y)).into_iter().flatten() {
@@ -938,6 +969,8 @@ impl World {
         }
         if second {
             self.saga_step();
+            self.places_step();
+            self.strains_step();
         }
         let rates = self.sky.rates(self.time);
         let mut animals = std::mem::take(&mut self.animals);
@@ -1088,6 +1121,7 @@ impl World {
         for cell in out {
             self.fires.remove(&cell);
             self.scorched.insert(cell, 170.0);
+            self.burnt_out(cell);
             if let Some(grass) = self.grass.get_mut(&Land::sector_of_cell(cell)) {
                 grass[Self::cell_index(cell)] = 0.02;
             }
@@ -1144,7 +1178,9 @@ impl World {
                     && let Some(&f) = self.scratch.by_id.get(&seen.id)
                 {
                     let male = &self.animals[f as usize];
-                    let worth = if male.tale.champion_until > self.time { 3 } else { 1 + u8::from(seldom(male.genes.mark)) };
+                    // Like keeps to like: that is how a breed comes to stay one.
+                    let own = m.strain != 0 && male.strain == m.strain;
+                    let worth = if male.tale.champion_until > self.time { 9 } else { 1 + u8::from(seldom(male.genes.mark)) + 2 * u8::from(own) };
                     if worth > best {
                         (best, about) = (worth, Vec::new());
                     }
@@ -1154,21 +1190,24 @@ impl World {
                 }
             });
             // Any of those: were it always the same one, a kind would soon be all of one blood.
-            let (sire, father) = if about.is_empty() {
-                (0, m.genes.clone())
+            let (sire, father, of) = if about.is_empty() {
+                (0, m.genes.clone(), m.strain)
             } else {
                 let sire = &self.animals[about[self.rng.below(about.len())] as usize];
-                (sire.id, sire.genes.clone())
+                (sire.id, sire.genes.clone(), sire.strain)
             };
+            let den = self.cradle(m.kind, m.at);
+            let nurture = m.genes.nature.care * if den.is_some() { 1.15 } else { 1.0 };
             for _ in 0..young {
-                let at = self.beside(m.at, 50.0);
+                let at = self.beside(den.unwrap_or(m.at), 50.0);
                 let mut genes = Genes::child(&m.genes, &father, &mut self.rng);
-                if best == 3 {
-                    (genes.speed, genes.size) = ((genes.speed + 0.04).min(1.4), (genes.size + 0.04).min(1.4));
-                }
-                let new = self.mutates(&mut genes, m.kind);
+                let new = self.mutates(&mut genes, m.kind, m.charmed_until > self.time);
                 let female = self.rng.chance(0.5);
+                let strain = self.bred(&genes, [m.strain, of]);
                 let id = self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                if let Some(child) = self.animals.last_mut() {
+                    (child.nurture, child.strain) = (nurture, strain);
+                }
                 self.born(id, &m, new);
             }
             self.welcome(mother, sire, first);
@@ -1205,6 +1244,7 @@ impl World {
             mourned.push(a);
         }
         for a in &mourned {
+            self.fell(a.kind, a.at);
             self.mourn(a);
         }
         self.farewell(&mourned);
@@ -1226,7 +1266,7 @@ impl World {
         for id in caught {
             if let Some(&index) = self.scratch.by_id.get(&id) {
                 let a = &mut self.animals[index as usize];
-                if a.immune_until < time && self.rng.chance(0.12) {
+                if a.immune_until < time && self.rng.chance(0.12 * a.genes.nature.kin) {
                     a.sick_until = time + 55.0;
                     a.immune_until = time + 400.0;
                 }
@@ -1370,7 +1410,11 @@ mod tests {
         // The same world kept by names, with nothing in it that version 1 did not know.
         let mut bare = world.clone();
         (bare.chronicle, bare.lines) = (chronicle::Chronicle::default(), BTreeMap::new());
-        bare.animals.iter_mut().for_each(|a| a.past = lives::Past::default());
+        (bare.saga, bare.places, bare.strains) = (saga::Saga::default(), places::Places::default(), strains::Strains::default());
+        for a in &mut bare.animals {
+            (a.past, a.tale, a.nurture, a.strain, a.charmed_until) = (lives::Past::default(), saga::Tale::default(), 1.0, 0, 0.0);
+            (a.genes.mark, a.genes.nature) = (Mark::Plain, traits::Nature::default());
+        }
         let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
         assert_eq!(old.save(), named.save());
         let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
@@ -1624,7 +1668,7 @@ mod tests {
         world.cast(Power::Rain, None, "Маша", at).expect("rain");
         assert!(world.sky.level > 0.5);
         seconds(&mut world, 60.0);
-        let afloat = world.animals.iter().filter(|a| !world.walkable(a.at)).count();
+        let afloat = world.animals.iter().filter(|a| !world.goes(a, a.at)).count();
         assert_eq!(afloat, 0, "of {}", world.animals.len());
     }
 

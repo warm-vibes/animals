@@ -129,6 +129,8 @@ impl Grave {
             before: Vec::new(),
             line: Vec::new(),
             free: false,
+            breed: String::new(),
+            breed_why: "",
         }
     }
 }
@@ -367,7 +369,7 @@ impl World {
             by: self.chronicle.blame(self.time, a.cause, a.kind, a.at, hunter.map_or(0, |h| h.group)),
             mother: a.past.mother,
             father: a.past.father,
-            fact: self.told(a, true, 2).swap_remove(0),
+            fact: self.life_lines(a, true, 2).swap_remove(0),
             keepers: self.keepers(a),
         }
     }

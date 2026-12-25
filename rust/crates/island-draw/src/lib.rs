@@ -7,6 +7,7 @@ pub mod ground;
 #[cfg(feature = "text")]
 pub mod hud;
 pub mod scene;
+pub mod sites;
 #[cfg(feature = "text")]
 pub mod text;
 pub mod timeline;

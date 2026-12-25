@@ -18,10 +18,13 @@ pub enum Mark {
     Giant,
     Dwarf,
     Swift,
+    Leggy,
+    Shaggy,
+    Glowing,
 }
 
 /// How many marks there are, the plain one counted.
-pub const MARKS: usize = 7;
+pub const MARKS: usize = 10;
 
 /// How a mark is said of an animal: «белый», «белые», «белого», «белых»; or a word after its kind, «олень-великан».
 enum Word {
@@ -31,7 +34,8 @@ enum Word {
 
 impl Mark {
     /// Every mark but the plain one.
-    pub const RARE: [Self; MARKS - 1] = [Self::White, Self::Black, Self::Golden, Self::Giant, Self::Dwarf, Self::Swift];
+    pub const RARE: [Self; MARKS - 1] = 
+        [Self::White, Self::Black, Self::Golden, Self::Giant, Self::Dwarf, Self::Swift, Self::Leggy, Self::Shaggy, Self::Glowing];
 
     #[must_use]
     pub const fn index(self) -> usize {
@@ -57,8 +61,9 @@ impl Mark {
     pub const fn pace(self) -> f32 {
         match self {
             Self::Swift => 1.2,
+            Self::Leggy => 1.1,
             Self::Giant => 0.96,
-            Self::Dwarf => 0.94,
+            Self::Dwarf | Self::Shaggy => 0.94,
             _ => 1.0,
         }
     }
@@ -69,6 +74,8 @@ impl Mark {
         match self {
             Self::Giant => 1.3,
             Self::Swift => 1.18,
+            Self::Leggy => 1.12,
+            Self::Shaggy | Self::Glowing => 1.05,
             Self::Dwarf => 0.85,
             _ => 1.0,
         }
@@ -94,7 +101,38 @@ impl Mark {
             Self::Golden => 1.3,
             Self::Giant => 0.85,
             Self::Dwarf => 0.7,
+            Self::Leggy => 1.15,
+            Self::Shaggy => if snow { 0.75 } else { 1.1 },
+            Self::Glowing => if night { 1.6 } else { 1.1 },
             Self::Plain | Self::Swift => 1.0,
+        }
+    }
+
+    /// How warm its coat is against a plain one's: a stay in frost, a burden in heat.
+    #[must_use]
+    pub const fn warmth(self) -> f32 {
+        if matches!(self, Self::Shaggy) { 1.4 } else { 1.0 }
+    }
+
+    /// How much deeper than its kind it wades, in the lakes' level.
+    #[must_use]
+    pub const fn wades(self) -> f32 {
+        if matches!(self, Self::Leggy) { 0.5 } else { 0.0 }
+    }
+
+    /// How far it sees against a plain one: by its own light at night.
+    #[must_use]
+    pub const fn eyes(self, night: bool) -> f32 {
+        if matches!(self, Self::Glowing) && night { 1.35 } else { 1.0 }
+    }
+
+    /// How wide and how tall it is drawn against its size.
+    #[must_use]
+    pub const fn shape(self) -> [f32; 2] {
+        match self {
+            Self::Leggy => [0.96, 1.3],
+            Self::Shaggy => [1.26, 1.08],
+            _ => [1.0, 1.0],
         }
     }
 
@@ -106,7 +144,8 @@ impl Mark {
             Self::White => [[600, 930, 1080], [420, 1150, 1150], [480, 490, 500], [560, 760, 850], [980, 930, 640]],
             Self::Black => [[90, 120, 170], [84, 130, 190], [90, 96, 120], [96, 130, 170], [110, 100, 80]],
             Self::Golden => [[560, 640, 230], [440, 600, 200], [520, 400, 150], [540, 560, 200], [960, 700, 170]],
-            Self::Plain | Self::Giant | Self::Dwarf | Self::Swift => return None,
+            Self::Glowing => [[300, 900, 900], [220, 1000, 1000], [260, 470, 480], [300, 760, 800], [560, 1000, 760]],
+            Self::Plain | Self::Giant | Self::Dwarf | Self::Swift | Self::Leggy | Self::Shaggy => return None,
         };
         Some(row[kind.index()])
     }
@@ -122,6 +161,9 @@ impl Mark {
             Self::Giant => [255, 138, 62],
             Self::Dwarf => [136, 240, 150],
             Self::Swift => [96, 222, 255],
+            Self::Leggy => [255, 170, 190],
+            Self::Shaggy => [226, 196, 150],
+            Self::Glowing => [110, 255, 214],
         }
     }
 
@@ -136,6 +178,9 @@ impl Mark {
             Self::Giant => [["Громада", "Глыба", "Гора", "Буря", "Лавина"], ["Великан", "Исполин", "Богатырь", "Утёс", "Гора"]],
             Self::Dwarf => [["Кроха", "Малышка", "Крошка", "Кнопка", "Бусинка"], ["Малыш", "Карапуз", "Мизинчик", "Гномик", "Горошек"]],
             Self::Swift => [["Стрела", "Молния", "Искорка", "Ласточка", "Пуля"], ["Вихрь", "Стриж", "Ветер", "Скороход", "Сапсан"]],
+            Self::Leggy => [["Цапля", "Верба", "Тростинка", "Осинка", "Лоза"], ["Журавль", "Циркуль", "Каланча", "Аист", "Ходок"]],
+            Self::Shaggy => [["Шубка", "Пушинка", "Варежка", "Кудряшка", "Рукавичка"], ["Тулуп", "Валенок", "Космач", "Леший", "Барашек"]],
+            Self::Glowing => [["Звезда", "Луна", "Лучина", "Венера", "Радуга"], ["Светлячок", "Месяц", "Маяк", "Светозар", "Сириус"]],
         };
         let list = names[usize::from(!female)];
         Some(list[(mix(u64::from(id)) % list.len() as u64) as usize])
@@ -150,6 +195,9 @@ impl Mark {
             Self::Giant => Word::After(["великан", "великаны", "великана", "великанов"]),
             Self::Dwarf => Word::Before(["крошечный", "крошечные", "крошечного", "крошечных"]),
             Self::Swift => Word::Before(["быстроногий", "быстроногие", "быстроногого", "быстроногих"]),
+            Self::Leggy => Word::Before(["длинноногий", "длинноногие", "длинноногого", "длинноногих"]),
+            Self::Shaggy => Word::Before(["лохматый", "лохматые", "лохматого", "лохматых"]),
+            Self::Glowing => Word::Before(["светящийся", "светящиеся", "светящегося", "светящихся"]),
         }
     }
 

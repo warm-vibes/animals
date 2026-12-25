@@ -6,7 +6,7 @@ use crate::animal::{Animal, Cause};
 use crate::lines::Kin;
 use crate::{tell, World, SEASON, YEAR};
 use island_core::feed::{ELDER, LAST, MOTHER, ORPHAN};
-use island_core::{Kind, Land, Vec2};
+use island_core::{Kind, Vec2};
 use serde::{Deserialize, Serialize};
 use std::mem::discriminant;
 
@@ -279,13 +279,15 @@ pub struct Story {
     pub line: Vec<String>,
     /// A viewer with no animal of their own may take this one, alone or along with its keepers.
     pub free: bool,
+    /// The breed it is of and what sets that apart; empty for none.
+    pub breed: String,
+    pub breed_why: &'static str,
 }
 
 impl World {
     /// The part of the open land a place is in, as people say it.
     fn side(&self, p: Vec2) -> &'static str {
-        let middle = self.hexes.iter().map(|hex| Land::hex_middle(*hex)).sum::<Vec2>() / self.hexes.len().max(1) as f32;
-        let out = p - middle;
+        let out = p - self.middle();
         if out.length() < 1000.0 {
             "в самом сердце острова"
         } else if out.x.abs() > out.y.abs() {
@@ -317,7 +319,7 @@ impl World {
     }
 
     /// A life in at most `most` lines, the weightiest first, how it began always the last. `gone` when it is over.
-    pub(crate) fn told(&self, a: &Animal, gone: bool, most: usize) -> Vec<String> {
+    pub(crate) fn life_lines(&self, a: &Animal, gone: bool, most: usize) -> Vec<String> {
         let past = &a.past;
         let she = |her: &'static str, his: &'static str| if a.female { her } else { his };
         let mut lines: Vec<(u8, String)> = Vec::new();
@@ -392,12 +394,14 @@ impl World {
             children_alive: children.len(),
             children: children.into_iter().take(NAMED).collect(),
             young: past.young,
-            lines: self.told(a, false, TOLD),
+            lines: self.life_lines(a, false, TOLD),
             keeper: self.keepers(a),
             generation: line.map_or(0, |line| line.generation),
             before: line.map_or_else(Vec::new, |line| line.bearers.iter().map(|b| b.name.clone()).collect()),
             line: line.map_or_else(Vec::new, crate::lines::Line::told),
             free: self.may_take(a),
+            breed: self.strain(a).map(|s| s.name.clone()).unwrap_or_default(),
+            breed_why: self.strain(a).map_or("", crate::strains::Strain::why),
         })
     }
 }
@@ -461,7 +465,7 @@ mod tests {
                             ] {
                                 (a.past.moments, a.past.winters, a.past.young) = (vec![Passed { at: 1400.0, what, times }], times, times);
                                 for gone in [false, true] {
-                                    let lines = world.told(&a, gone, TOLD);
+                                    let lines = world.life_lines(&a, gone, TOLD);
                                     assert_eq!(lines.len(), 4, "{lines:?}");
                                     for line in lines {
                                         assert!(line.chars().count() <= 120 && line.chars().next().is_some_and(|c| c.is_uppercase() || c.is_numeric()), "{line}");

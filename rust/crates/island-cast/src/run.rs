@@ -8,6 +8,7 @@ use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RE
 use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::Doing;
 use island_world::director::Director;
+use island_world::places::PATH;
 use island_world::sky::{Sky as Weather, Spell};
 use island_world::{tell, Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,6 +117,7 @@ impl Gathered {
                 aura: world.aura(a),
                 fresh: a.genes.mark != Mark::Plain && a.age < 8.0,
                 noted: world.noted(a),
+                dress: world.strain(a).map(island_world::strains::Strain::dress).unwrap_or_default(),
             });
         }
     }
@@ -158,6 +160,12 @@ impl Gathered {
         }
         for cell in world.scorched.keys() {
             patches.entry(Land::sector_of_cell(*cell)).or_default().scorched.extend(within(*cell));
+        }
+        for (cell, worn) in world.places.wear.iter().filter(|(_, worn)| **worn >= PATH * 0.7) {
+            patches.entry(Land::sector_of_cell(*cell)).or_default().paths.extend(within(*cell).into_iter().chain([(worn * 85.0).min(255.0) as u8]));
+        }
+        for site in &world.places.sites {
+            patches.entry(Land::sector_of(site.at)).or_default().sites.extend([site.at.x as i32, site.at.y as i32, site.what as i32, (site.worth * 100.0) as i32, site.kind.map_or(-1, |kind| kind as i32)]);
         }
         for (sector, patch) in &mut patches {
             patch.looks.resize(self.shots.len(), Vec::new());
@@ -202,7 +210,10 @@ fn herds_of(world: &World) -> Vec<[i32; 4]> {
 
 /// The breeds alive, the largest first, as they are written beside the counts: «белые олени 14».
 fn breeds_of(world: &World) -> Vec<String> {
-    world.breeds().into_iter().take(3).map(|(kind, mark, count)| format!("{} {count}", mark.breed(kind))).collect()
+    let of_marks = world.breeds().into_iter().map(|(kind, mark, count)| (count, mark.breed(kind)));
+    let mut all: Vec<(u32, String)> = of_marks.chain(world.strains.alive.iter().map(|s| (s.count, s.name.clone()))).collect();
+    all.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    all.into_iter().take(3).map(|(count, name)| format!("{name} {count}")).collect()
 }
 
 fn now_of(world: &World, seq: u64, first: u64) -> Now {
