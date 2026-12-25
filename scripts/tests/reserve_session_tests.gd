@@ -46,6 +46,7 @@ func run(a) -> void:
 	_test_counting_with_a_worker(a)
 	_test_forgetting_viewers(a)
 	_test_floors_and_ceilings(a)
+	_test_paid_orders(a)
 	_test_ward_news(a)
 	_test_the_banner_and_tables(a)
 	_test_upright_fits(a)
@@ -626,6 +627,60 @@ func _test_floors_and_ceilings(a) -> void:
 		lineage.note_birth(id, "herbivore", "female", 10.0, 0, [])
 	a.is_true(lineage.size() == 9 and not lineage.knows(1) and not lineage.knows(2) and lineage.knows(3),
 		"a shorter story forgets the longest dead first")
+
+
+static func _paid(id: String, power: String, species := "") -> Dictionary:
+	return {"donation": {"id": id, "user": "Вася", "power": power, "species": species}}
+
+
+static func _run(manager, session, seconds: float) -> void:
+	for _tick in range(int(manager.tick_rate * seconds)):
+		manager.step_once()
+		session.tick()
+
+
+## Paid orders (`DonationDesk`): carried out once and told, the second of a kind waiting out the
+## cooldown rather than lost, an order sent again not carried out again - after a save too -, none
+## that would finish a species, and one that cannot be given up for its stars to go back.
+func _test_paid_orders(a) -> void:
+	var config := _config()
+	config["donations"]["floors"] = {}
+	var made := _reserve(9951, config)
+	var manager = made[0]
+	var session = made[1]
+	session.hear(_paid("one", "bloom"))
+	session.hear(_paid("one", "bloom"))
+	_run(manager, session, 0.5)
+	var told: Array = made[2]
+	a.equal(told.filter(func(line) -> bool: return str(line).contains("буйная трава на 90")).size(), 1, "a paid order is carried out once and told (%s)" % str(told))
+	a.is_true(session.donations.done.size() == 1 and bool(session.donations.done[0]["ok"]), "and settled")
+	session.hear(_paid("one", "bloom"))
+	a.is_true(session.donations.waiting.is_empty(), "sent again it is not taken again")
+	manager.world_state.player.budget["bloom"]["cooldown_until"] = session.now() + 1.0
+	session.hear(_paid("two", "bloom"))
+	_run(manager, session, 0.5)
+	a.equal(str(session.donations.waiting[0]["why"]), "cooling_down", "the next waits for the power")
+	_run(manager, session, 1.0)
+	a.is_true(session.donations.waiting.is_empty() and session.donations.done.size() == 2, "and has its turn")
+	var kept: Dictionary = session.export_state()
+	var again = ReserveSessionScript.new()
+	again.import_state(kept)
+	a.is_true(again.donations.knows("one") and again.donations.knows("two"), "a save remembers what was carried out")
+	session.config["donations"]["floors"] = {"herbivore": 100000}
+	session.hear(_paid("three", "drought"))
+	session.hear(_paid("four", "good_litter", "wolf"))
+	session.hear(_paid("five", "nonsense"))
+	_run(manager, session, 0.3)
+	var by_id := {}
+	for order in session.donations.done:
+		by_id[order["id"]] = order
+	a.equal(str(session.donations.waiting[0]["why"]), "too_few", "a harmful power waits while a species is low")
+	a.is_true(by_id.has("four") and not bool(by_id["four"]["ok"]) and by_id["four"]["reason"] == "extinct", "no litter for a species gone: given up at once")
+	a.is_true(by_id.has("five") and not bool(by_id["five"]["ok"]), "nor for what is not on the menu")
+	session.config["donations"]["patience_seconds"] = 0.5
+	_run(manager, session, 0.6)
+	a.is_true(session.donations.waiting.is_empty() and not bool(session.donations.done[-1]["ok"]), "out of patience an order is given up")
+	Helpers.destroy_manager(manager)
 
 
 ## Two wards in the herd at `AT`, by Вася and Маша, each by its name: `[manager, session, lines, first, second]`.

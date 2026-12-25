@@ -30,6 +30,7 @@ const ViewerBookScript := preload("res://scripts/reserve/viewer_book.gd")
 const VoteRoundScript := preload("res://scripts/reserve/vote_round.gd")
 const ChatCommandsScript := preload("res://scripts/reserve/chat_commands.gd")
 const HudTextScript := preload("res://scripts/ui/hud_text.gd")
+const DonationDeskScript := preload("res://scripts/reserve/donation_desk.gd")
 const POWER_LABELS := {"dig_pond": "водопой", "lead_herd": "поход", "cull": "отстрел"}
 
 var config: Dictionary = {}
@@ -39,6 +40,8 @@ var manager = null
 var story = null
 var book = ViewerBookScript.new()
 var vote = VoteRoundScript.new()
+## What viewers paid for (`DonationDesk`), carried out in turn.
+var donations = DonationDeskScript.new()
 ## The herd the reserve looks at, the target of the viewers' powers: `{species, group_id}`; when
 ## empty, or gone, the biggest herd of deer.
 var focus: Dictionary = {}
@@ -70,6 +73,9 @@ func now() -> float:
 
 ## One chat line from the bridge: `{platform, user_id, user, text}`.
 func hear(message: Dictionary) -> void:
+	if message.get("donation") is Dictionary:
+		donations.take(message["donation"], config, now())
+		return
 	var viewer: Dictionary = book.meet(message, now())
 	book.forget_beyond(int(config.get("viewers_kept", 5000)))
 	var key := ViewerBookScript.key_of(message)
@@ -102,6 +108,7 @@ func tick() -> void:
 			"label": str(won.get("label", ""))})
 	_count_teams()
 	_count_species()
+	_carry_out_donations()
 
 
 ## «!имя Огонёк»: the animal of that name, if one lives and no one cares for it, under the viewer's
@@ -399,6 +406,31 @@ func census() -> Dictionary:
 	return counts
 
 
+## The next paid order that may go, given to the world; its answer comes as any power's does.
+func _carry_out_donations() -> void:
+	var order: Dictionary = donations.next(self, now())
+	if order.is_empty():
+		return
+	var params := {}
+	if order["power"] == "good_litter":
+		params = {"species": order["species"]}
+	elif order["power"] == "cull":
+		var herd := focus_herd()
+		params = _steward_target("cull", herd) if not herd.is_empty() else {}
+		if params.is_empty():
+			donations.put_back()
+			return
+	_order(str(order["power"]), params, {"key": "", "user": str(order["user"]), "kind": "donation", "id": str(order["id"]),
+		"power": str(order["power"]), "species": str(order["species"])})
+
+
+## «Вася: ливень — водоёмы полнее».
+func _donation_text(about: Dictionary) -> String:
+	var item: Dictionary = config.get("donations", {}).get("menu", {}).get(str(about["power"]), {})
+	var text := str(item.get("told", item.get("label", about["power"])))
+	return "%s: %s" % [str(about["user"]), text.replace("{вид}", HudTextScript.animals_label(str(about["species"])))]
+
+
 func _order(power: String, params: Dictionary, about: Dictionary) -> void:
 	if power == "":
 		return
@@ -439,6 +471,10 @@ func _on_world_event(event: Dictionary) -> void:
 			if ok:
 				var noun: String = HudTextScript.animal_noun(str(data.get("species", "")), "")
 				_tell("%s больше не опекун: %s %s" % [user, noun, str(data.get("name", ""))], "release")
+		"donation":
+			donations.answer(str(about["id"]), ok, str(data.get("reason", "")), now(), float(data.get("seconds", 0.0)))
+			if ok:
+				_tell(_donation_text(about), "donation")
 		"vote":
 			_tell("Голосование: %s%s" % [str(about.get("label", "")), "" if ok else " — не вышло"], "vote")
 		"team":
@@ -512,7 +548,7 @@ func _tell(text: String, kind: String) -> void:
 func export_state() -> Dictionary:
 	return {"book": book.export_state(), "vote": vote.export_state(), "focus": focus.duplicate(true),
 		"teams_counted_at": _teams_counted_at, "lost": lost.duplicate(), "year_perks": year_perks.duplicate(),
-		"perks_year": _perks_year}
+		"perks_year": _perks_year, "donations": donations.export_state()}
 
 
 func import_state(data: Dictionary) -> void:
@@ -523,3 +559,4 @@ func import_state(data: Dictionary) -> void:
 	lost = data.get("lost", []).duplicate()
 	year_perks = data.get("year_perks", {}).duplicate()
 	_perks_year = int(data.get("perks_year", -1))
+	donations.import_state(data.get("donations", {}))

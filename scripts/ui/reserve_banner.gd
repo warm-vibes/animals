@@ -6,8 +6,8 @@ extends PanelContainer
 ## type; waiting news is shown weightiest first, and a full queue drops the lightest.
 
 ## How heavily each kind of `ReserveSession.told` line weighs; kinds not here are not shown.
-const WEIGHTS := {"extinct": 7, "ward_death": 6, "year": 5, "ward_born": 4, "vote": 3, "team": 2}
-const COLORS := {"ward_death": Color(0.86, 0.32, 0.26), "ward_born": Color(0.52, 0.78, 0.38),
+const WEIGHTS := {"donation": 8, "extinct": 7, "ward_death": 6, "year": 5, "ward_born": 4, "vote": 3, "team": 2}
+const COLORS := {"donation": Color(0.98, 0.78, 0.25), "ward_death": Color(0.86, 0.32, 0.26), "ward_born": Color(0.52, 0.78, 0.38),
 	"vote": Color(0.36, 0.6, 0.9), "extinct": Color(0.62, 0.6, 0.58), "team": Color(0.95, 0.74, 0.3),
 	"year": Color(0.95, 0.88, 0.6)}
 const SHOW_SECONDS := 4.0

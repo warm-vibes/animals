@@ -1,0 +1,22 @@
+# The living reserve as a service: one world, its page, its bot. See server/main.py.
+services:
+  animals:
+    build: .
+    image: animals-animals
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - reserve-data:/data
+    mem_limit: 1500m
+    cpus: 2.5
+    cpu_shares: 512
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  reserve-data:

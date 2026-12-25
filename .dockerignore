@@ -1,0 +1,8 @@
+.git
+.godot
+.tmp-home
+.claude
+docs
+stream-data
+.env*
+compose.override.yml

@@ -5,7 +5,8 @@ extends RefCounted
 ## chat bridge (`tools/stream_bridge`) connects to and writes one line of JSON per message -
 ## `{"platform": "twitch", "user_id": "123", "user": "Вася", "text": "!имя Ветка"}`. Only the
 ## local address is listened on. `poll()` takes what arrived since the last call; a line that is
-## not an object with `text` is dropped.
+## not an object with `text` is dropped. A paid order comes the same way, as
+## `{"donation": {"id": "…", "user": "Вася", "power": "rain"}}` (`DonationDesk`).
 
 const MAX_LINE := 2048
 
@@ -67,7 +68,7 @@ func _take_lines(index: int) -> Array:
 		var line := buffer.slice(0, end).get_string_from_utf8().strip_edges()
 		buffer = buffer.slice(end + 1)
 		var json := JSON.new()
-		if line != "" and json.parse(line) == OK and json.data is Dictionary and json.data.has("text"):
+		if line != "" and json.parse(line) == OK and json.data is Dictionary and (json.data.has("text") or json.data.has("donation")):
 			messages.append(json.data)
 	_buffers[index] = buffer
 	return messages

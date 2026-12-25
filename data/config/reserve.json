@@ -27,6 +27,20 @@
     "помощь": "help", "правила": "help", "help": "help"
   },
   "overlay": {"hint": "Правила и команды: напишите !помощь", "help_every_seconds": 300.0, "help_seconds": 20.0},
+  "donations": {
+    "patience_seconds": 900.0,
+    "floors": {"herbivore": 60, "predator": 8, "wolf": 4, "hare": 12, "scavenger": 16},
+    "harmful": ["drought", "cold_snap"],
+    "hunters": ["predator", "wolf"],
+    "menu": {
+      "rain": {"label": "Ливень", "note": "все водоёмы полнее на треть", "told": "ливень — водоёмы полнее", "stars": 25},
+      "bloom": {"label": "Буйная трава", "note": "трава растёт вдвое быстрее 90 секунд", "told": "буйная трава на 90 секунд", "stars": 25},
+      "drought": {"label": "Сушь", "note": "водоёмы мельче на 30 %", "told": "сушь — водоёмы мелеют", "stars": 50},
+      "cold_snap": {"label": "Стужа", "note": "минуту все голодают быстрее", "told": "стужа — минуту все голодают быстрее", "stars": 50},
+      "good_litter": {"label": "Удачный выводок", "note": "8 минут вид рожает больше", "told": "{вид} год рожают больше", "stars": 50, "species": ["herbivore", "predator", "wolf", "hare", "scavenger"]},
+      "cull": {"label": "Отстрел лис", "note": "минус до трёх лис", "told": "отстрел лис", "stars": 100}
+    }
+  },
   "cooldowns": {"adopt": 30.0, "power": 180.0, "team": 60.0},
   "vote": {
     "every_seconds": 240.0,

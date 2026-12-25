@@ -112,6 +112,17 @@ cp tools/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
 4. Press `Tab` to show or hide the HUD. The HUD starts hidden by default and
    scrolls when its contents outgrow the window.
 
+### Living Reserve on a server
+
+`docker compose up` runs the reserve as a public service (`server/main.py`): one world with no graphics
+(`scripts/server/reserve_server.gd`), and a page that is also a Telegram Mini App (`web/`). The server does not
+send video. It writes where the animals about the camera are, a few times a second, into small files that never
+change, and each viewer's own device draws them with the game's sprites over the game's map - so a viewer costs
+about a kilobyte a second, and any cache can stand in between. The map's tiles are drawn by the game's own shaders
+now and then (`scripts/server/map_shots.gd`). Viewers vote, back a species and take wards as in the chats; for
+Telegram Stars they order a power (`reserve.json` `donations`, `DonationDesk`): it waits its turn, never finishes
+a species, and is refunded when it cannot be carried out. `.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`.
+
 ### Living Reserve (stream)
 
 «Трансляция» in the start menu (or `Godot --path . -- --reserve`) starts the living reserve: a

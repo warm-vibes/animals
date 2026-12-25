@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Живой остров</title>
+<meta name="description" content="Олени, лисы и волки живут сами. Зрители меняют их мир.">
+<meta name="theme-color" content="#2b3a1c">
+<link rel="stylesheet" href="/assets/app.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<canvas id="world" aria-label="Живой остров, прямой эфир"></canvas>
+<header>
+  <div id="counts" class="counts"></div>
+  <div class="line"><span id="live" class="live">эфир</span><span id="sky"></span></div>
+</header>
+<div id="caption" class="caption" hidden></div>
+<div id="banner" class="banner" hidden></div>
+<div id="card" class="card" hidden></div>
+<footer>
+  <div id="queue" class="queue" hidden></div>
+  <div id="vote" class="vote"></div>
+  <div id="menu" class="menu"></div>
+</footer>
+<div id="sheet" class="sheet" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<div id="wait" class="wait">Остров просыпается…</div>
+<script src="/assets/app.js"></script>
+</body>
+</html>
