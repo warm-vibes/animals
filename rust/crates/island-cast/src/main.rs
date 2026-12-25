@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::Notify;
 
 /// How long pages still being answered are waited for once the server is told to stop, and how long the world
 /// is given to save itself: together well inside the ten seconds a container has before it is killed.
@@ -38,6 +40,35 @@ impl Drop for Watch {
             eprintln!("world: its thread ended; the server stops, to be started again");
             std::process::exit(1);
         }
+    }
+}
+
+/// Held by a thread the server can live without for a moment, the video's and the preview's. Should it fall, no
+/// one would know: the page and the health check go on answering while the video stays dark. The server is told
+/// to stop instead, as a signal tells it, so that the world is saved first; it then ends with an error and is
+/// started again. A thread that only returns (its pictures or its font are not there, as on a preview without
+/// them) is no fall: that is said in the log and the rest of the server goes on.
+struct Side(&'static str, Arc<Notify>);
+
+impl Drop for Side {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}: its thread fell; the server stops, to be started again", self.0);
+            // Kept until it is waited for, so a fall before the server listens is not lost.
+            self.1.notify_one();
+        } else {
+            eprintln!("{}: its thread ended and is not started again; the rest of the server goes on", self.0);
+        }
+    }
+}
+
+/// A signal of this kind, once; never when it cannot be listened for.
+async fn signalled(kind: SignalKind) {
+    match signal(kind) {
+        Ok(mut heard) => {
+            heard.recv().await;
+        }
+        Err(_) => std::future::pending().await,
     }
 }
 
@@ -82,6 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");
     }
     let app = Arc::new(app);
+    let fallen = Arc::new(Notify::new());
     let world = {
         let (hub, data) = (hub.clone(), data.clone());
         std::thread::Builder::new().name("world".into()).spawn(move || {
@@ -90,15 +122,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         })?
     };
     {
-        let (hub, data, game, book, origin) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone());
+        let (hub, data, game, book, origin, fallen) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone(), fallen.clone());
         // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
         // word with Telegram, which is later than this.
         let invite = move || book.get("bot").filter(|name| !name.is_empty()).map_or_else(|| origin.clone(), |name| format!("https://t.me/{name}"));
-        std::thread::Builder::new().name("video".into()).spawn(move || video::run(&hub, &data, &game, &invite))?;
+        std::thread::Builder::new().name("video".into()).spawn(move || {
+            let _side = Side("video", fallen);
+            video::run(&hub, &data, &game, &invite);
+        })?;
     }
     {
-        let (app, game) = (app.clone(), game.clone());
-        std::thread::Builder::new().name("preview".into()).spawn(move || web::keep_preview(&app, &game))?;
+        let (app, game, fallen) = (app.clone(), game.clone(), fallen.clone());
+        std::thread::Builder::new().name("preview".into()).spawn(move || {
+            let _side = Side("preview", fallen);
+            web::keep_preview(&app, &game);
+        })?;
     }
     let port: u16 = var("PORT", "3000").parse()?;
     let fell = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
@@ -110,22 +148,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         let stop = {
             let (hub, fell) = (hub.clone(), fell.clone());
             async move {
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-                let asked = async {
-                    match term.as_mut() {
-                        Some(term) => {
-                            term.recv().await;
-                        }
-                        None => std::future::pending().await,
-                    }
-                };
-                // Money is taken and given back on these two tasks. Should either fall, the server stops with an
-                // error and is started again, not left running with payments unanswered. The bot's task ends
-                // by itself only when there is no token, which is no fall.
+                // Money is taken and given back on these two tasks. Should either fall, or the video's or the
+                // preview's thread, the server stops with an error and is started again, not left running with
+                // payments unanswered or the video dark. The bot's task ends by itself only when there is no
+                // token, which is no fall. Stopped from a terminal, a preview saves its world as a container
+                // told to stop does.
                 tokio::select! {
-                    () = asked => {}
+                    () = signalled(SignalKind::terminate()) => {}
+                    () = signalled(SignalKind::interrupt()) => {}
                     Err(_) = &mut speaking => fell.store(true, Ordering::Relaxed),
                     _ = &mut settling => fell.store(true, Ordering::Relaxed),
+                    () = fallen.notified() => fell.store(true, Ordering::Relaxed),
                 }
                 // Raised the moment the server is told to stop, not after the pages are let go: the world's
                 // save must not wait behind them.
@@ -154,7 +187,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     world.join().map_err(|_| "the world fell while it was stopping")?;
     if fell {
-        return Err("the bot's or the orders' task fell".into());
+        return Err("a part of the server fell: the bot, the orders, the video or the preview".into());
     }
     Ok(())
 }

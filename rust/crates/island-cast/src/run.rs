@@ -204,7 +204,11 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
                 world.cast(power, kind, &by, director.focus()).map_err(|refused| format!("{refused:?}"))
             };
             if done.is_ok() {
-                world.last_order = order;
+                // A cast under no name is not remembered: it must not wipe the name of the paid order before it,
+                // which may yet be asked for again.
+                if !order.is_empty() {
+                    world.last_order = order;
+                }
                 if !save(world, data) {
                     // Left without an answer: whoever asked asks again, and only the save is tried again.
                     return;
@@ -363,10 +367,15 @@ mod tests {
             heard.try_recv().ok()
         };
         assert_eq!((carried(&mut world, "b"), carried(&mut world, "a"), carried(&mut world, "")), (Some(true), Some(false), Some(false)));
+        // A cast under no name is carried out and leaves the remembered order as it was.
+        assert_eq!(rain(&mut world, &director, &data, ""), Some(Ok(())));
+        assert_eq!((world.tally.good, world.last_order.as_str(), on_disk(&data).last_order.as_str()), (3, "b", "b"));
+        assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())));
+        assert_eq!(world.tally.good, 3, "so the order before it is still not cast twice");
         // A refusal changes nothing and is answered at once.
         world.ended = true;
         assert_eq!(rain(&mut world, &director, &data, "c"), Some(Err("ended".to_owned())));
-        assert_eq!((world.last_order.as_str(), world.tally.good), ("b", 2));
+        assert_eq!((world.last_order.as_str(), world.tally.good), ("b", 3));
         assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())), "what was done before the end is still done");
         let mut next = after(&mut world, 8);
         assert_eq!((next.number, next.tally.good), (2, 0));

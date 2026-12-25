@@ -155,17 +155,19 @@ impl Book {
         })
     }
 
-    /// Closes an order. False when that could not be written: the order is then as it was, and whoever closes
-    /// it must not go on as if it were closed.
+    /// Closes an order. None when that could not be written: the order is then as it was, and whoever closes it
+    /// must not go on as if it were closed. False when the book has no such order, which waiting does not mend:
+    /// a person took the row away.
     #[must_use]
-    pub fn close(&self, id: &str, state: &str, reason: &str) -> bool {
-        self.with(|db| db.execute("UPDATE orders SET state=?1, settled=?2, reason=?3 WHERE id=?4", params![state, unix() as f64, reason, id])) == Some(1)
+    pub fn close(&self, id: &str, state: &str, reason: &str) -> Option<bool> {
+        self.with(|db| db.execute("UPDATE orders SET state=?1, settled=?2, reason=?3 WHERE id=?4", params![state, unix() as f64, reason, id])).map(|rows| rows > 0)
     }
 
-    /// Marks an order's stars as given back, the reason it was refused kept. False when not written.
+    /// Marks an order's stars as given back, the reason it was refused kept. None when not written, false when
+    /// the book has no such order.
     #[must_use]
-    pub fn given_back(&self, id: &str) -> bool {
-        self.with(|db| db.execute("UPDATE orders SET state='refunded', settled=?1 WHERE id=?2", params![unix() as f64, id])) == Some(1)
+    pub fn given_back(&self, id: &str) -> Option<bool> {
+        self.with(|db| db.execute("UPDATE orders SET state='refunded', settled=?1 WHERE id=?2", params![unix() as f64, id])).map(|rows| rows > 0)
     }
 
     /// Why an order was refused, as it was written when it was.
@@ -268,6 +270,12 @@ const fn why(refused: &str) -> &'static str {
 /// made and again before its payment is let through, so that stars are not taken only to be given back.
 #[must_use]
 pub fn unfit(now: &Now, power: Power, kind: Option<Kind>) -> Option<&'static str> {
+    // Until the world has told of itself for the first time its counts are all nought, and nought is not "gone":
+    // nothing is known against the power yet. A payment is not let through on that, `refusal` asks for a world
+    // heard of lately first.
+    if now.at <= 0.0 {
+        return None;
+    }
     if now.ended {
         return Some("Этот мир погиб. Новый начнётся через полминуты");
     }
@@ -290,14 +298,27 @@ fn refusal(now: &Now, at: u64, order: Option<&Unpaid>, currency: &Value, amount:
     unfit(now, power, order.kind.and_then(|k| Kind::of(usize::from(k))))
 }
 
-/// Writes an order's new state and does not go on until it is written. Nothing else is settled meanwhile, which
-/// is the safe way round: with a book that takes no writes, a next pass would find the order as it was and
-/// carry it out, or tell of it, again.
-async fn close(book: &Book, id: &str, state: &str, reason: &str) {
-    while !book.close(id, state, reason) {
-        eprintln!("order {id}: '{state}' could not be written; nothing else is settled until it is");
-        tokio::time::sleep(BOOK_WAIT).await;
+/// Does a write of an order's state over until the book takes it. Nothing else is settled meanwhile, which is
+/// the safe way round: with a book that takes no writes, a next pass would find the order as it was and carry it
+/// out, or tell of it, again. An order no longer in the book is not waited for: no later try would find it.
+async fn written(id: &str, state: &str, write: impl Fn() -> Option<bool>) {
+    loop {
+        match write() {
+            Some(true) => return,
+            Some(false) => {
+                eprintln!("order {id}: it is no longer in the book, so '{state}' is written nowhere; it is passed by");
+                return;
+            }
+            None => {
+                eprintln!("order {id}: '{state}' could not be written; nothing else is settled until it is");
+                tokio::time::sleep(BOOK_WAIT).await;
+            }
+        }
     }
+}
+
+async fn close(book: &Book, id: &str, state: &str, reason: &str) {
+    written(id, state, || book.close(id, state, reason)).await;
 }
 
 /// A power asked of the world and not answered yet.
@@ -340,23 +361,23 @@ async fn hear(book: &Book, mut asked: Asked) -> Heard {
     }
 }
 
-/// An order the world was asked for `TRIES` times with no answer written down: most likely it brings the world
-/// down. The world is asked only whether it carried it out; if not, the stars go back. False when the world
-/// did not say.
-async fn give_up(hub: &Hub, book: &Book, order: &Order) -> bool {
+/// An order that is not to be asked of the world again: asked for `TRIES` times with no answer written down
+/// (most likely it brings the world down), or asked for once and since made unreadable. The world is asked only
+/// whether it carried it out; if not, the stars go back. False when the world did not say.
+async fn give_up(hub: &Hub, book: &Book, id: &str, why: &str) -> bool {
     let (reply, answer) = oneshot::channel();
-    if !hub.send(Ask::Carried { order: order.id.clone(), reply }) {
+    if !hub.send(Ask::Carried { order: id.to_owned(), reply }) {
         return false;
     }
     match tokio::time::timeout(WORLD_WAIT, answer).await {
         Ok(Ok(true)) => {
-            close(book, &order.id, "done", "").await;
-            println!("order done {} {}", order.id, order.power);
+            close(book, id, "done", "").await;
+            println!("order done {id}");
             true
         }
         Ok(Ok(false)) => {
-            eprintln!("order {}: asked of the world {TRIES} times and never answered; its stars go back", order.id);
-            close(book, &order.id, "back", "late").await;
+            eprintln!("order {id}: {why}, and the world did not carry it out; its stars go back");
+            close(book, id, "back", "late").await;
             true
         }
         _ => false,
@@ -396,13 +417,18 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
                 return;
             }
             Some(0) => {
-                // The order asked for before goes first whenever it can be read, so this is a row a person has
-                // to look at: nothing is cast past it, since the world could then carry it out twice.
-                eprintln!("order {}: waits behind an order asked of the world before it and still open", order.id);
+                // The order asked for before goes first whenever it can be read, so the one in the way is a row
+                // that no longer can be. Nothing is cast past it while it is open, since the world remembers one
+                // order only; and it is not left to hold every later order up for ever: closed by what the world
+                // says of it, it stands in nobody's way, and unreadable still, it waits for a person. The order
+                // that met it has its turn on the next pass.
+                if let Some(before) = book.begun() {
+                    let _ = give_up(hub, book, &before, "it was asked of the world and can no longer be read").await;
+                }
                 return;
             }
             Some(tries) if tries > TRIES => {
-                if !give_up(hub, book, &order).await {
+                if !give_up(hub, book, &order.id, "it was asked of the world again and again and never answered").await {
                     return;
                 }
                 continue;
@@ -441,9 +467,10 @@ fn retry_after(said: &str) -> Option<u64> {
 
 /// A giving back did not happen: it is tried again later, each time twice as late, up to an hour (a minute when
 /// Telegram was only out of reach). The order stays owed, since the commonest lasting cause, too few stars on
-/// the bot's balance, mends itself. The admins are told once, on the first refusal.
+/// the bot's balance, mends itself. The admins are told once, on the first refusal that is not a passing one.
 async fn put_off(bot: &Bot, admins: &[i64], owed: &mut HashMap<String, Owed>, order: &Order, said: String) {
-    let passing = matches!(said.as_str(), "timeout" | "network" | "not json");
+    // Being asked to wait is no refusal: after many givings back at once Telegram says so, and then gives back.
+    let passing = matches!(said.as_str(), "timeout" | "network" | "not json") || retry_after(&said).is_some();
     let debt = owed.entry(order.id.clone()).or_insert_with(|| Owed { next: Instant::now(), wait: Duration::from_millis(500), said: String::new(), told: false });
     debt.wait = (debt.wait * 2).min(if passing { MINUTE } else { HOUR }).max(Duration::from_secs(retry_after(&said).unwrap_or(0)));
     debt.next = Instant::now() + debt.wait;
@@ -452,10 +479,13 @@ async fn put_off(bot: &Bot, admins: &[i64], owed: &mut HashMap<String, Owed>, or
         debt.said.clone_from(&said);
     }
     if !passing && !debt.told {
-        debt.told = true;
         let text = format!("Не получается вернуть звёзды: заказ {}, зритель {}, {} ⭐.\nTelegram: {said}\nПробую снова сам, всё реже, пока не получится.", order.id, order.uid, order.stars);
+        // Told only when the word reached someone: if it reached no admin, it is said again with the next try.
         for admin in admins {
-            let _ = bot.call("sendMessage", json!({"chat_id": admin, "text": text}), 10).await;
+            match bot.call("sendMessage", json!({"chat_id": admin, "text": text}), 10).await {
+                Ok(_) => debt.told = true,
+                Err(why_not) => eprintln!("refund {}: the admin {admin} could not be told: {why_not}", order.id),
+            }
         }
     }
 }
@@ -484,11 +514,8 @@ async fn give_back(book: &Book, bot: &Bot, admins: &[i64], owed: &mut HashMap<St
         }
         owed.remove(&order.id);
         // Written before the payer is told, and not passed until it is: the word goes out once, not each second.
-        while !book.given_back(&order.id) {
-            eprintln!("order {}: given back, and that could not be written; nothing else is settled until it is", order.id);
-            tokio::time::sleep(BOOK_WAIT).await;
-        }
         let reason = book.reason(&order.id);
+        written(&order.id, "refunded", || book.given_back(&order.id)).await;
         println!("order given back {} {reason}", order.id);
         let text = format!("Звёзды вернулись: {} ⭐. Сила не сработала: {}.", order.stars, why(&reason));
         let _ = bot.call("sendMessage", json!({"chat_id": order.uid, "text": text}), 20).await;
@@ -521,7 +548,7 @@ const TERMS: &str = "Звёзды меняют только игру: погод
 /// crowd writing to the bot must not grow a queue without end.
 const GREETINGS: usize = 256;
 const GREETERS: usize = 6;
-/// One chat is answered this often at most.
+/// One chat is greeted this often at most.
 const GREET_EVERY: Duration = Duration::from_secs(5);
 
 /// Writes down a payment Telegram tells of. False when it could not be written: Telegram must then not be told
@@ -624,16 +651,21 @@ pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String) {
             } else if message["chat"]["type"] == "private" {
                 let text = message["text"].as_str().unwrap_or_default();
                 let chat = message["chat"]["id"].as_i64().unwrap_or(0);
-                let words = if text.starts_with("/terms") || text.starts_with("/paysupport") {
+                greeted.retain(|_, at| at.elapsed() < GREET_EVERY);
+                // The terms and the word on payments are asked for by name and always answered: Telegram expects
+                // that of a bot that takes stars. Only a greeting is held to one a chat in a while.
+                let terms = text.starts_with("/terms") || text.starts_with("/paysupport");
+                let words = if terms {
                     Some(json!({"chat_id": chat, "text": TERMS}))
                 } else {
-                    (!text.is_empty()).then(|| json!({"chat_id": chat, "text": HELLO, "reply_markup": button}))
+                    (!text.is_empty() && !greeted.contains_key(&chat)).then(|| json!({"chat_id": chat, "text": HELLO, "reply_markup": button}))
                 };
-                greeted.retain(|_, at| at.elapsed() < GREET_EVERY);
                 // Said on a task of its own and never waited for here: a crowd saying hello must not stand
                 // between a payment's question and its answer.
-                if let (Some(words), false, Ok(place)) = (words, greeted.contains_key(&chat), waiting.clone().try_acquire_owned()) {
-                    greeted.insert(chat, Instant::now());
+                if let (Some(words), Ok(place)) = (words, waiting.clone().try_acquire_owned()) {
+                    if !terms {
+                        greeted.insert(chat, Instant::now());
+                    }
                     let (bot, sending) = (bot.clone(), sending.clone());
                     tokio::spawn(async move {
                         let _place = place;
@@ -702,7 +734,7 @@ mod tests {
         assert_eq!(book.paid("a", 7, "charge-1", 25), Some(Paid::Fresh));
         assert_eq!(book.unpaid("a"), None);
         assert_eq!(book.in_state("paid").len(), 2);
-        assert!(book.close("a", "done", "") && book.close("g", "done", "") && !book.close("nobody", "done", ""));
+        assert_eq!((book.close("a", "done", ""), book.close("g", "done", ""), book.close("nobody", "done", "")), (Some(true), Some(true), Some(false)));
         assert_eq!(book.earned(), (25, 1), "gifts earn nothing");
         assert!(book.set("offset", "5") && book.set("offset", "6"));
         assert_eq!(book.get("offset").as_deref(), Some("6"));
@@ -728,7 +760,7 @@ mod tests {
         // The earlier server reads these columns as text: none may be NULL in a row made here.
         let nulls: i64 = book.with(|db| db.query_row("SELECT COUNT(*) FROM orders WHERE name IS NULL OR power IS NULL OR species IS NULL OR reason IS NULL AND state='back'", [], |row| row.get(0))).expect("a count");
         assert_eq!(nulls, 0);
-        assert!(book.given_back("a:c2"));
+        assert_eq!((book.given_back("a:c2"), book.given_back("nobody")), (Some(true), Some(false)));
         assert_eq!((state(&book, "a:c2").as_str(), book.reason("a:c2").as_str()), ("refunded", "twice"));
         assert_eq!(book.earned(), (0, 0), "nothing given back was earned");
     }
@@ -744,7 +776,8 @@ mod tests {
         assert!(book.unpaid("a").is_some(), "it reads");
         assert_eq!(book.paid("a", 7, "c1", 25), None, "not written is not 'paid before'");
         assert!(!payment(&book, &message, &paid), "so Telegram is not told it was taken");
-        assert!(!book.close("a", "done", "") && !book.given_back("a") && !book.set("offset", "9") && !book.make(&order("b", false)));
+        assert_eq!((book.close("a", "done", ""), book.given_back("a")), (None, None), "not written is not 'no such order'");
+        assert!(!book.set("offset", "9") && !book.make(&order("b", false)));
         assert_eq!(book.begin("a"), None, "and the world is not asked");
         assert_eq!(state(&book, "a"), "new");
         sql(&book, "PRAGMA query_only=OFF");
@@ -786,7 +819,7 @@ mod tests {
         assert_eq!((book.begin("a"), book.begin("a")), (Some(1), Some(2)));
         assert_eq!(book.begin("b"), Some(0), "not while the one before it is open");
         assert_eq!(book.begun().as_deref(), Some("a"));
-        assert!(book.close("a", "done", ""));
+        assert_eq!(book.close("a", "done", ""), Some(true));
         assert_eq!((book.begin("b"), book.begun().as_deref()), (Some(1), Some("b")));
     }
 
@@ -807,6 +840,8 @@ mod tests {
         assert!(refusal(&now, 1005, Some(&litter(1)), &xtr, &json!(60)).is_some(), "no foxes left");
         assert_eq!(unfit(&now, Power::Ark, Kind::of(1)), None, "an ark is for a kind that is gone");
         assert!(unfit(&now, Power::Plague, Kind::of(1)).is_some());
+        assert_eq!(unfit(&Now::default(), Power::Plague, Kind::of(1)), None, "a world not heard of yet is not an empty one");
+        assert!(refusal(&Now::default(), 1005, Some(&litter(1)), &xtr, &json!(60)).is_some(), "but no payment is let through on it");
         assert_eq!((retry_after("Too Many Requests: retry after 35"), retry_after("Bad Request: CHARGE_ID_INVALID")), (Some(35), None));
     }
 
@@ -876,6 +911,28 @@ mod tests {
         assert_eq!((state(&book, "bad").as_str(), book.reason("bad").as_str()), ("back", "late"), "the world did not carry it out: its stars go back");
         assert_eq!(state(&book, "good"), "done", "and the next has its turn");
         assert_eq!(cast.try_iter().collect::<Vec<_>>(), ["good"]);
+    }
+
+    #[test]
+    fn an_order_gone_from_the_book_or_no_longer_readable_holds_no_other_up() {
+        let book = book("gone");
+        assert!(book.make(&order("a", true)) && book.make(&order("b", true)) && book.make(&order("c", true)));
+        sql(&book, "UPDATE orders SET paid=1 WHERE id='a'; UPDATE orders SET paid=2 WHERE id='b'; UPDATE orders SET paid=3 WHERE id='c'");
+        // A row taken away by hand while it is being settled: closing it finds nothing, and does not wait.
+        sql(&book, "DELETE FROM orders WHERE id='a'");
+        wait(close(&book, "a", "done", ""));
+        wait(written("a", "refunded", || book.given_back("a")));
+        // An order asked of the world, then made unreadable by hand before its answer was written.
+        assert_eq!(book.begin("b"), Some(1));
+        sql(&book, "UPDATE orders SET stars=NULL WHERE id='b'");
+        let (hub, cast) = world(|_| Some(Ok(())));
+        let mut waiting = None;
+        wait(carry_out(&hub, &book, &mut waiting));
+        assert_eq!((state(&book, "b").as_str(), book.reason("b").as_str(), state(&book, "c").as_str()), ("back", "late", "paid"), "the world did not carry it out: it is closed, not cast");
+        wait(carry_out(&hub, &book, &mut waiting));
+        assert_eq!(state(&book, "c"), "done", "and the order behind it has its turn");
+        assert_eq!(cast.try_iter().collect::<Vec<_>>(), ["c"]);
+        assert!(book.in_state("back").is_empty(), "what cannot be read is given back by a person, not by itself");
     }
 
     #[test]
