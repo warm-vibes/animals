@@ -90,7 +90,7 @@ fn ffmpeg(hls: &Path, targets: &[String], sound: u16) -> std::io::Result<Child> 
 }
 
 /// Makes video for as long as the server runs, whenever it is wanted. Never returns.
-pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
+pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String) {
     let hls: PathBuf = data.join("hls");
     let (art, mut pen) = match (art::load(game), art::pen()) {
         (Ok(art), Ok(pen)) => (art, pen),
@@ -99,7 +99,6 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
             return;
         }
     };
-    let address = invite.trim_start_matches("https://").to_owned();
     loop {
         if !hub.tv_wanted() {
             hub.tv_on.store(0, Ordering::Relaxed);
@@ -147,7 +146,9 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
         let mut line = Timeline::default();
         let mut scene = Scene::new(0);
         let mut frame = Frame::new(SIZE.0, SIZE.1);
-        let mut words = Words { invite: address.clone(), code: art::code(invite), ..Words::default() };
+        // Where a viewer is sent is asked for each time video starts: the bot's name may have come, or changed, since.
+        let invite = invite();
+        let mut words = Words { invite: invite.trim_start_matches("https://").to_owned(), code: Some(invite.as_str()).filter(|address| !address.is_empty()).and_then(art::code), ..Words::default() };
         let (mut seen, mut head, mut frames) = (0, 0.0_f32, 0_u64);
         let begun = Instant::now();
         let step = 1.0 / RATE as f32;

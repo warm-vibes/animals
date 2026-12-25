@@ -243,6 +243,10 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             if gift && !admin {
                 return say(StatusCode::FORBIDDEN, "Только для админов");
             }
+            // What the world is sure to refuse is not sold: no stars are taken only to be given back.
+            if let Some(why) = app.hub.now.read().ok().and_then(|now| crate::pay::unfit(&now, power, kind)) {
+                return say(StatusCode::CONFLICT, why);
+            }
             let id = hex::encode(&Sha256::digest(format!("{}{}{:?}", person.id, unix(), std::time::Instant::now()))[..8]);
             let order = Order { id: id.clone(), uid: person.id, name: person.name, power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars: power.stars(), gift, charge: None };
             if !app.book.make(&order) {
