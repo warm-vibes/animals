@@ -45,7 +45,11 @@ const TARGETS: usize = 6;
 const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 4] = ["assets/app.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
+const PAGE: [&str; 20] = [
+    "assets/app.js", "assets/core.js", "assets/pixel.js", "assets/view.js", "assets/feed.js", "assets/sound.js", "assets/tg.js", "assets/door.js", "assets/sheet.js",
+    "assets/hud.js", "assets/animal.js", "assets/camera.js", "assets/deck.js", "assets/offers.js", "assets/auction.js", "assets/patrons.js", "assets/admin.js",
+    "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm",
+];
 
 /// An invoice a viewer asked for and has not paid yet.
 struct Bill {

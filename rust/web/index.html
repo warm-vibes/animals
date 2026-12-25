@@ -15,35 +15,104 @@
 <meta property="og:url" content="{origin}/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/assets/app.css">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="modulepreload" href="/assets/island_web.js">
+<link rel="preload" href="/assets/island_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="modulepreload" href="/assets/core.js">
+<link rel="modulepreload" href="/assets/pixel.js">
+<link rel="modulepreload" href="/assets/view.js">
+<link rel="modulepreload" href="/assets/feed.js">
+<link rel="modulepreload" href="/assets/sound.js">
+<link rel="modulepreload" href="/assets/tg.js">
+<link rel="modulepreload" href="/assets/door.js">
+<link rel="modulepreload" href="/assets/sheet.js">
+<link rel="modulepreload" href="/assets/hud.js">
+<link rel="modulepreload" href="/assets/animal.js">
+<link rel="modulepreload" href="/assets/camera.js">
+<link rel="modulepreload" href="/assets/deck.js">
+<link rel="modulepreload" href="/assets/offers.js">
+<link rel="modulepreload" href="/assets/auction.js">
+<link rel="modulepreload" href="/assets/patrons.js">
+<link rel="modulepreload" href="/assets/admin.js">
+<script defer src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
 <canvas id="world" aria-label="Живой остров, прямой эфир"></canvas>
+<i id="glow" aria-hidden="true"></i>
 <div id="labels" aria-hidden="true"></div>
-<header>
-  <div id="counts" class="counts"></div>
-  <div class="mood" id="mood" role="img" aria-label="Гармония"><i></i><b></b></div>
-  <div class="line"><span id="live" class="live">эфир</span><span id="sky"></span></div>
+
+<header id="top">
+  <div id="counts" class="counts" aria-label="Звери острова: нажми, чтобы болеть за своих"></div>
+  <button id="harmony" class="b3 harmony" aria-label="Гармония острова">
+    <i data-ic="leaf"></i>
+    <span class="rope"><span class="ropeIn"><i id="ropeGood"></i></span><span id="knot"><span class="gem"><canvas id="mood" class="pt"></canvas></span></span></span>
+    <i data-ic="flame"></i>
+  </button>
+  <div class="meta"><canvas id="stage" class="pt" role="presentation"></canvas><span id="live" class="live"><i></i>эфир</span><span id="sky"></span></div>
+  <div id="banner" class="banner" role="status" hidden><i></i><span></span></div>
+  <nav id="railL" class="rail" aria-label="Моё">
+    <button id="ward" class="own" hidden><span id="wardFace" class="face-round"></span><b id="wardLine" hidden></b><small id="wardName"></small></button>
+    <button id="patrons" class="b3 tool gd" aria-label="Чей остров" hidden><i data-ic="crown"></i></button>
+    <button id="admin" class="b3 tool" aria-label="Эфир" hidden><i data-ic="mast"></i><small>Эфир</small></button>
+  </nav>
+  <nav id="railR" class="rail" aria-label="Звук и камера">
+    <button id="sound" class="b3 tool" aria-label="Звук"><i></i></button>
+    <button id="map" class="b3 tool"><i data-ic="map"></i><small>Карта</small></button>
+    <button id="back" class="b3 tool jd" hidden><i data-ic="back"></i><small>В эфир</small></button>
+    <span id="scale" class="scale" hidden><span id="pips" class="pips"><i></i><i></i><i></i><i></i></span><small id="scaleName"></small></span>
+  </nav>
 </header>
-<div class="side">
-  <button id="sound" aria-label="Музыка">🔇</button>
-  <button id="map">Карта</button>
-  <button id="back" hidden>В эфир</button>
-  <span id="scale" hidden></span>
+
+<div id="bottom">
+  <div id="caption" class="caption" hidden></div>
+  <button id="offer" class="offer" hidden>
+    <span class="dial"><canvas id="offerRing"></canvas><span id="offerFace"></span></span>
+    <span class="words"><small id="offerName"></small><b id="offerLine"></b></span>
+    <span class="tag"><canvas id="offerPrice" class="pt"></canvas></span>
+  </button>
+  <div id="ticker" class="ticker" aria-hidden="true" hidden></div>
+  <footer id="dock">
+    <div id="auction" class="auction" hidden>
+      <button id="bidOpen" aria-label="Торг: выбрать ставку"><i id="bidIcon"></i><span class="words"><b id="bidLot"></b><small id="bidWho"></small></span><span class="sums"><canvas id="bidNow" class="pt"></canvas><canvas id="bidClock" class="pt"></canvas></span></button>
+      <button id="bidRaise" class="b3 gd" aria-label="Перебить ставку"><canvas id="bidVerb" class="pt"></canvas><canvas id="bidNext" class="pt"></canvas></button>
+      <i class="time"><i id="bidFill"></i></i>
+    </div>
+    <div class="faces">
+      <button id="faceGood" class="b3 face jd" aria-label="Спаси: добрые силы"><i data-ic="leaf"></i><span><canvas class="pt" data-t="Спаси" data-s="3" data-narrow="2.5"></canvas><canvas id="priceGood" class="pt"></canvas></span><i class="glint"></i></button>
+      <button id="orb" class="b3 orb" aria-label="Голосование за погоду" aria-expanded="false"><canvas id="voteRing"></canvas><i id="voteIcon"></i><canvas id="voteClock" class="pt"></canvas><small class="free">Голос</small></button>
+      <button id="faceIll" class="b3 face em cx" aria-label="Сожги: силы хаоса"><i data-ic="flame"></i><span><canvas class="pt" data-t="Сожги" data-s="3" data-narrow="2.5"></canvas><canvas id="priceIll" class="pt"></canvas></span><i class="glint"></i></button>
+    </div>
+    <div id="voteFan" class="voteFan"><small>Погода. Голос бесплатный</small><div id="voteChoices"></div></div>
+  </footer>
 </div>
-<div id="banner" class="banner" hidden></div>
-<div id="caption" class="caption" hidden></div>
-<div id="card" class="card" hidden></div>
-<footer>
-  <div id="vote" class="vote"></div>
-  <div class="deeds">
-    <div id="good" class="menu good" aria-label="Добро"></div>
-    <div id="ill" class="menu ill" aria-label="Хаос"></div>
+
+<div id="veil"></div>
+<section id="tray" class="tray" aria-label="Силы">
+  <div class="tabs">
+    <button id="tabGood" class="tab" aria-pressed="true"><i data-ic="leaf"></i><canvas class="pt" data-t="Спаси" data-s="2"></canvas></button>
+    <button id="tabIll" class="tab ill" aria-pressed="false"><i data-ic="flame"></i><canvas class="pt" data-t="Сожги" data-s="2"></canvas></button>
+    <button id="trayShut" class="fold" aria-label="Свернуть"></button>
   </div>
-</footer>
+  <div class="table">
+    <div id="hand" class="hand" aria-label="Колода сил"></div>
+    <div id="picker" class="picker" role="dialog" aria-label="Кому"><button id="pickShut" class="x" aria-label="Назад"></button><b id="pickTitle"></b><div id="pickKinds" class="whoms"></div></div>
+  </div>
+  <p class="note"><b id="noteRank"></b> <span id="noteText"></span></p>
+  <div class="payrow">
+    <button id="free" class="b3 pay" hidden>Даром</button>
+    <button id="pay" class="b3 pay main"><i class="charge"></i><span id="payKind" hidden></span><canvas id="payVerb" class="pt"></canvas><span class="price"><canvas id="payPrice" class="pt"></canvas></span></button>
+  </div>
+</section>
+
+<section id="animal" class="animal" aria-label="Зверь">
+  <button id="animalShut" class="x" aria-label="Закрыть"></button>
+  <div id="animalCard"></div>
+  <div class="words"><b id="animalName"></b><small id="animalKind"></small><ul id="animalStory"></ul><button id="animalAct" class="b3 jd"><b>Опекать</b></button></div>
+</section>
+
 <div id="sheet" class="sheet" hidden></div>
 <div id="toast" class="toast" role="status" hidden></div>
-<div id="wait" class="wait">Остров просыпается…</div>
+<div id="fx" aria-hidden="true"></div>
+<div id="wait" class="wait"><i></i><b>Остров просыпается…</b></div>
 <script type="module" src="/assets/app.js"></script>
 </body>
 </html>
