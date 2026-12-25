@@ -5,6 +5,8 @@ import init, { Viewer } from './island_web.js'
 // A private preview may be tried with no Telegram: its address ends with #dev=<its key>, kept for the next visit.
 let devKey = (location.hash.match(/dev=([\w-]+)/) || [])[1] || ''
 try { if (devKey) { localStorage.setItem('dev', devKey); history.replaceState(null, '', location.pathname) } else devKey = localStorage.getItem('dev') || '' } catch (_) {}
+// The key is read once, as the page opens: its link opened again over an open page is taken as a new visit.
+addEventListener('hashchange', () => { if (/dev=/.test(location.hash)) location.reload() })
 const real = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData ? window.Telegram.WebApp : null
 const tg = real || (devKey ? { initData: `dev:${devKey}`, HapticFeedback: { selectionChanged() {}, notificationOccurred() {} }, openInvoice: (_, then) => then('paid'), ready() {}, expand() {} } : null)
 const $ = id => document.getElementById(id)
@@ -119,7 +121,7 @@ function say(kind, text, extra) {
   clearTimeout(banTimer); banTimer = setTimeout(() => b.hidden = true, 6000)
   if (tg && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
 }
-function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 3400) }
+function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, Math.max(3400, text.length * 70)) }
 
 let team = -1, voted = -1, voteKey = '', built = false, me = {}
 function showState() {
@@ -141,9 +143,17 @@ function showState() {
 }
 
 // ---------------------------------------------------------------- what a viewer may do
+// Telegram signs who the viewer is when the island is opened, and the server takes its word for a day. A page
+// open for longer is refused once (401), and from then on says why at each tap without asking the server again:
+// only opening the island anew brings a fresh signature. The picture and the music need none and go on.
+let stale = ''
 async function post(what, body) {
-  try { const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init: tg ? tg.initData : '', ...body }) }); return await r.json() }
-  catch (e) { return { error: 'Нет связи, попробуй ещё раз' } }
+  if (stale) return { error: stale }
+  try {
+    const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init: tg ? tg.initData : '', ...body }) }), said = await r.json()
+    if (r.status === 401) { stale = said.error || 'Закрой остров и открой его заново'; return { error: stale } }
+    return said
+  } catch (e) { return { error: 'Нет связи, попробуй ещё раз' } }
 }
 function needTelegram() { if (tg) return false; location.href = `https://t.me/${(state && state.bot) || 'animals_reserve_bot'}?start=site`; return true }
 async function ask(what, body) {
@@ -176,11 +186,21 @@ function openItem(it) {
 // Admins: where the video goes, and what the world has earned.
 async function openStreams() {
   const sheet = $('sheet'), box = document.createElement('div'), now = await post('streams', {})
+  if (now.error) return toast(now.error)
   box.innerHTML = '<h2>Эфир</h2><p></p><textarea placeholder="rtmp://a.rtmp.youtube.com/live2/КЛЮЧ&#10;rtmps://live.twitch.tv/app/КЛЮЧ"></textarea>'
   box.children[1].textContent = `Заработано: ${me.earned ? me.earned.stars : 0} ⭐ за ${me.earned ? me.earned.orders : 0} вмешательств. Сейчас видео идёт на: ${(now.targets || []).join(', ') || 'никуда'}. Вставь адреса трансляции с ключом, по одному в строке: видео пойдёт туда сразу. Пустое поле выключает.`
   const save = document.createElement('button'); save.className = 'go'; save.textContent = 'Сохранить'
-  save.onclick = async () => { const r = await post('streams', { targets: box.querySelector('textarea').value.split('\n').map(s => s.trim()).filter(Boolean) }); if (r.error) return toast(r.error); sheet.hidden = true; toast(`Видео идёт на: ${r.targets.join(', ') || 'никуда'}`) }
-  box.append(save); sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
+  save.onclick = async () => {
+    const r = await post('streams', { targets: box.querySelector('textarea').value.split('\n').map(s => s.trim()).filter(Boolean) }); if (r.error) return toast(r.error)
+    // A line that was not taken is named by its number: the server never says a key back.
+    const refused = (r.refused || []).length ? `. Не приняты строки: ${r.refused.join(', ')}. Адрес начинается с rtmp:// или rtmps://, без пробелов и кавычек, адресов не больше шести` : ''
+    sheet.hidden = true; toast(`Видео идёт на: ${r.targets.join(', ') || 'никуда'}${refused}`)
+  }
+  // The player's switch acts at once and by itself: «Сохранить» with an empty field turns the streams off.
+  const open = document.createElement('label'), tick = document.createElement('input'), words = document.createElement('span')
+  open.className = 'check'; tick.type = 'checkbox'; tick.checked = !!now.open; words.textContent = 'Плеер по ссылке /tv/live.m3u8: делать видео и без трансляций, пока его кто-то смотрит'
+  tick.onchange = async () => { const r = await post('streams', { open: tick.checked }); if (r.error) { tick.checked = !tick.checked; return toast(r.error) }; toast(r.open ? 'Плеер открыт' : 'Плеер закрыт') }
+  open.append(tick, words); box.append(save, open); sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
 }
 
 // A drag moves the viewer's own camera, a pinch or the wheel draws it nearer; a tap picks an animal.
@@ -226,9 +246,9 @@ function tap(e) {
 
 if (tg) {
   tg.ready(); tg.expand(); try { tg.disableVerticalSwipes(); tg.setHeaderColor('#1f3d63'); tg.setBackgroundColor('#1f3d63') } catch (e) { /* an older Telegram */ }
-  post('me', {}).then(r => { me = r; if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
+  post('me', {}).then(r => { me = r; if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
 }
-const myId = Math.random().toString(36).slice(2) + Date.now().toString(36)
-const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', body: JSON.stringify({ id: myId }) }).catch(() => {}) }
+const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
+const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId }) }).catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
 readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)

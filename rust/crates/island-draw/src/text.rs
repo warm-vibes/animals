@@ -40,6 +40,12 @@ fn border(mask: &[u8], w: usize, edge: usize) -> (usize, Vec<u8>) {
     (wide, shows.iter().map(|left| ((1.0 - left) * 255.0).round() as u8).collect())
 }
 
+/// A letter's mask. One the font has no shape for is drawn as nothing and takes no room: the font's own stand-in
+/// for it is an empty box, and a name is not to end in boxes.
+fn shape(font: &Font, c: char, size: u32) -> (Metrics, Vec<u8>) {
+    if font.lookup_glyph_index(c) == 0 { (Metrics::default(), Vec::new()) } else { font.rasterize(c, size as f32) }
+}
+
 impl Pen {
     pub fn new(font: &[u8]) -> Result<Self, &'static str> {
         Ok(Self { font: Font::from_bytes(font, FontSettings::default())?, glyphs: HashMap::new(), borders: HashMap::new() })
@@ -50,7 +56,7 @@ impl Pen {
     }
 
     fn glyph(&mut self, c: char, size: u32) -> &(Metrics, Vec<u8>) {
-        self.glyphs.entry((c, size)).or_insert_with(|| self.font.rasterize(c, size as f32))
+        self.glyphs.entry((c, size)).or_insert_with(|| shape(&self.font, c, size))
     }
 
     /// `text` with its middle at `x` and its foot at `y`; `edge` is the dark border's width, 0 for none.
@@ -67,7 +73,7 @@ impl Pen {
     fn edge(&mut self, frame: &mut Frame, text: &str, x: f32, y: f32, size: u32, edge: i32) {
         let mut pen = x;
         for c in text.chars() {
-            let (metrics, mask) = self.glyphs.entry((c, size)).or_insert_with(|| self.font.rasterize(c, size as f32));
+            let (metrics, mask) = self.glyphs.entry((c, size)).or_insert_with(|| shape(&self.font, c, size));
             let (wide, dark) = self.borders.entry((c, size, edge)).or_insert_with(|| border(mask, metrics.width, edge as usize));
             let left = pen.round() as i32 + metrics.xmin - edge;
             let top = y.round() as i32 - metrics.height as i32 - metrics.ymin - edge;

@@ -354,7 +354,7 @@ impl Viewer {
         // What is heard is what is near the camera: a fire far off is silent, and from high up all is fainter.
         let (w, h) = (self.frame.w as f32, self.frame.h as f32);
         let middle = self.view.world(Vec2::new(w / 2.0, h / 2.0));
-        let fire = self.line.fire_near(middle, w.max(h) / self.view.k.max(1e-3) * 0.9) * (self.view.k / 0.3).clamp(0.1, 1.0);
+        let fire = self.line.fire_near(middle, w.max(h) / self.view.k.max(1e-3) * 0.9) * (self.view.k / 0.3).clamp(0.1, 1.0) * 0.3;
         self.music.set(Mood {
             harmony: self.line.mood / 100.0,
             stage: self.line.stage,

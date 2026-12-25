@@ -6,7 +6,7 @@ use island_core::{Kind, Sector};
 use island_world::Power;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
@@ -25,7 +25,12 @@ pub struct Stretch {
 
 /// What a viewer may ask of the world. Each is answered: done or not, and why not.
 pub enum Ask {
-    Cast { power: Power, kind: Option<Kind>, by: String, reply: oneshot::Sender<Result<(), String>> },
+    /// A paid power, under its order's name. Answered only once the world that carried it out is on the disk, and
+    /// asked again under the same name it is not carried out again: an ask left without an answer may be repeated.
+    Cast { order: String, power: Power, kind: Option<Kind>, by: String, reply: oneshot::Sender<Result<(), String>> },
+    /// Whether this order is the one the world carried out last. Left without an answer when it is and the world
+    /// could not be put on the disk.
+    Carried { order: String, reply: oneshot::Sender<bool> },
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
     Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
@@ -59,6 +64,8 @@ pub struct Now {
     pub next_vote: f32,
     pub menu: Vec<Item>,
     pub sectors: usize,
+    /// The world has died and is shown a while before the next begins: nothing can be done to it.
+    pub ended: bool,
 }
 
 pub struct Hub {
@@ -69,10 +76,16 @@ pub struct Hub {
     pub tv_wanted: AtomicU64,
     /// Whether video is being made just now.
     pub tv_on: AtomicU64,
+    /// When a frame of video was last made here, in seconds since 1970.
+    pub tv_at: AtomicU64,
+    /// This server keeps no world and only makes video of another's feed: its health is the video's.
+    pub follower: AtomicBool,
     /// Where else the video goes: stream addresses, as the admins set them.
     pub targets: RwLock<Vec<String>>,
     /// Who is watching, by a number their page made up, and when each was last heard.
     pub watching: Mutex<HashMap<String, u64>>,
+    /// The server has been told to stop: the world saves itself and ends its thread.
+    pub stop: AtomicBool,
 }
 
 #[must_use]
@@ -89,8 +102,11 @@ impl Hub {
             ask: Mutex::new(ask),
             tv_wanted: AtomicU64::new(0),
             tv_on: AtomicU64::new(0),
+            tv_at: AtomicU64::new(0),
+            follower: AtomicBool::new(false),
             targets: RwLock::new(Vec::new()),
             watching: Mutex::new(HashMap::new()),
+            stop: AtomicBool::new(false),
         }
     }
 
@@ -121,16 +137,5 @@ impl Hub {
     #[must_use]
     pub fn tv_wanted(&self) -> bool {
         self.targets.read().is_ok_and(|t| !t.is_empty()) || unix().saturating_sub(self.tv_wanted.load(Ordering::Relaxed)) < 90
-    }
-
-    /// One more sign of life from a page; how many pages are open now.
-    pub fn here(&self, page: &str) -> usize {
-        let now = unix();
-        let Ok(mut watching) = self.watching.lock() else { return 0 };
-        if !page.is_empty() && watching.len() < 200_000 {
-            watching.insert(page.chars().take(24).collect(), now);
-        }
-        watching.retain(|_, at| now.saturating_sub(*at) < 45);
-        watching.len()
     }
 }

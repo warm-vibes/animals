@@ -1,5 +1,5 @@
 //! The world as video, for platforms that carry it to any number of viewers and for a player on our own page:
-//! drawn here thirty times a second and handed to ffmpeg, with the world's own music under it. It runs only
+//! drawn here twenty-five times a second and handed to ffmpeg, with the world's own music under it. It runs only
 //! while someone wants it, and is meant to run for months.
 //!
 //! One ffmpeg, the encoder, makes the video once and writes it as short pieces with a list of them (HLS) into
@@ -9,6 +9,10 @@
 //! started again, at first at once and then less and less often, while the encoder, the page's player and the
 //! other platforms never notice; and a change to the list of platforms starts and stops senders without a
 //! break in the video. The price is that a platform shows the world some six seconds later than the page does.
+//!
+//! The feed may go away for a while, as it does each time the world's own server is started again (`follow`).
+//! The video does not stop for it: the last of the world stays on the screen, the music goes on, a line says
+//! the world is being renewed, and the picture moves again when the feed is back.
 //!
 //! What may hang is watched: the encoder is stopped and started again when it has taken no frame for ten
 //! seconds, a sender when it has sent nothing for thirty or its connection has been still for fifteen.
@@ -39,12 +43,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SIZE: (usize, usize) = (1280, 720);
-const RATE: u32 = 30;
+/// Frames a second: enough for a world of walking animals, and a sixth cheaper to make than thirty.
+const RATE: u32 = 25;
 /// How far behind the newest of the feed the picture runs, in seconds.
 const BEHIND: f64 = 3.0;
 /// The stretches of the feed a new video begins from: the newest six seconds, enough to stand `BEHIND` the
 /// newest. The two minutes kept before them are the past, and are not played.
 const BEGIN: u64 = 3;
+/// A picture that has fallen this many seconds behind the newest (the feed was away and came back whole, or no
+/// frame was taken for a time) goes straight to where it should be, and does not hurry through what it missed.
+const LOST: f64 = 9.0;
+/// The feed is away when a stretch is this late, and viewers are told so in these words.
+const AWAY: Duration = Duration::from_secs(4);
+const AWAY_SAID: &str = "Мир обновляется…";
 /// Samples of sound to a frame of picture, a side.
 const SAMPLES: usize = (island_sound::RATE / RATE) as usize;
 
@@ -101,10 +112,13 @@ fn let_in(door: &TcpListener) -> Option<TcpStream> {
     None
 }
 
+/// How much of a fire's sound is let through until it has a sound worth hearing.
+const FIRE_HEARD: f32 = 0.3;
+
 /// What the music should know of the world just now, heard from where the camera is: a fire far off is silent.
 fn mood_of(line: &Timeline, camera: Option<(island_core::Vec2, f32)>) -> Mood {
     let sky = &line.sky;
-    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0));
+    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0) * FIRE_HEARD);
     Mood {
         harmony: line.mood / 100.0,
         stage: line.stage,
@@ -199,6 +213,8 @@ fn encoder(hls: &Path, sound: u16) -> Command {
     let size = format!("{}x{}", SIZE.0, SIZE.1);
     let rate = RATE.to_string();
     let gop = (RATE * 2).to_string();
+    // The server is shared and has no graphics card: the cheapest encoding unless told otherwise (`X264_PRESET`).
+    let preset = std::env::var("X264_PRESET").unwrap_or_else(|_| "ultrafast".to_owned());
     let mut command = clean("ffmpeg");
     command
         // The sound is the first input: ffmpeg opens its inputs in turn, and it would wait at the picture's pipe
@@ -208,7 +224,7 @@ fn encoder(hls: &Path, sound: u16) -> Command {
         // No more than eight frames wait inside ffmpeg: each is 3.7 MB, and what it cannot take we do not owe it.
         .args(["-thread_queue_size", "8", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"])
         .args(["-map", "1:v", "-map", "0:a", "-vf", COLOUR, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"])
+        .args(["-c:v", "libx264", "-preset", &preset, "-tune", "zerolatency", "-pix_fmt", "yuv420p"])
         .args(["-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k", "-g", &gop, "-keyint_min", &gop, "-sc_threshold", "0", "-threads", "2"])
         .args(["-c:a", "aac", "-b:a", "128k", "-f", "hls", "-hls_time", "2", "-hls_list_size", "6"])
         .args(["-hls_flags", "delete_segments+independent_segments", "-hls_start_number_source", "epoch", "-hls_segment_filename"])
@@ -473,28 +489,31 @@ struct Reel {
     seen: u64,
     head: f64,
     placed: bool,
+    /// When the next stretch should be here: the last one's length after it came.
+    due: Instant,
 }
 
 impl Reel {
     /// Begins at the newest of what the hub keeps: the two minutes before are the past.
     fn new(hub: &Hub) -> Self {
         let seen = hub.after(0).last().map_or(0, |newest| newest.n.saturating_sub(BEGIN));
-        Self { line: Timeline::default(), seen, head: 0.0, placed: false }
+        Self { line: Timeline::default(), seen, head: 0.0, placed: false, due: Instant::now() }
     }
 
-    /// Lays what the world has made since the last time. The first time anything is laid the picture is put
-    /// `BEHIND` the newest, and what the camera was then on is given back to be said; the news and blows from
-    /// before that moment are old, and are dropped.
+    /// Lays what the world has made since the last time. The first time anything is laid, and again should the
+    /// picture be `LOST` behind, it is put `BEHIND` the newest, and what the camera was then on is given back to
+    /// be said; the news and blows from before that moment are old, and are dropped.
     fn take(&mut self, hub: &Hub) -> Option<(String, f32)> {
         for stretch in hub.after(self.seen) {
             self.seen = stretch.n;
+            self.due = Instant::now() + Duration::from_secs_f32(stretch.beat.long.clamp(0.0, 60.0));
             let patches: Vec<_> = stretch.patches.iter().map(|(sector, patch)| (*sector, patch)).collect();
             if self.line.lay(&stretch.beat, &patches) {
                 // Another world: its timeline has begun again from nothing.
                 self.head = (self.line.laid - BEHIND).max(0.0);
             }
         }
-        if self.placed || self.line.looks.is_empty() {
+        if self.line.looks.is_empty() || (self.placed && self.line.laid - self.head < LOST) {
             return None;
         }
         self.placed = true;
@@ -504,6 +523,12 @@ impl Reel {
             Said::Caption { text, seconds, .. } => Some((text, seconds)),
             Said::News { .. } => None,
         })
+    }
+
+    /// Whether nothing has come of the feed for so long that it must be away. The picture has by then come to the
+    /// end of what is laid and stands there.
+    fn away(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.due) > AWAY
     }
 
     /// One frame on: the world's own pace, nudged to stay the same way behind it.
@@ -562,7 +587,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
     let mut reel = Reel::new(hub);
     let mut scene = Scene::new(0);
     let mut frame = Frame::new(SIZE.0, SIZE.1);
-    let mut words = Words { invite: invite.trim_start_matches("https://").to_owned(), code: art::code(invite), ..Words::default() };
+    let mut words = Words { invite: invite.trim_start_matches("https://").to_owned(), code: Some(invite).filter(|address| !address.is_empty()).and_then(art::code), ..Words::default() };
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
     loop {
@@ -595,6 +620,11 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
             scene.strike();
             music.sting(Sting::Boom);
         }
+        let away = reel.away(Instant::now());
+        if away {
+            // Said anew every frame, so that it goes within half a second of the feed's return.
+            words.caption = Some((AWAY_SAID.to_owned(), 0.5));
+        }
         let camera = reel.line.camera(reel.head);
         music.set(mood_of(&reel.line, camera));
         music.render(&mut samples);
@@ -607,6 +637,10 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
             let view = View::of(at, zoom, SIZE.0, SIZE.1);
             let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, 3);
             hud::draw(&mut frame, &reel.line, art, &words, &drawn.labels, pen);
+        } else if away {
+            // Nothing of the world has come since the video began: there is only the word to show.
+            frame.rect(0, 0, SIZE.0 as i32, SIZE.1 as i32, [18, 24, 32, 255]);
+            pen.middle(&mut frame, AWAY_SAID, SIZE.0 as f32 / 2.0, SIZE.1 as f32 / 2.0, 34, [255; 4], 2);
         }
         // Where the video hangs if ffmpeg does: the watcher then stops ffmpeg, and this fails.
         if pipe.write_all(frame.bytes()).is_err() {
@@ -614,6 +648,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
             break;
         }
         taken.store(since.elapsed().as_millis() as u64, Ordering::Relaxed);
+        hub.tv_at.store(crate::hub::unix(), Ordering::Relaxed);
         frames += 1;
         let (wait, late) = wait_for(&mut begun, frames, Instant::now());
         let_go += late;
@@ -645,7 +680,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
 }
 
 /// Makes video for as long as the server runs, whenever it is wanted. Never returns.
-pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
+pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String) {
     let hls: PathBuf = data.join("hls");
     // Pieces left by an earlier run of the server are not this one's video.
     let _ = std::fs::remove_dir_all(&hls);
@@ -668,7 +703,8 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &str) {
             continue;
         }
         let began = Instant::now();
-        show(hub, &hls, &art, &mut pen, invite, private);
+        // Where a viewer is sent is asked for each time video starts: the bot's name may have come, or changed, since.
+        show(hub, &hls, &art, &mut pen, &invite(), private);
         hub.tv_on.store(0, Ordering::Relaxed);
         // A player that comes now must be told to wait, not handed the list of a video that has ended.
         let _ = std::fs::remove_dir_all(&hls);
@@ -780,18 +816,20 @@ mod tests {
     fn a_frame_far_too_late_is_let_go_and_not_made_up() {
         let start = Instant::now();
         let mut begun = start;
-        // On time: the thirtieth frame is due a second in.
-        assert_eq!(wait_for(&mut begun, 30, start + Duration::from_millis(900)), (Duration::from_millis(100), Duration::ZERO));
+        let second = u64::from(RATE);
+        // On time: a second's worth of frames is due a second in.
+        assert_eq!(wait_for(&mut begun, second, start + Duration::from_millis(900)), (Duration::from_millis(100), Duration::ZERO));
         // A little late is made up: no wait, nothing let go.
-        assert_eq!(wait_for(&mut begun, 30, start + Duration::from_millis(1300)), (Duration::ZERO, Duration::ZERO));
+        assert_eq!(wait_for(&mut begun, second, start + Duration::from_millis(1300)), (Duration::ZERO, Duration::ZERO));
         assert_eq!(begun, start);
         // A minute's stall: the minute is let go.
         let after = start + Duration::from_secs(61);
-        assert_eq!(wait_for(&mut begun, 30, after), (Duration::ZERO, Duration::from_secs(60)));
-        // And the next frame waits its thirtieth of a second, where before the 1800 frames missed would have
-        // been drawn and encoded without a pause.
-        let (wait, late) = wait_for(&mut begun, 31, after + Duration::from_millis(3));
-        assert!(wait > Duration::from_millis(25) && wait < Duration::from_millis(34) && late.is_zero(), "{wait:?}");
+        assert_eq!(wait_for(&mut begun, second, after), (Duration::ZERO, Duration::from_secs(60)));
+        // And the next frame waits its own time, where before the minute of frames missed would have been drawn
+        // and encoded without a pause.
+        let (wait, late) = wait_for(&mut begun, second + 1, after + Duration::from_millis(3));
+        let whole = Duration::from_secs_f64(1.0 / f64::from(RATE));
+        assert!(wait > whole - Duration::from_millis(5) && wait < whole && late.is_zero(), "{wait:?}");
     }
 
     fn stretch(n: u64, number: u32) -> Stretch {
@@ -849,6 +887,49 @@ mod tests {
         empty.push(stretch(1, 1));
         reel.take(&empty);
         assert_eq!((reel.line.laid, reel.head), (2.0, 0.0));
+    }
+
+    #[test]
+    fn while_the_feed_is_away_the_last_of_the_world_stays_and_viewers_are_told() {
+        let hub = Hub::new(std::sync::mpsc::channel().0);
+        for n in 1..=5 {
+            hub.push(stretch(n, 1));
+        }
+        let mut reel = Reel::new(&hub);
+        reel.take(&hub);
+        let came = Instant::now();
+        assert!(!reel.away(came + Duration::from_secs(5)), "a stretch a little late is no news");
+        assert!(reel.away(came + Duration::from_secs(7)));
+        // Nothing comes for twenty seconds: the picture comes to the end of what there is and stands there.
+        for _ in 0..RATE * 20 {
+            reel.take(&hub);
+            reel.roll(1.0 / f64::from(RATE));
+            reel.line.advance(reel.head);
+        }
+        assert_eq!(reel.head, reel.line.laid - 0.01);
+        let held = reel.line.camera(reel.head).expect("the last of the world");
+        // The world's server is back, its numbers further on: the picture goes on from where it stood, by a cut
+        // and not a flight across the land.
+        let head = reel.head;
+        hub.push(stretch(20, 1));
+        assert_eq!(reel.take(&hub), None);
+        assert!(!reel.away(Instant::now()) && reel.head == head);
+        reel.roll(1.0 / f64::from(RATE));
+        assert!(reel.head > head);
+        let (first, before) = (reel.line.looks.iter().find(|look| look.n == 20).expect("its first look"), reel.line.camera(reel.head).expect("a camera"));
+        assert!(first.shot.cut && before != held, "{before:?}");
+        assert!((before.0.x - first.shot.x).abs() < 1.0, "in the new place at once: {before:?}");
+        // A feed that comes back with much to tell is not hurried through.
+        for n in 21..=40 {
+            hub.push(stretch(n, 1));
+        }
+        assert_eq!(reel.take(&hub), Some(("caption 39".to_owned(), 4.0)));
+        assert_eq!(reel.head, reel.line.laid - BEHIND);
+        // With no feed at all since the video began, viewers are told too.
+        let empty = Hub::new(std::sync::mpsc::channel().0);
+        let mut reel = Reel::new(&empty);
+        reel.take(&empty);
+        assert!(reel.away(Instant::now() + Duration::from_secs(5)) && reel.line.camera(reel.head).is_none());
     }
 
     #[test]

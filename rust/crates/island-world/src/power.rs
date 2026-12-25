@@ -157,6 +157,10 @@ impl World {
                 self.settle(kind, 6, Some(place));
             }
             Power::NewLand => {
+                // The world has all the land it can keep alive: refused, so that whoever paid has it back.
+                if !self.can_grow() {
+                    return Err(Refused::NoLand);
+                }
                 let sector = self.frontier().ok_or(Refused::NoLand)?;
                 self.open_sector(sector);
                 place = Vec2::new(sector.0 as f32 + 0.5, sector.1 as f32 + 0.5) * island_core::SECTOR;
@@ -222,6 +226,10 @@ impl World {
             self.tally.good += 1;
         } else {
             self.tally.bad += 1;
+            // Ill done to a world in hell keeps its storm up for a year more.
+            if self.stage == crate::Stage::Hell {
+                self.storm_until = self.time + f64::from(crate::YEAR);
+            }
         }
         self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });
         // Who lives has changed: the counts and herds are taken again, for the next to ask.
@@ -283,6 +291,23 @@ mod tests {
         world.cast(Power::Meteor, None, "Петя", at).expect("a meteor");
         world.step();
         assert!(near > 0 && world.animals.len() <= before - near);
+    }
+
+    #[test]
+    fn a_bloom_on_poor_ground_fades_to_what_the_ground_bears() {
+        let mut world = World::new(25, 1);
+        let at = middle(&world);
+        for _ in 0..3 {
+            world.cast(Power::Bloom, None, "Вася", at).expect("bloom");
+        }
+        let ground = world.land.cells(island_core::Land::sector_of(at));
+        let over = |world: &World| {
+            let grass = &world.grass[&island_core::Land::sector_of(at)];
+            grass.iter().zip(&ground).filter(|(sward, ground)| ground.fertility() > 0.0 && **sward > 0.35 + 0.65 * ground.fertility() + 0.001).count()
+        };
+        assert!(over(&world) > 0, "no poor ground in the sector to try it on");
+        run(&mut world, 120.0);
+        assert_eq!(over(&world), 0);
     }
 
     #[test]

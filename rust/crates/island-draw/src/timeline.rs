@@ -98,14 +98,18 @@ impl Timeline {
         (self.seed, self.number, self.mood, self.stage, self.counts, self.follow) = (beat.seed, beat.number, beat.mood, beat.stage, beat.counts, beat.follow);
         self.sky = beat.sky.clone();
         self.open = beat.open.iter().copied().collect();
+        // A stretch that does not follow the last one, for the feed was away in between, begins with a cut: the
+        // camera does not fly to it over the land.
+        let gap = self.stretches.back().is_some_and(|last| beat.n > last.n + 1);
         for (index, shot) in beat.shots.iter().enumerate() {
+            let shot = Shot { cut: shot.cut || (gap && index == 0), ..*shot };
             let mut animals = HashMap::new();
             for (_, patch) in patches {
                 for a in patch.looks.get(index).map_or(&[][..], Vec::as_slice).as_chunks::<4>().0 {
                     animals.insert(a[0] as u32, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3] });
                 }
             }
-            self.looks.push_back(Look { at: from + f64::from(shot.at), shot: *shot, animals, n: beat.n, index });
+            self.looks.push_back(Look { at: from + f64::from(shot.at), shot, animals, n: beat.n, index });
         }
         if let Some(herds) = &beat.herds {
             self.herds.clone_from(herds);
