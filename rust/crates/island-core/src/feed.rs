@@ -12,8 +12,17 @@ pub const EATING: i32 = 1;
 pub const HURRYING: i32 = 2;
 pub const RESTING: i32 = 3;
 
+/// How old an animal is, as it is heard; 0 for a grown one.
+pub const YOUNG: u8 = 1;
+pub const OLD: u8 = 2;
+/// What is happening to it, as it is heard; 0 for nothing out of the way.
+pub const NEWBORN: u8 = 1;
+pub const HURT: u8 = 2;
+pub const DYING: u8 = 3;
+pub const COURTING: u8 = 4;
+
 /// An animal as a viewer draws it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card {
     /// `Kind` by its index.
     pub kind: u8,
@@ -25,6 +34,16 @@ pub struct Card {
     /// Its coat against its kind's, a tint: red, green and blue in hundredths.
     pub coat: [u8; 3],
     pub sick: bool,
+    /// `YOUNG` or `OLD`, and one of `NEWBORN`, `HURT`, `DYING`, `COURTING`: for its voice. Told only of those it is
+    /// true of, so that a stretch of the feed stays its size.
+    #[serde(default, skip_serializing_if = "usual")]
+    pub age: u8,
+    #[serde(default, skip_serializing_if = "usual")]
+    pub feel: u8,
+}
+
+const fn usual(told: &u8) -> bool {
+    *told == 0
 }
 
 /// One sector for one stretch: where its animals were at each look, and its ground.

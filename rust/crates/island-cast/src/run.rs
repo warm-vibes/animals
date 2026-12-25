@@ -4,9 +4,9 @@
 //! and the next one.
 
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
-use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
+use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, COURTING, DYING, EATING, HURRYING, HURT, NEWBORN, OLD, RESTING, STANDING, YOUNG};
 use island_core::{Kind, Land, Sector, SECTOR_CELLS};
-use island_world::animal::Doing;
+use island_world::animal::{Animal, Doing};
 use island_world::director::Director;
 use island_world::sky::{Sky as Weather, Spell};
 use island_world::{tell, Event, Power, World, DT, TICKS};
@@ -55,6 +55,25 @@ fn sky_of(world: &World) -> Sky {
     Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0 }
 }
 
+/// What is happening to an animal, for its voice. The end is told some seconds before it comes, so that a last breath
+/// is drawn while there is somebody to draw it.
+fn feel_of(a: &Animal, world: &World) -> u8 {
+    let life = a.kind.life();
+    let sick = a.sick_until > world.time;
+    let failing = a.health < 10.0 && (sick || a.hunger >= 100.0 || a.thirst >= 100.0);
+    if failing || a.age > life.dies_by - 6.0 {
+        DYING
+    } else if a.age < 10.0 {
+        NEWBORN
+    } else if sick || a.health < 45.0 || world.fires.contains_key(&Land::cell_of(a.at)) {
+        HURT
+    } else if a.female && a.grown() && (0.0..12.0).contains(&a.breed_in) && a.hunger < life.breeds_under {
+        COURTING
+    } else {
+        0
+    }
+}
+
 /// What is gathered between two stretches.
 #[derive(Default)]
 struct Gathered {
@@ -89,6 +108,8 @@ impl Gathered {
                 ward: a.ward.as_ref().map_or_else(String::new, |w| w.1.clone()),
                 coat: a.genes.coat.map(|c| (c * 100.0).clamp(40.0, 160.0) as u8),
                 sick: a.sick_until > world.time,
+                age: if !a.grown() { YOUNG } else if a.age > a.kind.life().old_at { OLD } else { 0 },
+                feel: feel_of(a, world),
             });
         }
     }
@@ -387,6 +408,25 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn an_animal_is_told_of_by_its_age_and_what_happens_to_it() {
+        let world = World::new(7, 1);
+        let mut a = world.animals.iter().find(|a| a.kind == Kind::Deer && a.female).expect("a deer").clone();
+        let life = a.kind.life();
+        (a.age, a.breed_in) = (life.grown_at + 50.0, 100.0);
+        assert_eq!(feel_of(&a, &world), 0);
+        a.breed_in = 5.0;
+        assert_eq!(feel_of(&a, &world), COURTING);
+        a.health = 30.0;
+        assert_eq!(feel_of(&a, &world), HURT);
+        (a.health, a.thirst) = (6.0, 100.0);
+        assert_eq!(feel_of(&a, &world), DYING);
+        (a.health, a.thirst, a.age) = (100.0, 0.0, 3.0);
+        assert_eq!(feel_of(&a, &world), NEWBORN);
+        a.age = life.dies_by - 2.0;
+        assert_eq!(feel_of(&a, &world), DYING);
     }
 
     #[test]

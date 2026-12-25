@@ -5,7 +5,7 @@
 use island_core::feed::{Beat, Patch, Said};
 use island_core::{Kind, Land, Sector, Vec2, SECTOR};
 use island_draw::scene::{Drawn, FAR};
-use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
+use island_draw::{hear, Art, Frame, Picture, Scene, Timeline, View};
 use island_sound::{Mood, Music, Sting};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -346,22 +346,20 @@ impl Viewer {
         true
     }
 
-    /// The next `frames` of the music, left and right by turns.
+    /// The next `frames` of the music, left and right by turns, and of all that is heard from where the camera is.
     pub fn sound(&mut self, frames: usize) -> Vec<f32> {
         let sky = &self.line.sky;
-        // What is heard is what is near the camera: a fire far off is silent, and from high up all is fainter.
-        let (w, h) = (self.frame.w as f32, self.frame.h as f32);
-        let middle = self.view.world(Vec2::new(w / 2.0, h / 2.0));
-        let fire = self.line.fire_near(middle, w.max(h) / self.view.k.max(1e-3) * 0.9) * (self.view.k / 0.3).clamp(0.1, 1.0) * 0.3;
+        let size = (self.frame.w, self.frame.h);
         self.music.set(Mood {
             harmony: self.line.mood / 100.0,
             stage: self.line.stage,
             night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
             rain: sky.rain,
             snow: sky.snow,
-            fire,
+            fire: hear::alarm(&self.line, self.view, size),
             season: sky.season,
         });
+        self.music.hear(&hear::around(&self.line, self.head, self.view, size));
         let mut out = vec![0.0; frames.min(48_000) * 2];
         self.music.render(&mut out);
         out

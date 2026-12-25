@@ -6,7 +6,7 @@ use crate::art;
 use crate::hub::Hub;
 use island_core::feed::Said;
 use island_draw::hud::{self, Words};
-use island_draw::{Frame, Scene, Timeline, View};
+use island_draw::{hear, Frame, Scene, Timeline, View};
 use island_sound::{Mood, Music, Sting};
 use std::io::Write;
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -50,13 +50,10 @@ fn let_in(door: &TcpListener) -> Option<TcpStream> {
     None
 }
 
-/// How much of a fire's sound is let through until it has a sound worth hearing.
-const FIRE_HEARD: f32 = 0.3;
-
-/// What the music should know of the world just now, heard from where the camera is: a fire far off is silent.
+/// What the music should know of the world just now; what is about the camera it is told apart, by `hear`.
 fn mood_of(line: &Timeline, camera: Option<(island_core::Vec2, f32)>) -> Mood {
     let sky = &line.sky;
-    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0) * FIRE_HEARD);
+    let fire = camera.map_or(0.0, |(at, zoom)| hear::alarm(line, View::of(at, zoom, SIZE.0, SIZE.1), SIZE));
     Mood {
         harmony: line.mood / 100.0,
         stage: line.stage,
@@ -196,6 +193,7 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
             }
             let camera = line.camera(head);
             music.set(mood_of(&line, camera));
+            music.hear(&camera.map_or_else(island_sound::Scene::default, |(at, zoom)| hear::around(&line, head, View::of(at, zoom, SIZE.0, SIZE.1), SIZE)));
             music.render(&mut samples);
             if to_sound.send(pcm(&samples)).is_err() {
                 eprintln!("video: the sound stopped");

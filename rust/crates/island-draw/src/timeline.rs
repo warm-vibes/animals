@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn stretches_lie_end_to_end_and_news_comes_in_its_time() {
         let mut patch = Patch { looks: vec![vec![7, 10, 20, 2], vec![7, 30, 20, 2]], grass: "f0a".into(), fire: vec![1, 2], ..Patch::default() };
-        patch.who.insert(7, Card { kind: 1, size: 98, name: "Шалун".into(), ward: String::new(), coat: [100; 3], sick: false });
+        patch.who.insert(7, Card { kind: 1, size: 98, name: "Шалун".into(), coat: [100; 3], ..Card::default() });
         let mut line = Timeline::default();
         assert!(!line.lay(&beat(5, false), &[((0, 0), &patch)]));
         assert!(!line.lay(&beat(5, false), &[((0, 0), &patch)]));
