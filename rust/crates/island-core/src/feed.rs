@@ -129,8 +129,24 @@ pub struct Sky {
 pub enum Said {
     /// What the camera shows, for some seconds.
     Caption { at: f32, text: String, seconds: f32 },
-    /// News: `tone` is "good", "bad", "gold", "hell" or "plain".
-    News { at: f32, text: String, tone: String },
+    /// News: `tone` is "good", "bad", "gold", "hell" or "plain"; `ring` is `SEEN`, `HEARD` or `FELT`.
+    News {
+        at: f32,
+        text: String,
+        tone: String,
+        #[serde(default = "felt")]
+        ring: u8,
+    },
+}
+
+/// How a line of the news is told: only shown; with a sound; and with a phone shaken for it as well, as every line
+/// was before this was told.
+pub const SEEN: u8 = 0;
+pub const HEARD: u8 = 1;
+pub const FELT: u8 = 2;
+
+const fn felt() -> u8 {
+    FELT
 }
 
 /// The whole world for one stretch.

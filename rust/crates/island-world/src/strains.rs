@@ -240,7 +240,7 @@ impl World {
                 let sure = apart.abs() / spread[t].max(0.03) * (members.len() as f32).sqrt();
                 let taken = self.strains.alive.iter().any(|s| s.kind == kind && usize::from(s.led_by) == t && s.more == (apart > 0.0));
                 // The old traits are held closer to the usual than the rest, and less of them is as much.
-                let far = apart.abs() / if t < 4 || t >= 12 { 0.45 } else { 1.0 };
+                let far = apart.abs() / if (4..12).contains(&t) { 1.0 } else { 0.45 };
                 if far > APART && sure > SURE && !taken && best.is_none_or(|(b, ..)| far > b) {
                     best = Some((far, *hex, t, here));
                 }

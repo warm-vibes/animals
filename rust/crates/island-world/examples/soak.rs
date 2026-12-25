@@ -2,10 +2,14 @@
 //! seed, then each seed's end: every kind's number now and at its least, the most animals at once, deaths by
 //! thirst and how many of them fell beside water, how close the animals stand, and what a tick cost. With a third
 //! number, that many viewers keep an animal each and stay: how far their lines came, and how much news they made.
-//! Under it the world's saga: marks born and borne, breeds, legends, each sort of drama a year, and how long a watcher waits.
+//! Under it the world's saga: marks born and borne, breeds, legends, each sort of drama a year, and how long a
+//! watcher waits; what has come to stand on the land and the breeds by descent; and for the first two seeds the mean
+//! and the spread of every trait of each kind in the years 1, 4, 8 and 12.
+//! And whether anything runs away over the years: at ten times spread over them each kind's number, the share of it
+//! that is marked and its mean speed and size, and the deer that wolves have killed since the time before.
 
 use island_core::{Kind, Mark, Vec2};
-use island_world::animal::Cause;
+use island_world::animal::{Animal, Cause};
 use island_world::places::PATH;
 use island_world::saga::Told;
 use island_world::traits::NAMES;
@@ -43,6 +47,17 @@ fn at_its_largest() {
     println!("at its largest: {} hexes, {} animals, {} sites, {:.0} µs a tick, the longest {worst:.1} ms, a save of {} bytes", world.hexes.len(), world.animals.len(), world.places.sites.len(), begun.elapsed().as_secs_f32() * 1e6 / ticks as f32, world.save().len());
 }
 
+/// Each kind's number, how many of a hundred of it are marked, and its mean speed and size, in hundredths.
+fn drift(world: &World) -> String {
+    let one = |kind: Kind| {
+        let all: Vec<&Animal> = world.animals.iter().filter(|a| a.kind == kind).collect();
+        let mean = |of: fn(&Animal) -> f32| all.iter().map(|a| of(a)).sum::<f32>() * 100.0 / all.len().max(1) as f32;
+        let marked = mean(|a| f32::from(u8::from(a.genes.mark != Mark::Plain)));
+        format!("{kind:?} {} marked {marked:.0}% speed {:.0} size {:.0}", all.len(), mean(|a| a.genes.speed), mean(|a| a.genes.size))
+    };
+    Kind::ALL.map(one).join(" · ")
+}
+
 fn main() {
     let args: Vec<u64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let (seeds, years) = (args.first().copied().unwrap_or(4), args.get(1).copied().unwrap_or(10));
@@ -66,6 +81,8 @@ fn main() {
         let mut news: BTreeMap<&str, u32> = BTreeMap::new();
         let (mut sorts, mut arose, mut lines) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
         // When the last new mark and the last drama were, and the longest anyone waited for the next.
+        // Who hunts whom: each animal's kind by its number, kept past its death.
+        let (mut wolves, mut deer_killed) = (std::collections::BTreeSet::new(), 0_u32);
         let (mut mark_at, mut drama_at, mut mark_wait, mut drama_wait) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
         let (mut new, mut firsts) = (BTreeMap::new(), Vec::new());
         for year in 1..=years {
@@ -90,7 +107,14 @@ fn main() {
                         Event::Heir { .. } => *news.entry("heirs").or_default() += 1,
                         Event::Woke { .. } => *news.entry("woke").or_default() += 1,
                         Event::LineWaits { .. } => *news.entry("waiting").or_default() += 1,
-                        Event::Died { kind, cause, at, .. } => {
+                        Event::Chase { hunter, prey, .. } => {
+                            if world.animals.iter().any(|a| a.id == hunter && a.kind == Kind::Wolf) {
+                                wolves.insert(prey);
+                            }
+                        }
+                        Event::Died { id, kind, cause, at, .. } => {
+                            // Foxes take fawns too: a deer a wolf had chased is counted as the wolves'.
+                            deer_killed += u32::from(wolves.remove(&id) && kind == Kind::Deer && cause == Cause::Killed);
                             *deaths.entry((kind, format!("{cause:?}"))).or_insert(0_u32) += 1;
                             if cause == Cause::Thirst {
                                 thirst += 1;
@@ -148,10 +172,14 @@ fn main() {
             }
             moods.push(world.mood);
             stages[world.stage as usize] += 1;
+            if year % (years / 10).max(1) == 0 {
+                println!("  seed {seed} year {year}: {} · deer killed by wolves {deer_killed}", drift(&world));
+                deer_killed = 0;
+            }
             if world.ended && ended == 0 {
                 ended = year;
             }
-            if seed == 1 {
+            if seed == 1 && years <= 20 {
                 println!("  year {year:>2}: {:?} mood {:.0} hexes {} {:?}", world.counts(), world.mood, world.hexes.len(), world.stage);
             }
         }

@@ -26,6 +26,8 @@ const HARDY: u64 = 60;
 /// How often two of one mark have a young one of that mark; the rest are throwbacks, which keep a breed from
 /// ever being the whole of its kind.
 const TRUE_BRED: f32 = 0.95;
+/// How much of what sets its parents apart from their kind a child keeps.
+const LIKE_PARENTS: f32 = 0.88;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Doing {
@@ -81,7 +83,9 @@ impl Genes {
         } else {
             [a.mark, b.mark].into_iter().find(|mark| *mark != Mark::Plain && rng.chance(0.5)).unwrap_or(Mark::Plain)
         };
-        let mut mixed = |x: f32, y: f32, low: f32, high: f32| (rng.about((x + y) / 2.0, 0.07)).clamp(low, high);
+        // What is passed on leans a little back to what its kind is. Without that a gene that helps at all, as speed
+        // helps deer, would climb to its end and stay there: a day of the live world is a hundred and eighty years.
+        let mut mixed = |x: f32, y: f32, low: f32, high: f32| (rng.about(1.0 + ((x + y) / 2.0 - 1.0) * LIKE_PARENTS, 0.07)).clamp(low, high);
         Self {
             speed: mixed(a.speed, b.speed, 0.7, 1.4),
             sense: mixed(a.sense, b.sense, 0.7, 1.4),
@@ -209,14 +213,15 @@ impl Animal {
         }
     }
 
-    /// A legend goes by its title, one with a mark by a name of that mark, the rest by their kind's names.
+    /// A legend goes by its title, one of the first to bear a mark by a name of that mark, the rest by their kind's
+    /// names, of which there are many more: two of one name in one line of the news tell nothing.
     #[must_use]
     pub fn name(&self) -> &str {
-        if self.tale.title.is_empty() {
-            self.genes.mark.name(self.female, self.id).unwrap_or_else(|| names::name(self.kind, self.female, self.id))
-        } else {
-            &self.tale.title
+        if !self.tale.title.is_empty() {
+            return &self.tale.title;
         }
+        let of_mark = if self.tale.first { self.genes.mark.name(self.female, self.id) } else { None };
+        of_mark.unwrap_or_else(|| names::name(self.kind, self.female, self.id))
     }
 
     /// How long it lives against its kind: by what it has from its parents; and one in many is hardy, and may outlive

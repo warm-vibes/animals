@@ -6,6 +6,7 @@ pub mod animal;
 pub mod chronicle;
 pub mod crowd;
 pub mod director;
+pub mod herald;
 mod legacy;
 pub mod lines;
 pub mod lives;
@@ -54,6 +55,8 @@ const STRAYS: usize = 4;
 const RETURN_AFTER: u8 = 4;
 /// A wolf pack larger than this parts, and the two are at feud.
 const PACK_AT_MOST: usize = 9;
+/// How far about him the winner of a rut has the herd's young.
+const WON_GROUND: f32 = 1100.0;
 /// Who does what no viewer did.
 pub const NATURE: &str = "Природа";
 pub const VOTE: &str = "Голосование";
@@ -1166,11 +1169,11 @@ impl World {
             let Some(&index) = self.scratch.by_id.get(&mother) else { continue };
             let m = self.animals[index as usize].clone();
             let first = self.next_id;
-            // The winner of a rut comes before all others about. Then one of a coat seldom seen, gold always and
-            // the rest as often as not, until a third of the kind has it: so a new mark has its chance to spread,
-            // and none is carried by favour alone to the whole of a kind.
+            // The winner of a rut comes before all others where he won it. Then one of the first few to bear a mark,
+            // gold always and the rest as often as not: so a new mark is not lost with its first bearer. From
+            // there on it has only what the land, the hunters and the fights make of it.
             let taken = self.rng.chance(0.5);
-            let seldom = |mark: Mark| mark != Mark::Plain && (taken || mark == Mark::Golden) && self.bearers(m.kind, mark) * 3 < self.count(m.kind);
+            let seldom = |mark: Mark| mark != Mark::Plain && (taken || mark == Mark::Golden) && self.bearers(m.kind, mark) <= self.few(m.kind);
             let (mut about, mut best) = (Vec::new(), 0);
             self.near(m.at, 2600.0, |seen| {
                 if seen.kind == m.kind
@@ -1178,9 +1181,10 @@ impl World {
                     && let Some(&f) = self.scratch.by_id.get(&seen.id)
                 {
                     let male = &self.animals[f as usize];
+                    let won = male.tale.champion_until > self.time && seen.at.distance_squared(m.at) < WON_GROUND * WON_GROUND;
                     // Like keeps to like: that is how a breed comes to stay one.
                     let own = m.strain != 0 && male.strain == m.strain;
-                    let worth = if male.tale.champion_until > self.time { 9 } else { 1 + u8::from(seldom(male.genes.mark)) + 2 * u8::from(own) };
+                    let worth = if won { 9 } else { 1 + u8::from(seldom(male.genes.mark)) + 2 * u8::from(own) };
                     if worth > best {
                         (best, about) = (worth, Vec::new());
                     }
@@ -1201,7 +1205,7 @@ impl World {
             for _ in 0..young {
                 let at = self.beside(den.unwrap_or(m.at), 50.0);
                 let mut genes = Genes::child(&m.genes, &father, &mut self.rng);
-                let new = self.mutates(&mut genes, m.kind, m.charmed_until > self.time);
+                let new = self.mutates(&mut genes, m.kind, [m.genes.mark, father.mark], m.charmed_until > self.time);
                 let female = self.rng.chance(0.5);
                 let strain = self.bred(&genes, [m.strain, of]);
                 let id = self.spawn(m.kind, at, 0.0, m.group, genes, female);
@@ -1366,8 +1370,8 @@ mod tests {
         [&SAVE_MARK[..], &SAVE_BY_PLACE.to_le_bytes(), &legacy::written(world, first)].concat()
     }
 
-    /// All of a world by place: another way of writing it than a save's.
-    fn all_of(world: &World) -> Vec<u8> {
+    /// The world as it is now written by place, which no save is: another way of writing to compare by.
+    fn by_place(world: &World) -> Vec<u8> {
         postcard::to_stdvec(world).expect("written by place")
     }
 
@@ -1449,11 +1453,32 @@ mod tests {
     }
 
     #[test]
+    fn a_save_from_the_first_server_is_read_to_the_letter() {
+        // Written by hand, byte by byte, from the structs of the last server that saved by place: were it written by
+        // this one, a change to anything in it would be made to both sides and never seen.
+        let world = World::load(include_bytes!("../tests/version1.bin")).expect("a save of version 1");
+        assert_eq!((world.number, world.tick, world.time, world.mood, world.stage), (3, 777, 1234.5, 61.5, Stage::Golden));
+        let [deer, wolf] = &world.animals[..] else { panic!("{} animals", world.animals.len()) };
+        assert_eq!((deer.id, deer.kind, deer.female, deer.age, deer.genes.size), (7, Kind::Deer, true, 300.0, 1.125));
+        assert_eq!(deer.ward, Some(("tg:1".to_owned(), "Маша".to_owned())));
+        assert_eq!((wolf.id, wolf.kind, wolf.group, wolf.prey, wolf.doing, wolf.cause), (9, Kind::Wolf, 4, Some(7), Doing::Hunt, Cause::Meteor));
+        assert!(world.animals.iter().all(|a| a.genes.mark == Mark::Plain && a.tale == saga::Tale::default()));
+        assert_eq!((world.last_order.as_str(), &world.births, world.next_id, world.unpaired), ("order-7", &vec![(7, 2)], 10, [0, 1, 2, 3, 4]));
+        assert_eq!(world.sky.forces, [(sky::Force::Frost, 1300.0)]);
+        let vote = world.crowd.vote.as_ref().expect("a vote");
+        assert_eq!((&vote.choices, vote.ballots.get("tg:3")), (&vec![Power::Rain, Power::Frost], Some(&1)));
+        assert_eq!((world.crowd.cheers.get("tg:2"), world.tally.kills, world.hexes.len()), (Some(&Kind::Wolf), 5, Land::hexes_in((0, 0)).len()));
+        let named = world.save();
+        assert_eq!(named[..6], *b"ISLE\x02\x00");
+        assert_eq!(World::load(&named).expect("a save of version 2").save(), named);
+    }
+
+    #[test]
     fn a_save_keeps_every_part_of_the_world() {
         let world = a_full_world();
         let back = World::load(&world.save()).expect("a save");
         // Compared by the other way of writing, so that a fault of this one could not hide itself.
-        assert_eq!(all_of(&back), all_of(&world));
+        assert_eq!(by_place(&back), by_place(&world));
         assert_eq!((back.fires.get(&(-5, 3)), back.scorched.get(&(-70, -1))), (Some(&2.5), Some(&9.0)));
         assert_eq!((back.open, back.hexes), (world.open, world.hexes));
     }

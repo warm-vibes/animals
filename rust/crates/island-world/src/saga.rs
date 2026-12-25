@@ -5,7 +5,7 @@
 
 use crate::animal::{Animal, Cause, Doing, Genes};
 use crate::lives::nothing;
-use crate::{Event, World, STUBBLE, TICKS, YEAR};
+use crate::{Event, World, SEASON, STUBBLE, TICKS, YEAR};
 use island_core::{Kind, Land, Mark, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,8 @@ const BREED: (u32, u32) = (12, 5);
 /// While no more than this many of a kind bear its mark, each has a light under it.
 const RARE: u32 = 6;
 const LEGENDS_AT_MOST: usize = 6;
+/// The winters that make a legend of a hare.
+const HARE_WINTERS: u16 = 5;
 const DUEL: f64 = 9.0;
 /// A herd walks this far for grass at most, and at least.
 const WALK: (f32, f32) = (700.0, 3400.0);
@@ -49,6 +51,14 @@ pub struct Tale {
     pub escapes: u16,
     #[serde(skip_serializing_if = "nothing")]
     escaped_until: f64,
+    /// Fights it won, and fawns it stood up for.
+    #[serde(skip_serializing_if = "nothing")]
+    pub wins: u16,
+    #[serde(skip_serializing_if = "nothing")]
+    pub saved: u16,
+    /// Of the first few to bear its mark: it goes by a name of the mark.
+    #[serde(skip_serializing_if = "nothing")]
+    pub first: bool,
     /// A legend's title; empty for all the others.
     #[serde(skip_serializing_if = "nothing")]
     pub title: String,
@@ -126,7 +136,8 @@ pub struct Saga {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
     Mutant { id: u32, kind: Kind, mark: Mark, name: String, mother: String },
-    Breed { kind: Kind, mark: Mark, count: u32, id: u32 },
+    /// `third`: it is a third of its kind already.
+    Breed { kind: Kind, mark: Mark, count: u32, third: bool, id: u32 },
     Rules { kind: Kind, mark: Mark, id: u32 },
     BreedGone { kind: Kind, mark: Mark, last: String, female: bool },
     Legend { id: u32, was: String, title: String, deed: &'static str },
@@ -136,6 +147,7 @@ pub enum Told {
     Split { id: u32, names: [String; 2] },
     Trek { id: u32, name: String, count: usize },
     Arrived { id: u32, name: String, female: bool },
+    Halted { id: u32, name: String },
     Orphan { id: u32, name: String, female: bool, mother: String },
     Grown { id: u32, name: String, female: bool },
     Rescue { fawn: (u32, String, bool), fox: String },
@@ -166,6 +178,7 @@ impl Told {
             Self::Split { .. } => "split",
             Self::Trek { .. } => "migration",
             Self::Arrived { .. } => "arrival",
+            Self::Halted { .. } => "halt",
             Self::Orphan { .. } => "orphan",
             Self::Grown { .. } => "orphan grown",
             Self::Rescue { .. } => "rescue",
@@ -180,28 +193,102 @@ impl Told {
     }
 }
 
-/// The deed that makes an animal a legend: its title, and what it did in a word or two.
+/// Every title, and how it is said of one who is no more: «не стало Белого Князя».
+const TITLES: [(&str, &str); 24] = [
+    ("Чёрная Волчица", "Чёрной Волчицы"),
+    ("Зимний Дед", "Зимнего Деда"),
+    ("Зимняя Бабка", "Зимней Бабки"),
+    ("Северное Сияние", "Северного Сияния"),
+    ("Серый Исполин", "Серого Исполина"),
+    ("Кровавый Клык", "Кровавого Клыка"),
+    ("Красная Охотница", "Красной Охотницы"),
+    ("Рыжий Разбойник", "Рыжего Разбойника"),
+    ("Рыжая Погибель", "Рыжей Погибели"),
+    ("Неуловимый", "Неуловимого"),
+    ("Неуловимая", "Неуловимой"),
+    ("Старый Хромой", "Старого Хромого"),
+    ("Седая Матерь", "Седой Матери"),
+    ("Хозяин Стада", "Хозяина Стада"),
+    ("Белый Князь", "Белого Князя"),
+    ("Золотой Рог", "Золотого Рога"),
+    ("Чёрный Вожак", "Чёрного Вожака"),
+    ("Белая Мать", "Белой Матери"),
+    ("Чёрная Мать", "Чёрной Матери"),
+    ("Золотая Мать", "Золотой Матери"),
+    ("Мать Стада", "Матери Стада"),
+    ("Мать Стаи", "Матери Стаи"),
+    ("Лисья Матерь", "Лисьей Матери"),
+    ("Мать Выводков", "Матери Выводков"),
+];
+
+/// A title said of one who is no more, its number after it as it was.
+pub(crate) fn of_title(title: &str) -> String {
+    let said = TITLES.iter().find_map(|(plain, of)| title.strip_prefix(plain).filter(|rest| rest.is_empty() || rest.starts_with(' ')).map(|rest| format!("{of}{rest}")));
+    said.unwrap_or_else(|| format!("легенды: {title}"))
+}
+
+/// What an animal has done that a watcher may have seen, the greatest first; none for one that has only lived.
+const fn proof(a: &Animal) -> Option<&'static str> {
+    let tale = &a.tale;
+    match a.kind {
+        Kind::Wolf if tale.wins > 0 => Some("победил в бою стай"),
+        Kind::Wolf | Kind::Fox if tale.kills >= 5 => Some("пять удачных охот"),
+        Kind::Deer if tale.wins > 0 => Some("взял верх в бою за стадо"),
+        Kind::Deer if tale.saved > 0 => Some(if a.female { "закрыла собой оленёнка" } else { "закрыл собой оленёнка" }),
+        Kind::Deer | Kind::Hare | Kind::Grouse if tale.escapes > 0 => Some(if a.female { "ушла от погони" } else { "ушёл от погони" }),
+        _ => None,
+    }
+}
+
+/// The deed that makes an animal a legend: its title, and what it did in a few words. Neither a coat nor long
+/// years are enough: a legend is one that did something.
 fn deed(a: &Animal) -> Option<(&'static str, &'static str)> {
     let (tale, mark, by) = (&a.tale, a.genes.mark, |male, female| if a.female { female } else { male });
     let life = a.kind.life();
     if a.kind == Kind::Wolf && tale.kills >= 10 {
-        return Some((by("Кровавый Клык", "Красная Охотница"), "десять добыч"));
+        return Some((by("Кровавый Клык", "Красная Охотница"), "десять удачных охот"));
     }
     if a.kind == Kind::Fox && tale.kills >= 30 {
-        return Some((by("Рыжий Разбойник", "Рыжая Погибель"), "тридцать добыч"));
+        return Some((by("Рыжий Разбойник", "Рыжая Погибель"), "тридцать удачных охот"));
     }
     if a.kind == Kind::Deer && tale.escapes >= 5 {
         return Some((by("Неуловимый", "Неуловимая"), "пять погонь, и все мимо"));
     }
+    if a.kind == Kind::Deer && tale.wins >= 3 {
+        return Some(("Хозяин Стада", "три победы в гоне"));
+    }
+    // A hare sees a winter or two: one that has come through five has the blood and the luck of ages.
+    if a.kind == Kind::Hare && a.past.winters >= HARE_WINTERS {
+        return Some((by("Зимний Дед", "Зимняя Бабка"), "пять зим за спиной, а заячий век короток"));
+    }
+    if a.kind == Kind::Wolf && a.female && mark == Mark::Black && a.grown() && (tale.wins > 0 || tale.kills >= 3) {
+        return Some(("Чёрная Волчица", "ночью её не видит никто, а добыча узнаёт слишком поздно"));
+    }
+    if a.kind == Kind::Wolf && !a.female && a.genes.size * mark.size() > 1.6 && tale.wins > 0 {
+        return Some(("Серый Исполин", "больше любого волка на острове, и победил"));
+    }
+    if mark == Mark::Glowing && a.grown()
+        && let Some(deed) = proof(a)
+    {
+        return Some(("Северное Сияние", deed));
+    }
     if a.age > 2.0 * life.old_at {
-        return Some((by("Старый Хромой", "Седая Матерь"), "два века за спиной"));
+        if a.female && tale.young >= 3 {
+            return Some(("Седая Матерь", "вырастила детей и пережила ровесников"));
+        }
+        if !a.female && proof(a).is_some() {
+            return Some(("Старый Хромой", "прошёл всё и пережил ровесников"));
+        }
     }
     if !a.female && a.grown() {
-        match (a.kind, mark) {
-            (Kind::Deer, Mark::White) => return Some(("Белый Князь", "белый олень, гордость стада")),
-            (Kind::Deer, Mark::Golden) => return Some(("Золотой Рог", "золотой олень, гордость стада")),
-            (Kind::Wolf, Mark::Black) => return Some(("Чёрный Вожак", "чёрный волк, гроза стад")),
-            _ => {}
+        let title = match (a.kind, mark) {
+            (Kind::Deer, Mark::White) => Some("Белый Князь"),
+            (Kind::Deer, Mark::Golden) => Some("Золотой Рог"),
+            (Kind::Wolf, Mark::Black) => Some("Чёрный Вожак"),
+            _ => None,
+        };
+        if let Some(named) = title.zip(proof(a)) {
+            return Some(named);
         }
     }
     let many = match a.kind {
@@ -217,8 +304,7 @@ fn deed(a: &Animal) -> Option<(&'static str, &'static str)> {
             (_, Kind::Deer) => "Мать Стада",
             (_, Kind::Wolf) => "Мать Стаи",
             (_, Kind::Fox) => "Лисья Матерь",
-            (_, Kind::Hare) => "Заячья Матерь",
-            (_, Kind::Grouse) => "Мать Выводков",
+            (_, Kind::Hare | Kind::Grouse) => "Мать Выводков",
         };
         return Some((title, "от неё пошёл большой род"));
     }
@@ -296,6 +382,27 @@ impl World {
         self.scratch.marks[kind.index()][mark.index()]
     }
 
+    /// How many of a kind may bear a mark and it still be new to the kind: fewer among the hunters, who are few.
+    #[must_use]
+    pub fn few(&self, kind: Kind) -> u32 {
+        (self.count(kind) / 20).clamp(2, RARE)
+    }
+
+    /// What a drama has an animal doing, in words; none for one that does as it likes.
+    #[must_use]
+    pub fn led_to(&self, a: &Animal) -> Option<&'static str> {
+        let led = a.tale.led.filter(|led| self.time < led.until)?;
+        Some(if self.saga.duel.as_ref().is_some_and(|duel| [duel.a, duel.b].contains(&a.id)) {
+            "бьётся"
+        } else if let Some(trek) = self.saga.trek.as_ref().filter(|trek| trek.herd == a.group) {
+            if trek.leader == a.id { "ведёт стадо" } else { "идёт со стадом" }
+        } else if led.run {
+            "бежит"
+        } else {
+            "уходит с новой стаей"
+        })
+    }
+
     /// The breeds that live, with their numbers, the largest first.
     #[must_use]
     pub fn breeds(&self) -> Vec<(Kind, Mark, u32)> {
@@ -304,13 +411,19 @@ impl World {
         breeds
     }
 
-    /// At a birth: now and then a mark that neither parent has. True when one arose.
-    pub(crate) fn mutates(&mut self, genes: &mut Genes, kind: Kind, charmed: bool) -> bool {
+    /// At a birth: now and then a mark that neither parent has and hardly any of the kind. True when one arose.
+    /// Among a hundred golden deer one more is no news.
+    pub(crate) fn mutates(&mut self, genes: &mut Genes, kind: Kind, parents: [Mark; 2], charmed: bool) -> bool {
         if genes.mark != Mark::Plain || (self.time < self.saga.rests.mark && !charmed) || !self.rng.chance(if charmed { CHARMED } else { 1.0 } / NEW_MARK[kind.index()]) {
             return false;
         }
+        let few = self.few(kind);
+        let new: Vec<Mark> = Mark::RARE.into_iter().filter(|mark| !parents.contains(mark) && self.bearers(kind, *mark) <= few).collect();
+        if new.is_empty() {
+            return false;
+        }
         self.saga.rests.mark = self.time + MARK_REST;
-        genes.mark = Mark::RARE[self.rng.below(Mark::RARE.len())];
+        genes.mark = new[self.rng.below(new.len())];
         true
     }
 
@@ -319,8 +432,10 @@ impl World {
         if let Some(m) = self.who_mut(mother.id) {
             m.tale.young = m.tale.young.saturating_add(1);
         }
+        let (marks, few) = (self.scratch.marks[mother.kind.index()], self.few(mother.kind));
         let Some(child) = self.animals.last_mut().filter(|a| a.id == id) else { return };
         child.tale.mother = mother.id;
+        child.tale.first = new || (child.genes.mark != Mark::Plain && marks[child.genes.mark.index()] <= few);
         if new {
             child.tale.noted_until = self.time + 40.0;
             let told = Told::Mutant { id, kind: child.kind, mark: child.genes.mark, name: child.name().to_owned(), mother: mother.name().to_owned() };
@@ -375,8 +490,11 @@ impl World {
         for a in self.animals.iter_mut().filter(|a| a.group == new) {
             a.tale.led = Some(Led { to: to + Vec2::from_angle(a.id as f32 * 2.4) * 60.0, run: false, until: time + 22.0 });
         }
-        let leader = |group: u32| self.animals.iter().filter(|a| a.group == group && a.health > 0.0).max_by(|a, b| Self::might(a).total_cmp(&Self::might(b)));
-        if let (Some(a), Some(b)) = (leader(old), leader(new)) {
+        // Two of one name would be told as one at feud with itself: the next in might speaks for its half then.
+        let leader = |group: u32, but: &str| self.animals.iter().filter(|a| a.group == group && a.health > 0.0 && a.name() != but).max_by(|a, b| Self::might(a).total_cmp(&Self::might(b)));
+        if let Some(a) = leader(old, "")
+            && let Some(b) = leader(new, a.name())
+        {
             let told = Told::Split { id: b.id, names: [a.name().to_owned(), b.name().to_owned()] };
             self.told(told);
         }
@@ -389,6 +507,7 @@ impl World {
         let mark = if self.rng.chance(0.6) { Mark::RARE[self.rng.below(Mark::RARE.len())] } else { Mark::Plain };
         for a in &mut self.animals[first..] {
             a.genes.mark = mark;
+            a.tale.first = true;
             a.tale.noted_until = self.time + 40.0;
         }
         if let [a, b, ..] = &self.animals[first..] {
@@ -416,21 +535,24 @@ impl World {
             let enough = if kind.life().prey.is_empty() { BREED.0 } else { BREED.1 };
             for mark in Mark::RARE {
                 let count = self.bearers(kind, mark);
-                let known = self.saga.breeds.get(&(kind, mark)).map(|b| b.rules);
+                let known = self.saga.breeds.get(&(kind, mark)).map(|b| (b.rules, b.since));
                 let one = |world: &Self| world.animals.iter().find(|a| a.kind == kind && a.genes.mark == mark).map_or(0, |a| a.id);
                 match known {
                     None if count >= enough => {
-                        self.saga.breeds.insert((kind, mark), Breed { since: self.time, ..Breed::default() });
+                        // Of a small kind the first of a breed are a third of it at once: that is one piece of news.
+                        let third = count * 3 >= all;
+                        self.saga.breeds.insert((kind, mark), Breed { since: self.time, rules: third, ..Breed::default() });
                         let id = one(self);
-                        self.told(Told::Breed { kind, mark, count, id });
+                        self.told(Told::Breed { kind, mark, count, third, id });
                     }
                     Some(_) if count == 0 => {
                         let (last, female) = self.saga.breeds.remove(&(kind, mark)).unwrap_or_default().last;
                         self.told(Told::BreedGone { kind, mark, last, female });
                     }
-                    Some(rules) => {
-                        // Told again only after it has sunk well below a third.
-                        let now = if rules { count * 6 >= all } else { count >= enough && count * 3 >= all };
+                    Some((rules, since)) => {
+                        // Told again only after it has sunk well below a third, and never on the heels of its birth.
+                        let old = self.time > since + f64::from(SEASON);
+                        let now = if rules { count * 6 >= all } else { old && count >= enough && count * 3 >= all };
                         if now != rules
                             && let Some(breed) = self.saga.breeds.get_mut(&(kind, mark))
                         {
@@ -518,7 +640,8 @@ impl World {
                 }
             });
             let fit = |id: u32| self.who(id).is_some_and(|a| a.thirst < 50.0 && a.hunger < 75.0 && a.doing != Doing::Flee && a.tale.led.is_none());
-            if let Some((rival, _)) = rival.filter(|(rival, _)| fit(id) && fit(*rival)) {
+            let named = |id: u32| self.who(id).map(Animal::name);
+            if let Some((rival, _)) = rival.filter(|(rival, _)| fit(id) && fit(*rival) && named(id) != named(*rival)) {
                 pair = Some((id, rival));
                 break;
             }
@@ -555,6 +678,10 @@ impl World {
 
     fn face(&mut self, a: u32, b: u32, feud: bool) -> bool {
         let (Some(x), Some(y)) = (self.who(a), self.who(b)) else { return false };
+        // Told of two of one name, no one would know who won.
+        if x.name() == y.name() {
+            return false;
+        }
         // The time to come together is not counted as the fight's.
         let near = f64::from(x.at.distance(y.at) / 220.0);
         let told = Told::Duel { feud, ids: [a, b], names: [x.name().to_owned(), y.name().to_owned()] };
@@ -590,6 +717,7 @@ impl World {
         let (beaten, pack, from) = ((l.name().to_owned(), l.female), l.group, l.at);
         let Some(w) = self.who_mut(winner) else { return };
         w.tale.noted_until = time + 12.0;
+        w.tale.wins = w.tale.wins.saturating_add(1);
         if !duel.feud {
             w.tale.champion_until = time + f64::from(YEAR);
         }
@@ -630,6 +758,9 @@ impl World {
         Self::begun(self.time, 110.0, &mut self.saga.rests.rescue, &mut self.saga.rests.any);
         for (n, (_, id)) in deer.into_iter().enumerate() {
             self.lead(id, at + Vec2::from_angle(n as f32 * 1.6) * 34.0, true, 3.5);
+            if let Some(a) = self.who_mut(id) {
+                a.tale.saved = a.tale.saved.saturating_add(1);
+            }
         }
         let away = (at - fawn_at).normalize_or(Vec2::X);
         let to = self.nearest_land(at + away * 700.0, 300.0).unwrap_or(at);
@@ -650,6 +781,13 @@ impl World {
         [(0.0, 0.0), (160.0, 0.0), (-160.0, 0.0), (0.0, 160.0), (0.0, -160.0)].iter().map(|(x, y)| self.grass_at(Land::cell_of(p + Vec2::new(*x, *y)))).sum::<f32>() / 5.0
     }
 
+    /// Whether a herd can walk straight from one place to another. Looked at every few steps: a narrow lake across
+    /// the way would hold it at the shore.
+    fn dry_way(&self, from: Vec2, to: Vec2) -> bool {
+        let steps = (from.distance(to) / 75.0).ceil() as i32;
+        (1..steps).all(|n| self.walkable(from.lerp(to, n as f32 / steps as f32)))
+    }
+
     /// A herd whose range is bitten bare sets out for the best grass there is a dry way to.
     fn set_out(&mut self) -> bool {
         let time = self.time;
@@ -662,7 +800,7 @@ impl World {
         for _ in 0..26 {
             let p = from + Vec2::from_angle(self.rng.unit() * std::f32::consts::TAU) * self.rng.between(WALK.0, WALK.1);
             let there = if self.walkable(p) { self.sward(p) } else { 0.0 };
-            if there > here + 0.14 && best.is_none_or(|(_, b)| there > b) && (1..14).all(|n| self.walkable(from.lerp(p, n as f32 / 14.0))) {
+            if there > here + 0.14 && best.is_none_or(|(_, b)| there > b) && self.dry_way(from, p) {
                 best = Some((p, there));
             }
         }
@@ -676,7 +814,7 @@ impl World {
         let Some(leader) = self.animals.iter().filter(|a| a.group == herd && a.female).max_by(|a, b| a.age.total_cmp(&b.age)) else { return false };
         let told = Told::Trek { id: leader.id, name: leader.name().to_owned(), count };
         let long = f64::from(from.distance(to) / Kind::Deer.life().walk);
-        self.saga.trek = Some(Trek { herd, leader: leader.id, to, until: time + long * 1.35 + 12.0 });
+        self.saga.trek = Some(Trek { herd, leader: leader.id, to, until: time + long * 1.6 + 20.0 });
         Self::begun(time, 220.0, &mut self.saga.rests.trek, &mut self.saga.rests.any);
         self.told(told);
         true
@@ -696,9 +834,11 @@ impl World {
         let done = there > 0 && there * 5 >= (there + on_the_way.len()) * 3;
         if done || self.time > trek.until || there + on_the_way.len() == 0 {
             self.saga.trek = None;
-            if done && let Some(leader) = self.who(trek.leader) {
-                let told = Told::Arrived { id: leader.id, name: leader.name().to_owned(), female: leader.female };
-                self.told(told);
+            // The one that led may have died on the way: then the eldest female there is speaks for the herd.
+            let eldest = || self.animals.iter().filter(|a| a.group == trek.herd && a.female).max_by(|a, b| a.age.total_cmp(&b.age));
+            if let Some(leader) = self.who(trek.leader).or_else(eldest) {
+                let (id, name, female) = (leader.id, leader.name().to_owned(), leader.female);
+                self.told(if done { Told::Arrived { id, name, female } } else { Told::Halted { id, name } });
             }
             return;
         }
@@ -720,7 +860,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::sky::Spell;
-    use crate::{DT, SEASON};
+    use crate::{Stage, DT, SEASON};
 
     fn seconds(world: &mut World, seconds: f32) -> Vec<Told> {
         let mut told = Vec::new();
@@ -731,10 +871,12 @@ mod tests {
         told
     }
 
-    /// The share of the prey that is white after `years` of a world whose snow never melts, or never falls.
-    fn white_share(seed: u64, years: u32, snow: bool) -> (f32, f32) {
+    /// The share of the prey that is white at first and after `years` of a world whose snow never melts, or never
+    /// falls; and of all that hunters killed in it, how many were white.
+    fn white_share(seed: u64, years: u32, snow: bool) -> [f32; 3] {
         let mut world = World::new(seed, 1);
-        for a in world.animals.iter_mut().filter(|a| matches!(a.kind, Kind::Deer | Kind::Hare)) {
+        let prey = |a: &&mut Animal| matches!(a.kind, Kind::Deer | Kind::Hare);
+        for a in world.animals.iter_mut().filter(prey) {
             a.genes.mark = if a.id.is_multiple_of(3) { Mark::White } else { Mark::Plain };
         }
         let share = |world: &World| {
@@ -742,26 +884,114 @@ mod tests {
             prey.iter().filter(|a| a.genes.mark == Mark::White).count() as f32 / prey.len().max(1) as f32
         };
         let begun = share(&world);
-        world.saga.rests.mark = f64::MAX;
-        for _ in 0..(years as f32 * YEAR / DT) as u32 {
+        // No new marks, and no winner of a rut to father a whole herd's young: hunters alone choose here. A third of
+        // the prey being white, no mate is favoured for it either.
+        (world.saga.rests.mark, world.saga.rests.rut) = (f64::MAX, f64::MAX);
+        let (mut whites, mut killed, mut killed_white) = (BTreeSet::new(), 0.0, 0.0);
+        for tick in 0..(years as f32 * YEAR / DT) as u32 {
+            if tick % 10 == 0 {
+                whites.extend(world.animals.iter().filter(|a| a.genes.mark == Mark::White).map(|a| a.id));
+            }
             // The sky is held; the calendar goes on, so that there are springs to be born in.
             world.sky.spell = if snow { Spell::Snow } else { Spell::Clear };
+            // Nor does a golden age open land, whose own animals, all plain, would thin the white ones out.
+            (world.stage, world.stage_for) = (Stage::Calm, 0.0);
             world.step();
-            world.events.clear();
+            for event in world.events.drain(..) {
+                if let Event::Died { id, kind: Kind::Deer | Kind::Hare, cause: Cause::Killed, .. } = event {
+                    killed += 1.0;
+                    killed_white += if whites.contains(&id) { 1.0 } else { 0.0 };
+                }
+            }
         }
-        (begun, share(&world))
+        [begun, share(&world), killed_white / f32::max(killed, 1.0)]
     }
 
     #[test]
-    fn under_a_snow_that_never_melts_white_coats_spread_through_the_prey() {
-        // Three worlds each way, so that what is seen is the choosing and not one world's luck.
+    fn white_coats_spread_through_the_prey_under_a_lasting_snow_and_dwindle_on_lasting_grass() {
+        // Ten worlds each way, so that what is seen is the choosing and not one world's luck.
         let mean = |snow: bool| {
-            let shares = [3, 4, 5].map(|seed| white_share(seed, 5, snow));
+            let shares: Vec<[f32; 3]> = (3..13).map(|seed| white_share(seed, 6, snow)).collect();
             println!("snow {snow}: {shares:.2?}");
-            (shares.iter().map(|s| s.0).sum::<f32>() / 3.0, shares.iter().map(|s| s.1).sum::<f32>() / 3.0)
+            [0, 1, 2].map(|n| shares.iter().map(|s| s[n]).sum::<f32>() / shares.len() as f32)
         };
-        let ((begun, snowed), (_, green)) = (mean(true), mean(false));
-        assert!(snowed > begun * 1.2 && snowed > green + 0.1, "{begun} {snowed} {green}");
+        let ([begun, snowed, taken_in_snow], [_, green, taken_on_grass]) = (mean(true), mean(false));
+        println!("begun {begun:.3}; in snow {snowed:.3}, of the killed {taken_in_snow:.3}; on grass {green:.3}, of the killed {taken_on_grass:.3}");
+        assert!(taken_in_snow < snowed && taken_on_grass > green, "whom the hunters take");
+        assert!(snowed > begun + 0.04 && green < begun - 0.04, "what comes of it");
+    }
+
+    #[test]
+    fn a_mark_is_new_only_while_few_of_the_kind_bear_it_and_never_a_parents() {
+        let mut world = World::new(7, 1);
+        for (n, a) in world.animals.iter_mut().filter(|a| a.kind == Kind::Deer).enumerate() {
+            // The first four marks are borne by many, and the swift is a parent's.
+            a.genes.mark = [Mark::White, Mark::Black, Mark::Giant, Mark::Dwarf][n % 4];
+        }
+        world.look();
+        assert!(world.bearers(Kind::Deer, Mark::Dwarf) > world.few(Kind::Deer));
+        let mut arose = BTreeSet::new();
+        for _ in 0..3000 {
+            world.saga.rests.mark = 0.0;
+            let mut genes = Genes::first(&mut world.rng);
+            if world.mutates(&mut genes, Kind::Deer, [Mark::Swift, Mark::Plain], false) {
+                arose.insert(genes.mark);
+            }
+        }
+        assert_eq!(arose, BTreeSet::from([Mark::Golden, Mark::Leggy, Mark::Shaggy, Mark::Glowing]));
+    }
+
+    #[test]
+    fn genes_that_help_climb_a_little_and_never_to_their_end() {
+        let mut rng = island_core::Rng::new(5);
+        let mut herd: Vec<Genes> = (0..60).map(|_| Genes::first(&mut rng)).collect();
+        for _ in 0..200 {
+            // Only the faster half has young: harder choosing than any hunter's.
+            herd.sort_by(|a, b| b.speed.total_cmp(&a.speed));
+            herd.truncate(30);
+            let young: Vec<Genes> = (0..60).map(|_| Genes::child(&herd[rng.below(30)], &herd[rng.below(30)], &mut rng)).collect();
+            herd = young;
+        }
+        let mean = herd.iter().map(|g| g.speed).sum::<f32>() / 60.0;
+        assert!((1.05..1.3).contains(&mean), "{mean}");
+    }
+
+    #[test]
+    fn a_coat_alone_makes_no_legend_and_every_title_is_mourned_in_its_own_case() {
+        let mut world = an_autumn();
+        world.season = 0;
+        let stag = &mut world.animals[1];
+        (stag.genes.mark, stag.age) = (Mark::Golden, 2.1 * Kind::Deer.life().old_at);
+        assert_eq!(deed(stag), None, "it has done nothing");
+        stag.age = 400.0;
+        stag.tale.wins = 1;
+        assert_eq!(deed(stag), Some(("Золотой Рог", "взял верх в бою за стадо")));
+        let doe = &mut world.animals[2];
+        doe.age = 2.1 * Kind::Deer.life().old_at;
+        assert_eq!(deed(doe), None, "no one's mother is no Матерь");
+        doe.tale.young = 3;
+        let (title, _) = deed(doe).expect("a legend");
+        assert_eq!(of_title(title), "Седой Матери");
+        assert_eq!((of_title("Белый Князь XIV").as_str(), of_title("Мать Стаи").as_str()), ("Белого Князя XIV", "Матери Стаи"));
+        let died = Told::LegendDied { at: Vec2::ZERO, title: "Белый Князь II".to_owned(), female: false, cause: Cause::Age };
+        let line = crate::tell::tell(&Event::Saga(died), &world).map(|(text, _)| text);
+        assert_eq!(line.as_deref(), Some("Не стало Белого Князя II: годы взяли своё. Остров его помнит"));
+    }
+
+    #[test]
+    fn a_herd_that_does_not_come_to_its_grass_is_told_of_too() {
+        let mut world = an_autumn();
+        world.season = 0;
+        let doe = world.animals[2].id;
+        let far = world.animals[2].at + Vec2::new(5000.0, 0.0);
+        world.saga.trek = Some(Trek { herd: 1, leader: doe, to: far, until: world.time + 3.0 });
+        world.look();
+        world.walk_on();
+        assert_eq!(world.led_to(&world.animals[2]), Some("ведёт стадо"));
+        assert_eq!(world.led_to(&world.animals[1]), Some("идёт со стадом"));
+        let told = seconds(&mut world, 5.0);
+        assert!(told.iter().any(|t| matches!(t, Told::Halted { id, .. } if *id == doe)), "{told:?}");
+        assert!(world.saga.trek.is_none());
     }
 
     #[test]
@@ -890,6 +1120,7 @@ mod tests {
         world.look();
         let told = seconds(&mut world, 1.2);
         assert!(told.iter().any(|t| matches!(t, Told::Breed { kind: Kind::Deer, mark: Mark::White, .. })), "{told:?}");
+        assert!(!told.iter().any(|t| t.sort() == "breed rules"), "two lines of one breed in one second: {told:?}");
         assert_eq!(world.breeds().first().map(|b| (b.0, b.1)), Some((Kind::Deer, Mark::White)));
         for a in world.animals.iter_mut().filter(|a| a.genes.mark == Mark::White) {
             (a.health, a.cause) = (0.0, Cause::Cold);
@@ -897,5 +1128,22 @@ mod tests {
         let told = seconds(&mut world, 1.5);
         assert!(told.iter().any(|t| matches!(t, Told::BreedGone { last, .. } if !last.is_empty())), "{told:?}");
         assert_eq!((roman(1), roman(4), roman(19)), (String::new(), " IV".to_owned(), " XIX".to_owned()));
+    }
+
+    #[test]
+    fn a_black_she_wolf_a_shining_deer_and_a_hare_of_five_winters_are_legends_for_what_they_did() {
+        let mut world = an_autumn();
+        let genes = |mark: Mark| Genes { mark, ..Genes::first(&mut island_core::Rng::new(3)) };
+        let at = world.animals[0].at;
+        let mut put = |kind: Kind, mark: Mark| {
+            world.spawn(kind, at, 400.0, 0, genes(mark), true);
+            world.animals.pop().expect("the one put down")
+        };
+        let (mut wolf, mut deer, mut hare) = (put(Kind::Wolf, Mark::Black), put(Kind::Deer, Mark::Glowing), put(Kind::Hare, Mark::Plain));
+        assert_eq!((deed(&wolf), deed(&deer), deed(&hare)), (None, None, None), "none has done anything");
+        (wolf.tale.kills, deer.tale.escapes, hare.past.winters) = (3, 1, HARE_WINTERS);
+        let titles = [&wolf, &deer, &hare].map(|a| deed(a).expect("a legend").0);
+        assert_eq!(titles, ["Чёрная Волчица", "Северное Сияние", "Зимняя Бабка"]);
+        assert_eq!(titles.map(of_title), ["Чёрной Волчицы", "Северного Сияния", "Зимней Бабки"]);
     }
 }

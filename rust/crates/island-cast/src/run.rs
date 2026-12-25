@@ -8,9 +8,10 @@ use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RE
 use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::Doing;
 use island_world::director::Director;
+use island_world::herald::Herald;
 use island_world::places::PATH;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{tell, Event, Power, World, DT, TICKS};
+use island_world::{Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -21,10 +22,6 @@ use std::time::{Duration, Instant};
 /// Ticks between looks, and looks in a stretch.
 const LOOK_EVERY: u64 = 2;
 const LOOKS: usize = 10;
-/// Seconds between the news of viewers' lines, and the most of them told at once: a hundred keepers have more of
-/// it than anyone can read, and a meteor on a herd would have it all in one tick.
-const FAMILY_EVERY: f64 = 6.0;
-const FAMILY_AT_ONCE: u8 = 4;
 /// How long a dead world is shown before the next begins, in seconds.
 const MOURNING: f32 = 25.0;
 
@@ -68,26 +65,9 @@ struct Gathered {
     who: BTreeMap<Sector, BTreeMap<u32, Card>>,
     said: Vec<Said>,
     flashes: Vec<(f32, f32, f32)>,
-    /// When the news of viewers' lines was last told, and how many at that moment.
-    family: (f64, u8),
 }
 
 impl Gathered {
-    /// Whether one more piece of news of a line may be told now: one death and its heir are told together.
-    fn room_for_family(&mut self, time: f64) -> bool {
-        let (last, told) = self.family;
-        if time == last {
-            self.family.1 = told.saturating_add(1);
-            return told < FAMILY_AT_ONCE;
-        }
-        // An earlier time than the last is another world's.
-        let free = told == 0 || time < last || time - last >= FAMILY_EVERY;
-        if free {
-            self.family = (time, 1);
-        }
-        free
-    }
-
     fn look(&mut self, world: &World, director: &Director) {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
         let index = self.shots.len();
@@ -122,14 +102,13 @@ impl Gathered {
         }
     }
 
-    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director) {
+    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director, herald: &mut Herald) {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
+        herald.hear(world, events);
+        if let Some(line) = herald.say(DT) {
+            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8 });
+        }
         for event in events {
-            if let Some((text, tone)) = tell::tell(event, world)
-                && (!tell::of_a_line(event) || self.room_for_family(world.time))
-            {
-                self.said.push(Said::News { at, text, tone: tone.to_owned() });
-            }
             if let Event::Cast { power: Power::Meteor, at: place, .. } = event {
                 self.flashes.push((at, place.x, place.y));
             }
@@ -314,6 +293,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }),
     };
     let mut director = Director::new(&world);
+    let mut herald = Herald::default();
     let mut gathered = Gathered::default();
     // Stretch numbers grow over restarts too, so nothing kept anywhere answers with an older world's.
     let mut n = crate::hub::unix() / 2;
@@ -343,7 +323,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         world.step();
         let events = std::mem::take(&mut world.events);
         director.update(&world, &events, DT);
-        gathered.hear(&world, &events, &mut director);
+        gathered.hear(&world, &events, &mut director, &mut herald);
         if world.ended {
             ended_for += DT;
             world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent
@@ -455,15 +435,6 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
         let _ = std::fs::remove_dir_all(&data);
-    }
-
-    #[test]
-    fn the_news_of_many_lines_is_told_in_part() {
-        let mut gathered = Gathered::default();
-        let mut told = |time: f64, pieces: usize| (0..pieces).filter(|_| gathered.room_for_family(time)).count();
-        assert_eq!((told(100.0, 2), told(103.0, 2), told(106.5, 2)), (2, 0, 2), "a death with its heir, and a rest after it");
-        assert_eq!((told(200.0, 100), told(201.0, 1)), (usize::from(FAMILY_AT_ONCE), 0), "a herd under a meteor");
-        assert_eq!(told(12.0, 1), 1, "the next world has news of its own");
     }
 
     #[test]
