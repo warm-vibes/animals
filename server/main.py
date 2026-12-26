@@ -46,7 +46,7 @@ def log(*words):
 # ---------------------------------------------------------------- the world and its map, kept running
 
 def world_env(home):
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL")}   # the game never sees the bot's token
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "RESERVE_LOD_PRESET")}   # the game never sees the bot's token
     return {**keep, "HOME": str(home)}
 
 

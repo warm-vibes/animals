@@ -10,7 +10,9 @@ extends SceneTree
 ## In `<out>/live/`: `<seq>.json`, a chunk of `CHUNK_TICKS` ticks, never changed once written - the
 ## camera and the animals about it a few times a second, their names, the bodies, the sky and what
 ## was told; the viewer glides between the looks. In `<out>/status.json`, every second: the counts,
-## the vote, the funds, the paid orders waiting and settled. Chat lines and paid orders come in on
+## the vote, the funds, the paid orders waiting and settled, and what the server costs (`perf`). With
+## `RESERVE_LOD_PRESET` (or `lod_preset` in `reserve.json`) set to a preset of `LodPresets`, fewer of
+## the animals out of view are stepped in full; unset, the world lives as it always has. Chat lines and paid orders come in on
 ## the local port (`ViewerLink`). The world goes on from its newest save.
 ##
 ## The clock is the world's: a server too slow for full speed gives a slower world, not a broken one.
@@ -26,6 +28,12 @@ const AWAKE := {"near_margin": 60.0, "mid_margin": 300.0, "mid_update_interval_t
 const SPECIES := ["herbivore", "predator", "wolf", "hare", "scavenger"]
 const EATING := [&"graze", &"scavenge_carcass", &"drink"]
 const HURRYING := [&"flee_to_safe_area", &"hunt_prey"]
+const LodPresets := preload("res://scripts/server/lod_presets.gd")
+const ProcessUsage := preload("res://scripts/stats/process_usage.gd")
+## How often the CPU share in `status.json` is taken anew, in ms; and how many of the tick's
+## costliest parts it names.
+const CPU_EVERY_MS := 15000
+const PHASES_SHOWN := 5
 
 
 ## Stands where the game's camera does, for the director: where it looks and how near.
@@ -77,6 +85,18 @@ var _status_at := 0
 var _step_ms := 0.0
 var _speed_from := [0, 0.0]
 var _speed := 1.0
+## Ticks apart the animals' places are written (`LodPresets`), and the preset the world runs with.
+var _sample_ticks := SAMPLE_TICKS
+var _preset := ""
+## The whole tick, from the world's step to the files written, for `status.json`'s `perf`.
+var _tick_times = preload("res://scripts/stats/performance_window.gd").new()
+var _cpu_from := [0, 0.0]
+var _cpu_pct := -1.0
+## What each part of the tick cost since the CPU was last taken, in ms summed, and over how many
+## ticks; the costliest of them as last counted.
+var _phase_ms: Dictionary = {}
+var _phase_ticks := 0
+var _phases: Array = []
 
 
 func _initialize() -> void:
@@ -100,6 +120,14 @@ func _initialize() -> void:
 		var seed_value := int(config.get("seed", 0))
 		manager.initialize(bundle, seed_value if seed_value != 0 else 1 + int(Time.get_unix_time_from_system()) % 999983)
 	manager.lod_settings.merge(AWAKE, true)
+	var asked := OS.get_environment("RESERVE_LOD_PRESET")
+	if asked == "":
+		asked = str(config.get("lod_preset", ""))
+	_sample_ticks = LodPresets.apply(manager, asked)
+	if LodPresets.PRESETS.has(asked):
+		_preset = asked
+	elif asked != "":
+		push_warning("no LOD preset '%s': the world runs as it always has" % asked)
 	manager.set_lod_enabled(true)
 	story.bind(manager)
 	story.begin(data.get("story", {}))
@@ -124,11 +152,13 @@ func _initialize() -> void:
 	_first = _seq + 1
 	_chunk_from = manager.simulation_time
 	_speed_from = [Time.get_ticks_msec(), manager.simulation_time]
+	_cpu_from = [Time.get_ticks_msec(), ProcessUsage.cpu_seconds()]
 	_write("world.json", {"bounds": [view.bounds.size.x, view.bounds.size.y], "seed": manager.seed, "species": SPECIES,
 		"tick": manager.tick_duration})
 	_save()   # the map is drawn from a save: there is one from the start
 	Engine.max_fps = 40
-	print("reserve server: seed %d, %s" % [manager.seed, "a saved world" if not data.is_empty() else "a new world"])
+	print("reserve server: seed %d, %s, lod preset %s" % [manager.seed, "a saved world" if not data.is_empty() else "a new world",
+		_preset if _preset != "" else "none"])
 
 
 func _process(delta: float) -> bool:
@@ -140,22 +170,47 @@ func _process(delta: float) -> bool:
 		session.hear(message)
 	var begun := Time.get_ticks_usec()
 	manager.step_once()
+	var stepped := Time.get_ticks_usec()
+	_count_world_phases()
 	session.tick()
 	story.tick(manager.simulation_time)
 	director.update()
 	_follow()
-	_step_ms = lerpf(_step_ms, float(Time.get_ticks_usec() - begun) / 1000.0, 0.02)
+	var part := Time.get_ticks_usec()
+	_add_phase("server_world_step_ms", stepped - begun)
+	_add_phase("server_session_story_director_ms", part - stepped)
+	_step_ms = lerpf(_step_ms, float(part - begun) / 1000.0, 0.02)
 	var tick: int = manager.current_tick
-	if tick % SAMPLE_TICKS == 0:
+	if tick % _sample_ticks == 0:
 		_look()
+		part = _add_phase("server_look_ms", Time.get_ticks_usec() - part)
 	if tick % CHUNK_TICKS == 0:
 		_write_chunk()
+		part = _add_phase("server_chunk_ms", Time.get_ticks_usec() - part)
 	if Time.get_ticks_msec() - _status_at >= 1000:
 		_status_at = Time.get_ticks_msec()
 		_write_status()
+		part = _add_phase("server_status_ms", Time.get_ticks_usec() - part)
 	if tick % _autosave_ticks == 0:
 		_save()
+		part = _add_phase("server_save_ms", Time.get_ticks_usec() - part)
+	_phase_ticks += 1
+	_tick_times.add(float(Time.get_ticks_usec() - begun) / 1000.0)
 	return false
+
+
+## The world's own costs of the tick just stepped (`WorldState.performance_counters`, the `_ms` ones).
+func _count_world_phases() -> void:
+	var counters: Dictionary = manager.world_state.performance_counters
+	for key in counters.keys():
+		if str(key).ends_with("_ms"):
+			_phase_ms[key] = float(_phase_ms.get(key, 0.0)) + float(counters[key])
+
+
+## Adds `usec` to a part of the tick; returns now, where the next part starts.
+func _add_phase(name: String, usec: int) -> int:
+	_phase_ms[name] = float(_phase_ms.get(name, 0.0)) + float(usec) / 1000.0
+	return Time.get_ticks_usec()
 
 
 ## The camera on what the director follows, and the world awake about it once it has landed.
@@ -260,6 +315,8 @@ func _write_status() -> void:
 	if wall - int(_speed_from[0]) > 15000:
 		_speed = (manager.simulation_time - float(_speed_from[1])) * 1000.0 / float(wall - int(_speed_from[0]))
 		_speed_from = [wall, manager.simulation_time]
+	if wall - int(_cpu_from[0]) > CPU_EVERY_MS:
+		_take_cpu(wall)
 	var vote := {"next": maxf(0.0, session.vote.next_at - now)}
 	if not session.vote.current.is_empty():
 		var tallies: Array = session.vote.tallies()
@@ -272,7 +329,36 @@ func _write_status() -> void:
 	_write("status.json", {"at": Time.get_unix_time_from_system(), "seq": _seq, "first": _first, "speed": snappedf(_speed, 0.01),
 		"step_ms": snappedf(_step_ms, 0.1), "counts": session.census(), "lost": session.lost, "sky": _sky(), "vote": vote,
 		"teams": session.book.active_teams(maxf(0.0, session._teams_counted_at)), "cooling": cooling, "menu": menu,
-		"waiting": session.donations.waiting, "done": session.donations.done.slice(-60), "told": _told})
+		"waiting": session.donations.waiting, "done": session.donations.done.slice(-60), "told": _told, "perf": _perf()})
+
+
+## What the server costs: the whole tick in ms over the last 1800 ticks, the CPU share over the
+## last `CPU_EVERY_MS` (-1 off Linux), the memory resident, the animals stepped and asleep, the
+## preset, and the parts of the tick that cost most, in ms a tick.
+func _perf() -> Dictionary:
+	var times: Dictionary = _tick_times.summary()
+	var dormant := 0
+	for sector in manager.world_state._sector_states.values():
+		dormant += sector.get("dormant_records", []).size()
+	return {"tick_ms": {"mean": snappedf(float(times["mean"]), 0.01), "p95": snappedf(float(times["p95"]), 0.01),
+		"max": snappedf(float(times["max"]), 0.01)}, "cpu_pct": snappedf(_cpu_pct, 0.1),
+		"rss_mb": snappedf(ProcessUsage.rss_mb(), 0.1), "active": manager.world_state.get_living_agents().size(),
+		"dormant": dormant, "preset": _preset if _preset != "" else "none", "phases": _phases}
+
+
+## The CPU share since it was last taken, and the costliest parts of the ticks between.
+func _take_cpu(wall: int) -> void:
+	var cpu := ProcessUsage.cpu_seconds()
+	if cpu >= 0.0 and float(_cpu_from[1]) >= 0.0:
+		_cpu_pct = (cpu - float(_cpu_from[1])) * 100000.0 / float(maxi(1, wall - int(_cpu_from[0])))
+	_cpu_from = [wall, cpu]
+	var parts: Array = []
+	for key in _phase_ms.keys():
+		parts.append([str(key), float(_phase_ms[key]) / float(maxi(1, _phase_ticks))])
+	parts.sort_custom(func(x: Array, y: Array) -> bool: return float(x[1]) > float(y[1]))
+	_phases = parts.slice(0, PHASES_SHOWN).map(func(x: Array) -> Array: return [x[0], snappedf(float(x[1]), 0.001)])
+	_phase_ms.clear()
+	_phase_ticks = 0
 
 
 func _save() -> void:
