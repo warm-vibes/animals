@@ -12,7 +12,9 @@
 //! writes, and neither the bot nor the settling runs over such a book.
 
 use crate::hub::{unix, Ask, Hub, Now};
-use crate::tg::Bot;
+use crate::people::{self, Seen};
+use crate::{herald, outbox, push, ton};
+use crate::tg::{came_by, name_of, Bot};
 use island_core::Kind;
 use island_world::Power;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior};
@@ -87,6 +89,15 @@ pub struct Book {
     read_only: bool,
 }
 
+/// Writes a new order into the book in this state; one already "paid" is paid now.
+pub(crate) fn insert(db: &Connection, order: &Order, state: &str, now: f64) -> rusqlite::Result<usize> {
+    let kind = order.kind.map(|k| k.to_string()).unwrap_or_default();
+    db.execute(
+        "INSERT INTO orders (id, uid, name, power, species, stars, state, gift, made, paid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![order.id, order.uid, order.name, order.power, kind, order.stars, state, order.gift, now, (state == "paid").then_some(now)],
+    )
+}
+
 impl Book {
     /// The book at `path`; made when it is not there, with the earlier server's rows kept.
     ///
@@ -96,15 +107,30 @@ impl Book {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(BOOK_BUSY)?;
+        // Writes go into a log beside the book (`orders.db-wal`), put on the disk once for each and not several times,
+        // and whoever reads does not wait for them. The way a book is written stays with its file. Should another
+        // process hold it just now it is written the older way, as rightly and only slower, until the next start.
+        match db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) if mode == "wal" => {}
+            other => eprintln!("orders: the book has no log beside it this time: {other:?}"),
+        }
+        // Each write waits for the disk, for they are people's money; `lightly` is for those that are not.
+        db.execute_batch("PRAGMA synchronous=FULL")?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, uid INTEGER, name TEXT, power TEXT, species TEXT, stars INTEGER,
                  state TEXT, gift INTEGER DEFAULT 0, charge TEXT, made REAL, paid REAL, settled REAL, reason TEXT);
+             -- Asked for by their state every second: those paid, those to give back, the large ones done of late.
+             CREATE INDEX IF NOT EXISTS orders_state ON orders (state, settled);
              CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
              CREATE TABLE IF NOT EXISTS payments (charge TEXT PRIMARY KEY, order_id TEXT, uid INTEGER, stars INTEGER, at REAL);
              -- Payments an earlier server wrote with their orders only: Telegram may yet tell of one again.
              INSERT OR IGNORE INTO payments (charge, order_id, uid, stars, at)
-                 SELECT charge, id, uid, stars, COALESCE(paid, made, 0) FROM orders WHERE charge IS NOT NULL AND charge <> '';",
+                 SELECT charge, id, uid, stars, COALESCE(paid, made, 0) FROM orders WHERE charge IS NOT NULL AND charge <> '' AND charge NOT LIKE 'ton:%';",
         )?;
+        db.execute_batch(people::TABLE)?;
+        db.execute_batch(outbox::TABLE)?;
+        db.execute_batch(push::TABLE)?;
+        db.execute_batch(ton::TABLE)?;
         // Making tables that are there already writes nothing, and a file that is read-only still opens: this
         // is the one real write that shows the book can be written.
         db.execute("INSERT INTO kv VALUES ('boot', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [unix().to_string()])?;
@@ -122,23 +148,26 @@ impl Book {
     }
 
     /// None when the book could not be read or written: never to be taken for "nothing there".
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
         let db = self.db.lock().ok()?;
         f(&db).map_err(|e| eprintln!("orders: {e}")).ok()
     }
 
+    /// Writes for which the disk is not waited: who was here, how far they came, what became of an evening letter.
+    /// There are many of them at once when a post brings a crowd, and payments use the same book. A server that
+    /// falls loses none of them, a machine that loses power may lose the last. Nothing of money goes this way.
+    pub(crate) fn lightly<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+        self.with(|db| {
+            db.execute_batch("PRAGMA synchronous=NORMAL")?;
+            let done = f(db);
+            db.execute_batch("PRAGMA synchronous=FULL")?;
+            done
+        })
+    }
+
     /// A new order; a gift is as good as paid.
     pub fn make(&self, order: &Order) -> bool {
-        let state = if order.gift { "paid" } else { "new" };
-        let kind = order.kind.map(|k| k.to_string()).unwrap_or_default();
-        let now = unix() as f64;
-        self.with(|db| {
-            db.execute(
-                "INSERT INTO orders (id, uid, name, power, species, stars, state, gift, made, paid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![order.id, order.uid, order.name, order.power, kind, order.stars, state, order.gift, now, order.gift.then_some(now)],
-            )
-        })
-        .is_some()
+        self.with(|db| insert(db, order, if order.gift { "paid" } else { "new" }, unix() as f64)).is_some()
     }
 
     /// An invoice not paid yet and still young enough to be paid, if there is one.
@@ -284,9 +313,10 @@ impl Book {
         self.with(|db| db.execute("DELETE FROM orders WHERE state='new' AND made < ?1", [before])).unwrap_or(0)
     }
 
-    /// Stars paid for powers carried out, and how many such orders: what the world has earned.
+    /// Stars paid for powers carried out, and how many such orders: what the world has earned. What was paid for
+    /// in TON has its price in stars too, but no star came for it: it is counted apart, by `ton`.
     pub fn earned(&self) -> (u64, u64) {
-        self.with(|db| db.query_row("SELECT COALESCE(SUM(stars),0), COUNT(*) FROM orders WHERE state='done' AND gift=0", [], |row| Ok((row.get(0)?, row.get(1)?)))).unwrap_or((0, 0))
+        self.with(|db| db.query_row("SELECT COALESCE(SUM(stars),0), COUNT(*) FROM orders WHERE state='done' AND gift=0 AND COALESCE(charge, '') NOT LIKE 'ton:%'", [], |row| Ok((row.get(0)?, row.get(1)?)))).unwrap_or((0, 0))
     }
 
     pub fn get(&self, key: &str) -> Option<String> {
@@ -299,7 +329,8 @@ impl Book {
     }
 }
 
-const fn why(refused: &str) -> &'static str {
+/// Why the world refused a power, by the word kept with its order.
+pub(crate) const fn why(refused: &str) -> &'static str {
     match refused.as_bytes() {
         b"NoneLeft" => "этого вида на острове уже нет",
         b"NoLand" => "для неё здесь нет земли",
@@ -510,7 +541,7 @@ struct Owed {
 }
 
 /// The seconds Telegram asks to be left alone for, when it names them.
-fn retry_after(said: &str) -> Option<u64> {
+pub(crate) fn retry_after(said: &str) -> Option<u64> {
     said.rsplit_once("retry after ")?.1.trim().parse().ok()
 }
 
@@ -544,6 +575,12 @@ async fn give_back(book: &Book, bot: &Bot, admins: &[i64], owed: &mut HashMap<St
     for order in book.in_state("back") {
         if order.gift {
             close(book, &order.id, "refunded", "gift").await;
+            continue;
+        }
+        if order.charge.as_ref().is_some_and(|charge| charge.starts_with(ton::CHARGE)) {
+            // No stars were paid and no coins can be sent: the price is its donor's to spend again.
+            written(&order.id, "refunded", || book.ton_back(&order.id)).await;
+            println!("order {} is back in its donor's credit: {}", order.id, book.reason(&order.id));
             continue;
         }
         if owed.get(&order.id).is_some_and(|debt| Instant::now() < debt.next) {
@@ -687,7 +724,9 @@ struct Desk {
     hub: Arc<Hub>,
     book: Arc<Book>,
     bot: Bot,
-    button: Value,
+    origin: String,
+    /// Who may make a channel the island's.
+    admins: Vec<i64>,
     /// The first update not dealt with yet. Asking for it tells Telegram that all before it were taken.
     offset: i64,
     /// Updates dealt with that come after a payment not written down: they are sent again with it, and passed by.
@@ -699,9 +738,8 @@ struct Desk {
 
 impl Desk {
     fn new(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: &str) -> Self {
-        let button = json!({"inline_keyboard": [[{"text": "Смотреть остров", "web_app": {"url": format!("{origin}/")}}]]});
         let offset = book.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
-        Self { hub, book, bot, button, offset, dealt: HashSet::new(), greeted: HashMap::new(), waiting: Arc::new(Semaphore::new(GREETINGS)), sending: Arc::new(Semaphore::new(GREETERS)) }
+        Self { hub, book, bot, origin: origin.to_owned(), admins: Vec::new(), offset, dealt: HashSet::new(), greeted: HashMap::new(), waiting: Arc::new(Semaphore::new(GREETINGS)), sending: Arc::new(Semaphore::new(GREETERS)) }
     }
 
     /// Deals with updates in their order and waits for nothing but the book, so that no question about a payment
@@ -722,6 +760,15 @@ impl Desk {
                     lost = true;
                     continue;
                 }
+            } else if let Some(change) = update.get("my_chat_member") {
+                // Someone stopped the bot, or let it on again: whether it may write to them is known from here.
+                if change["chat"]["type"] == "private" {
+                    self.book.may_write(change["from"]["id"].as_i64().unwrap_or(0), change["new_chat_member"]["status"] != "kicked");
+                } else if change["chat"]["type"] == "channel" {
+                    herald::member(&self.book, &self.admins, change);
+                }
+            } else if let Some(pressed) = update.get("callback_query") {
+                self.pressed(pressed);
             } else {
                 self.greet(message);
             }
@@ -736,20 +783,53 @@ impl Desk {
         !lost
     }
 
+    /// A button under one of the bot's own letters. The one there is ends them.
+    fn pressed(&self, query: &Value) {
+        let hushed = query["data"] == push::HUSH && query["from"]["id"].as_i64().is_some_and(|uid| self.book.hush(uid, true));
+        let said = match (query["data"] == push::HUSH, hushed) {
+            (true, true) => "Хорошо, больше не пишу. Захочешь вестей с острова, отправь мне /push",
+            (true, false) => "Не вышло, нажми ещё раз",
+            _ => "",
+        };
+        let answer = json!({"callback_query_id": query["id"], "text": said, "show_alert": hushed});
+        // As a greeting is: on a task of its own, and dropped when too many wait.
+        if let Ok(place) = self.waiting.clone().try_acquire_owned() {
+            let (bot, sending) = (self.bot.clone(), self.sending.clone());
+            tokio::spawn(async move {
+                let _place = place;
+                if let Ok(_turn) = sending.acquire().await {
+                    let _ = bot.call("answerCallbackQuery", answer, 5).await;
+                }
+            });
+        }
+    }
+
     fn greet(&mut self, message: &Value) {
         if message["chat"]["type"] != "private" {
             return;
         }
         let text = message["text"].as_str().unwrap_or_default();
         let chat = message["chat"]["id"].as_i64().unwrap_or(0);
+        // The link they came by, when they came by one: kept with who they are, and handed on to the page, which
+        // opens on what they were about to do.
+        let start = text.strip_prefix("/start").map(|start| start.trim().to_owned());
         self.greeted.retain(|_, at| at.elapsed() < GREET_EVERY);
         // The terms and the word on payments are asked for by name and always answered: Telegram expects that of
         // a bot that takes stars. Only a greeting is held to one a chat in a while.
         let terms = text.starts_with("/terms") || text.starts_with("/paysupport");
         let words = if terms {
             json!({"chat_id": chat, "text": TERMS})
+        } else if text.starts_with("/push") && !self.greeted.contains_key(&chat) {
+            // In a private chat the chat's number is its viewer's. One not known yet is written down first: a wish
+            // must not be lost with its viewer.
+            self.book.seen(&Seen { uid: chat, name: &name_of(&message["from"]), start: None, writes: true, tz: None, opened: false });
+            self.book.hush(chat, false);
+            // Not promised for tonight while the letters go to no one.
+            let text = if push::on(&self.book) { "Снова буду писать тебе по вечерам, как дела у твоего зверя." } else { "Запомнил! Как только вечерние письма начнутся, напишу, как дела у твоего зверя." };
+            json!({"chat_id": chat, "text": text})
         } else if !text.is_empty() && !self.greeted.contains_key(&chat) {
-            json!({"chat_id": chat, "text": HELLO, "reply_markup": self.button})
+            let link = start.as_ref().filter(|start| came_by(start).is_some()).map(|start| format!("?s={start}")).unwrap_or_default();
+            json!({"chat_id": chat, "text": HELLO, "reply_markup": {"inline_keyboard": [[{"text": "Остров", "web_app": {"url": format!("{}/{link}", self.origin)}}]]}})
         } else {
             return;
         };
@@ -759,9 +839,16 @@ impl Desk {
             if !terms {
                 self.greeted.insert(chat, Instant::now());
             }
-            let (bot, sending) = (self.bot.clone(), self.sending.clone());
+            let (bot, sending, book) = (self.bot.clone(), self.sending.clone(), self.book.clone());
+            let who = message["from"]["id"].as_i64().zip(start).map(|(uid, start)| (uid, name_of(&message["from"]), start));
             tokio::spawn(async move {
                 let _place = place;
+                if let Some((uid, name, start)) = who {
+                    // Before they are answered, so that they are known by the time they press the button. Whoever
+                    // starts the bot lets it write to them.
+                    let seen = move || book.seen(&Seen { uid, name: &name, start: Some(&start), writes: true, tz: None, opened: false });
+                    let _ = tokio::task::spawn_blocking(seen).await;
+                }
                 if let Ok(_turn) = sending.acquire().await {
                     let _ = bot.call("sendMessage", words, 5).await;
                 }
@@ -775,7 +862,10 @@ async fn introduce(book: Arc<Book>, bot: Bot, origin: String) {
     loop {
         match bot.call("getMe", json!({}), 20).await {
             Ok(me) => {
-                book.set("bot", me["username"].as_str().unwrap_or_default());
+                let name = me["username"].as_str().unwrap_or_default();
+                book.set("bot", name);
+                // With a Mini App of the bot's own a link opens the island at once; without, by way of its chat.
+                book.set("door", &people::door_of(name, me["has_main_web_app"] == json!(true)));
                 let _ = bot.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Остров", "web_app": {"url": format!("{origin}/")}}}), 20).await;
                 println!("bot: @{}", me["username"].as_str().unwrap_or("?"));
                 return;
@@ -787,7 +877,7 @@ async fn introduce(book: Arc<Book>, bot: Bot, origin: String) {
 }
 
 /// The bot, for good: it answers a greeting, lets a payment through, and writes down what was paid.
-pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String) {
+pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String, admins: Vec<i64>) {
     if bot.off() {
         println!("bot: no token");
         return;
@@ -796,11 +886,11 @@ pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String) {
         eprintln!("bot: a server that only follows speaks to no one; the bot is not started");
         return;
     }
-    let mut desk = Desk::new(hub, book.clone(), bot.clone(), &origin);
+    let mut desk = Desk { admins, ..Desk::new(hub, book.clone(), bot.clone(), &origin) };
     // On a task of its own: a question about a payment, asked while the server was starting, has seconds left.
     tokio::spawn(introduce(book, bot.clone(), origin));
     loop {
-        match bot.call("getUpdates", json!({"offset": desk.offset, "timeout": 25, "allowed_updates": ["message", "pre_checkout_query"]}), 40).await {
+        match bot.call("getUpdates", json!({"offset": desk.offset, "timeout": 25, "allowed_updates": ["message", "pre_checkout_query", "my_chat_member", "callback_query"]}), 40).await {
             Ok(updates) => {
                 if !desk.take(updates.as_array().map_or(&[][..], Vec::as_slice)) {
                     tokio::time::sleep(RETAKE).await;
@@ -820,7 +910,7 @@ pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::mpsc;
 
@@ -1014,7 +1104,7 @@ mod tests {
         (Hub::new(asks), cast)
     }
 
-    fn wait<T>(work: impl Future<Output = T>) -> T {
+    pub(crate) fn wait<T>(work: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime").block_on(work)
     }
 
@@ -1146,16 +1236,18 @@ mod tests {
 
     /// Telegram as the bot meets it, on this machine: every call is kept, and answered as the test says. A call
     /// answered "hang" is never answered.
-    struct Telegram {
-        bot: Bot,
+    pub(crate) struct Telegram {
+        pub(crate) bot: Bot,
         calls: Arc<Mutex<Vec<(String, Value)>>>,
     }
 
     impl Telegram {
-        async fn new(said: impl Fn(&str, &Value) -> Result<Value, String> + Send + Sync + 'static) -> Self {
+        pub(crate) async fn new(said: impl Fn(&str, &Value) -> Result<Value, String> + Send + Sync + 'static) -> Self {
             let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
             let (kept, said) = (calls.clone(), Arc::new(said));
-            let answer = move |uri: axum::http::Uri, axum::Json(body): axum::Json<Value>| {
+            let answer = move |uri: axum::http::Uri, body: axum::body::Bytes| {
+                // A call with a picture in it is no JSON: it is kept as the text it is.
+                let body = serde_json::from_slice(&body).unwrap_or_else(|_| json!({"form": String::from_utf8_lossy(&body)}));
                 let (kept, said) = (kept.clone(), said.clone());
                 async move {
                     let method = uri.path().rsplit('/').next().unwrap_or_default().to_owned();
@@ -1175,7 +1267,7 @@ mod tests {
         }
 
         /// What was sent under this method so far.
-        fn sent(&self, method: &str) -> Vec<Value> {
+        pub(crate) fn sent(&self, method: &str) -> Vec<Value> {
             self.calls.lock().expect("the calls").iter().filter(|(called, _)| called == method).map(|(_, body)| body.clone()).collect()
         }
 
@@ -1205,10 +1297,31 @@ mod tests {
         Arc::new(hub)
     }
 
-    fn shared(name: &str) -> (Arc<Book>, std::path::PathBuf) {
+    pub(crate) fn shared(name: &str) -> (Arc<Book>, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!("island-book-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         (Arc::new(Book::open(&path).expect("a book")), path)
+    }
+
+    #[test]
+    fn the_book_waits_for_the_disk_with_money_and_not_with_the_rest() {
+        let (book, path) = shared("log");
+        let pragma = |name: &str| book.with(|db| db.query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, rusqlite::types::Value>(0))).expect("a pragma");
+        let (wal, full) = (rusqlite::types::Value::Text("wal".to_owned()), rusqlite::types::Value::Integer(2));
+        assert_eq!((pragma("journal_mode"), pragma("synchronous")), (wal.clone(), full.clone()));
+        let light = book.lightly(|db| db.query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0)));
+        assert_eq!((light, pragma("synchronous")), (Some(1), full.clone()));
+        assert_eq!((book.lightly(|db| db.execute("no such words", [])), pragma("synchronous")), (None, full), "and again after one that failed");
+        // A server that follows opens the book whether or not its own server has it open just now.
+        assert!(book.set("targets", "[]"));
+        assert_eq!(Book::followed(&path).expect("the book").get("targets").as_deref(), Some("[]"));
+        drop(book);
+        let follower = Book::followed(&path).expect("the book");
+        assert_eq!(follower.get("targets").as_deref(), Some("[]"));
+        let again = Book::open(&path).expect("the book");
+        assert!(again.set("targets", "[1]"));
+        assert_eq!(follower.get("targets").as_deref(), Some("[1]"));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1303,6 +1416,52 @@ mod tests {
     }
 
     #[test]
+    fn who_starts_the_bot_by_a_link_is_known_by_it_and_is_led_on_to_what_they_wanted() {
+        let (book, path) = shared("start");
+        let (hub, _cast) = world(|_| Some(Ok(())));
+        let hub = awake(hub);
+        wait(async {
+            let telegram = Telegram::new(|method, _| Ok(if method == "getMe" { json!({"username": "island_bot", "has_main_web_app": false}) } else { json!(true) })).await;
+            introduce(book.clone(), telegram.bot.clone(), "https://island.example".to_owned()).await;
+            assert_eq!(book.door().as_deref(), Some("https://t.me/island_bot?start="));
+            let mut desk = Desk::new(hub, book.clone(), telegram.bot.clone(), "https://island.example");
+            let said = |id: i64, text: &str| json!({"update_id": id, "message": {"from": {"id": id, "first_name": "Аня"}, "chat": {"id": id, "type": "private"}, "text": text}});
+            assert!(desk.take(&[said(11, "/start web-p_rain")]));
+            assert!(desk.take(&[said(12, "/start <script>")]));
+            let mut told = telegram.heard("sendMessage", 2).await;
+            told.sort_by_key(|body| body["chat_id"].as_i64());
+            let button = |body: &Value| body["reply_markup"]["inline_keyboard"][0][0].clone();
+            assert_eq!(button(&told[0]), json!({"text": "Остров", "web_app": {"url": "https://island.example/?s=web-p_rain"}}));
+            assert_eq!(button(&told[1])["web_app"]["url"], json!("https://island.example/"), "a link written wrong leads to the island all the same");
+            let known = |uid: i64| book.with(|db| db.query_row("SELECT src, writes, opened IS NULL FROM people WHERE uid=?1", [uid], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?))));
+            assert_eq!(known(11), Some(("web".to_owned(), true, true)));
+            assert_eq!(known(12), Some((String::new(), true, true)));
+            // They stop the bot.
+            let stopped = json!({"update_id": 13, "my_chat_member": {"chat": {"id": 11, "type": "private"}, "from": {"id": 11}, "new_chat_member": {"status": "kicked"}}});
+            assert!(desk.take(&[stopped]));
+            assert_eq!((known(11).map(|row| row.1), desk.offset), (Some(false), 14));
+            // They press «Тише» under a letter, and later ask for letters again.
+            let hush = json!({"update_id": 14, "callback_query": {"id": "c1", "from": {"id": 12}, "data": "hush"}});
+            assert!(desk.take(&[hush]));
+            assert_eq!((book.letters(12), desk.offset), ((true, true), 15));
+            assert_eq!(telegram.heard("answerCallbackQuery", 1).await[0]["callback_query_id"], json!("c1"));
+            desk.greeted.clear();
+            assert!(desk.take(&[json!({"update_id": 15, "message": {"from": {"id": 12}, "chat": {"id": 12, "type": "private"}, "text": "/push"}})]));
+            assert_eq!(book.letters(12), (true, false));
+            // The letters go to no one yet, and none is promised for tonight; one the bot never saw is heard too.
+            let words = telegram.heard("sendMessage", 3).await[2]["text"].as_str().unwrap_or_default().to_owned();
+            assert!(words.starts_with("Запомнил"), "{words}");
+            assert!(push::switch(&book, true) && desk.take(&[said(17, "/push")]));
+            assert_eq!((telegram.heard("sendMessage", 4).await[3]["text"].as_str().map(|text| text.starts_with("Снова")), book.letters(17)), (Some(true), (true, false)));
+            // An admin makes the bot an administrator of a channel.
+            desk.admins = vec![1];
+            assert!(desk.take(&[json!({"update_id": 16, "my_chat_member": {"chat": {"id": -1001, "type": "channel", "title": "Остров"}, "from": {"id": 1}, "new_chat_member": {"status": "administrator"}}})]));
+            assert_eq!(herald::channel(&book).map(|channel| channel.id), Some(-1001));
+        });
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn a_giving_back_refused_is_tried_again_and_its_people_are_told_once() {
         let book = book("refund");
         assert_eq!((book.paid("x", 7, "c1", 25), book.paid("y", 8, "c2", 50)), (Some(Paid::Back), Some(Paid::Back)));
@@ -1331,6 +1490,29 @@ mod tests {
             let to = |who: i64| telegram.sent("sendMessage").iter().filter(|body| body["chat_id"] == who).count();
             assert_eq!((to(1), to(7), to(8)), (1, 1, 1));
         });
+    }
+
+    #[test]
+    fn a_power_paid_in_ton_and_refused_is_its_donors_credit_and_telegram_is_not_asked() {
+        let (book, path) = shared("ton");
+        for id in ["yes", "no"] {
+            assert!(book.make(&Order { uid: 0, ..order(id, false) }));
+            sql(&book, &format!("UPDATE orders SET state='paid', paid=1, charge='ton:{id}' WHERE id='{id}'; INSERT INTO ton_ledger VALUES ('in:{id}', 'anya', 50, 1), ('pay:{id}', 'anya', -50, 1)"));
+        }
+        let credit = || book.with(|db| db.query_row("SELECT SUM(nano) FROM ton_ledger WHERE purse='anya'", [], |row| row.get::<_, i64>(0))).expect("a sum");
+        let (hub, cast) = world(|order| Some(if order == "yes" { Ok(()) } else { Err("NoLand".to_owned()) }));
+        wait(async {
+            let telegram = Telegram::new(|_, _| Ok(json!(true))).await;
+            let mut waiting = None;
+            carry_out(&hub, &book, &mut waiting).await;
+            assert_eq!((credit(), state(&book, "yes").as_str(), state(&book, "no").as_str()), (0, "done", "back"));
+            for _ in 0..2 {
+                give_back(&book, &telegram.bot, &[1], &mut HashMap::new()).await;
+            }
+            assert!(telegram.calls.lock().expect("the calls").is_empty(), "no stars to give back, and no one there to tell");
+        });
+        assert_eq!((credit(), state(&book, "no").as_str(), book.reason("no").as_str(), cast.try_iter().count()), (50, "refunded", "NoLand", 2));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1386,7 +1568,7 @@ mod tests {
         wait(async {
             let telegram = Telegram::new(|_, _| Ok(json!([]))).await;
             // Even started by mistake and with a token, neither of the two that deal with money does anything.
-            let both = async { tokio::join!(settle(hub.clone(), book.clone(), telegram.bot.clone(), vec![1]), super::bot(hub.clone(), book.clone(), telegram.bot.clone(), String::new())) };
+            let both = async { tokio::join!(settle(hub.clone(), book.clone(), telegram.bot.clone(), vec![1]), super::bot(hub.clone(), book.clone(), telegram.bot.clone(), String::new(), vec![1])) };
             assert!(tokio::time::timeout(Duration::from_millis(2500), both).await.is_err());
             assert!(telegram.calls.lock().expect("the calls").is_empty());
         });

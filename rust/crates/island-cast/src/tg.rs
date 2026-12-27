@@ -22,6 +22,40 @@ pub struct Person {
     pub id: i64,
     /// As everyone will see it, on every page and in the video: made plain by `plain`.
     pub name: String,
+    /// The link they came by just now, as they opened it: the Mini App's `start_param`.
+    pub start: Option<String>,
+    /// They let the bot write to them. False is only "not known": Telegram says it when it is so.
+    pub writes: bool,
+}
+
+/// The longest link into the island, in letters: a bot's `?start=` takes no more, nor other letters than these.
+const START: usize = 64;
+
+/// Where a link into the island was met: "tv" for the video's code, "web" for the plain page, "ch_<post>" for a
+/// post in the channel, "r_<code>" for a friend, or any other short word an ad was marked with. A link is that,
+/// or that, a dash, and what its follower was about to do ("web-p_rain"), which is the page's to read. None when
+/// it is written otherwise: anyone can make a link, and what is kept of one goes before the admins.
+#[must_use]
+pub fn came_by(start: &str) -> Option<&str> {
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if start.len() > START || !plain(start) {
+        return None;
+    }
+    let from = start.split_once('-').map_or(start, |(from, _)| from);
+    let (word, rest) = from.split_once('_').map_or((from, None), |(word, rest)| (word, Some(rest)));
+    let good = match (word, rest) {
+        ("r", rest) => rest.is_some_and(|code| code.len() == 10 && code.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        ("ch", rest) => rest.is_some_and(|post| !post.is_empty()),
+        (word, _) => (1..=24).contains(&from.len()) && word.starts_with(|c: char| c.is_ascii_lowercase()),
+    };
+    good.then_some(from)
+}
+
+/// A viewer's name out of what Telegram tells of them: the one they gave themselves; if nothing of it can be
+/// shown, the one Telegram knows them by.
+#[must_use]
+pub fn name_of(user: &Value) -> String {
+    ["first_name", "username"].iter().find_map(|field| plain(user[*field].as_str()?)).unwrap_or_else(|| "Зритель".to_owned())
 }
 
 /// The longest name shown, in letters.
@@ -89,8 +123,33 @@ impl Bot {
     /// One call of the Bot API: its result, or Telegram's words for why not. Never the address, which has the
     /// token in it.
     pub async fn call(&self, method: &str, body: Value, wait: u64) -> Result<Value, String> {
-        let url = format!("{}/bot{}/{method}", self.api, self.token);
-        let sent = self.http.post(url).json(&body).timeout(Duration::from_secs(wait)).send().await.map_err(|e| if e.is_timeout() { "timeout" } else { "network" }.to_owned())?;
+        self.answer(self.ask(method).json(&body), wait).await
+    }
+
+    /// A call with a file in it: a picture, under the name `photo`. The body's other fields go beside it.
+    pub async fn upload(&self, method: &str, body: &Value, picture: Vec<u8>, wait: u64) -> Result<Value, String> {
+        // Between two parts stands a line that is in none of them: the picture's own hash, which no picture has
+        // written in it.
+        let line = format!("island-{}", hex::encode(&<Sha256 as sha2::Digest>::digest(&picture)[..16]));
+        let mut form = Vec::with_capacity(picture.len() + 2048);
+        for (field, value) in body.as_object().into_iter().flatten() {
+            let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+            form.extend(format!("--{line}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").bytes());
+        }
+        form.extend(format!("--{line}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n").bytes());
+        form.extend(picture);
+        form.extend(format!("\r\n--{line}--\r\n").bytes());
+        self.answer(self.ask(method).header("Content-Type", format!("multipart/form-data; boundary={line}")).body(form), wait).await
+    }
+
+    fn ask(&self, method: &str) -> reqwest::RequestBuilder {
+        self.http.post(format!("{}/bot{}/{method}", self.api, self.token))
+    }
+
+    /// Sends a call and reads what came back. "timeout" is a call that may have been carried out; one that never
+    /// reached Telegram is "network", however long it took to find that out.
+    async fn answer(&self, call: reqwest::RequestBuilder, wait: u64) -> Result<Value, String> {
+        let sent = call.timeout(Duration::from_secs(wait)).send().await.map_err(|e| if e.is_timeout() && !e.is_connect() { "timeout" } else { "network" }.to_owned())?;
         let answer: Value = sent.json().await.map_err(|_| "not json".to_owned())?;
         if answer["ok"] == json!(true) {
             Ok(answer["result"].clone())
@@ -121,9 +180,7 @@ impl Bot {
             return None;
         }
         let user: Value = serde_json::from_str(field("user")?).ok()?;
-        // The name they gave themselves; if nothing of it can be shown, the one Telegram knows them by.
-        let name = ["first_name", "username"].iter().find_map(|field| plain(user[*field].as_str()?)).unwrap_or_else(|| "Зритель".to_owned());
-        Some(Person { id: user["id"].as_i64()?, name })
+        Some(Person { id: user["id"].as_i64()?, name: name_of(&user), start: field("start_param").map(str::to_owned), writes: user["allows_write_to_pm"] == json!(true) })
     }
 }
 
@@ -152,18 +209,50 @@ fn unescape(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn signed(token: &str, age: u64, now: u64, user: &str) -> String {
-        let fields = [("auth_date", (now - age).to_string()), ("query_id", "q".to_owned()), ("user", user.to_owned())];
+        signed_from(token, age, now, user, None)
+    }
+
+    /// The words Telegram gives a page opened by a link with this `start_param`.
+    pub(crate) fn signed_from(token: &str, age: u64, now: u64, user: &str, start: Option<&str>) -> String {
+        let mut fields = vec![("auth_date", (now - age).to_string()), ("query_id", "q".to_owned())];
+        fields.extend(start.map(|start| ("start_param", start.to_owned())));
+        fields.push(("user", user.to_owned()));
         let lines: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let mut key = Hmac::<Sha256>::new_from_slice(b"WebAppData").expect("a key");
         key.update(token.as_bytes());
         let mut mac = Hmac::<Sha256>::new_from_slice(&key.finalize().into_bytes()).expect("a key");
         mac.update(lines.join("\n").as_bytes());
         let escaped = user.replace('"', "%22").replace(' ', "+").replace('{', "%7B").replace('}', "%7D");
-        format!("auth_date={}&query_id=q&user={escaped}&hash={}", now - age, hex::encode(mac.finalize().into_bytes()))
+        let start = start.map(|start| format!("&start_param={start}")).unwrap_or_default();
+        format!("auth_date={}&query_id=q{start}&user={escaped}&hash={}", now - age, hex::encode(mac.finalize().into_bytes()))
+    }
+
+    #[test]
+    fn a_link_tells_where_it_was_met_and_nothing_it_should_not() {
+        for (start, from) in [
+            ("tv", "tv"), ("web", "web"), ("web-p_rain", "web"), ("web-a_3_1204", "web"), ("tv-", "tv"), ("ch_154", "ch_154"), ("ch_154-p_ark_2", "ch_154"),
+            ("r_0a1b2c3d4e", "r_0a1b2c3d4e"), ("r_0a1b2c3d4e-c_0", "r_0a1b2c3d4e"), ("ad_vk_december", "ad_vk_december"), ("abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwx"),
+        ] {
+            assert_eq!(came_by(start), Some(from), "{start}");
+        }
+        for start in ["", "-p_rain", "_x", "9", "Tv", "tv ", "тв", "tv?x", "<b>", "ch", "ch_", "r", "r_", "r_short", "r_0A1B2C3D4E", "r_0a1b2c3d4e5", &"a".repeat(25), &format!("tv-{}", "a".repeat(62))] {
+            assert_eq!(came_by(start), None, "{start:?}");
+        }
+        assert_eq!(came_by(&format!("tv-{}", "a".repeat(61))), Some("tv"), "as long as a link may be");
+    }
+
+    #[test]
+    fn the_link_a_viewer_came_by_is_read_only_from_what_telegram_signed() {
+        let bot = Bot::new("123:abc".to_owned());
+        let now = 1_800_000_000;
+        let opened = signed_from("123:abc", 10, now, r#"{"id":42,"first_name":"Аня","allows_write_to_pm":true}"#, Some("tv"));
+        assert_eq!(bot.person(&opened, now), Some(Person { id: 42, name: "Аня".to_owned(), start: Some("tv".to_owned()), writes: true }));
+        assert_eq!(bot.person(&opened.replace("start_param=tv", "start_param=ch_1"), now), None, "changed after signing");
+        assert_eq!(bot.person(&format!("{}&start_param=tv", signed("123:abc", 10, now, VASYA)), now), None, "added after signing");
     }
 
     const VASYA: &str = r#"{"id":42,"first_name":"Вася  Пупкин"}"#;
@@ -172,7 +261,7 @@ mod tests {
     fn only_telegram_can_say_who_a_viewer_is() {
         let bot = Bot::new("123:abc".to_owned());
         let now = 1_800_000_000;
-        assert_eq!(bot.person(&signed("123:abc", 10, now, VASYA), now), Some(Person { id: 42, name: "Вася Пупкин".to_owned() }));
+        assert_eq!(bot.person(&signed("123:abc", 10, now, VASYA), now), Some(Person { id: 42, name: "Вася Пупкин".to_owned(), start: None, writes: false }));
         assert_eq!(bot.person(&signed("123:other", 10, now, VASYA), now), None, "another bot's signature");
         assert_eq!(bot.person(&signed("123:abc", 86_400, now, VASYA), now).map(|p| p.id), Some(42), "a day old, to the second");
         assert_eq!(bot.person(&signed("123:abc", 86_401, now, VASYA), now), None, "too old");

@@ -123,7 +123,17 @@ so a viewer costs about a kilobyte a second, and any cache can stand in between.
 and for the player at `/tv/` where the admins have opened it, by the same renderer feeding ffmpeg, to the addresses
 the admins give in the page's «Эфир» sheet. Viewers vote on the weather, back a kind and take wards for free; for Telegram Stars they order a
 power (`island-world/src/power.rs`): it never finishes a kind, and is refunded when it cannot be carried out.
-`.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`. The Godot game takes no part in the service but its pictures
+`.env`: `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`, and `TWITCH_CHANNEL` and `CHANNEL_ID` until the admins name the channels in the page.
+With `TON_ADDRESS` (the owners' address; the server holds no key and never sends) the plain web page, and never the Mini App,
+also takes TON once an admin sets the rate in the «Эфир» sheet; `TON_API` and `TON_API_KEY` name the indexer asked what came
+(toncenter's v3 unless given). What is sent too little or too late stays its donor's credit. Orders in TON are counted by
+the visitor's address, which the proxy in front must tell in `X-Forwarded-For`; untold, only all of them together are held back.
+The orders are kept in `orders.db` with a log beside it (`orders.db-wal`): copy it with `sqlite3 orders.db ".backup …"`, or both files with the server stopped.
+The posts to the Telegram channel and the evening letters are off until an admin turns them on in the «Эфир» sheet.
+The code on the video and every link carry where they were met (`?startapp=tv`, `ch_<post>`, `r_<friend's code>`), kept
+with each viewer the first time; links open the island at once when the bot has a Main Mini App (BotFather), else by
+way of the bot's chat. While a Twitch channel is named its chat votes for free (`!дождь`, `!2`, `!олени`). The «Эфир»
+sheet also sets each power's price, with no deploy, and shows the week's newcomers by where they came from. The Godot game takes no part in the service but its pictures
 (`assets/sprites`, `assets/tiles/props_atlas.png`).
 
 ### Living Reserve (stream)

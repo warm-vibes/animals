@@ -574,9 +574,24 @@ impl Reel {
     }
 }
 
+/// Frames after which the video asks again where to send its viewers. Not each second: the answer is in the book,
+/// and a book that another process holds would hold the picture up.
+const GUIDED: u64 = RATE as u64 * 30;
+
+/// Where the video sends its viewers, as it is just now: the bot's name may come, and the way in may change, while
+/// the video runs.
+fn guide(words: &mut Words, invite: &dyn Fn() -> String) {
+    let address = invite();
+    let line = address.trim_start_matches("https://");
+    if line != words.invite {
+        words.invite = line.to_owned();
+        words.code = Some(address.as_str()).filter(|address| !address.is_empty()).and_then(art::code);
+    }
+}
+
 /// One run of the encoder: from its start until video is no longer wanted, or it stops or hangs. `private` is
 /// whether a sender can be told its key otherwise than on its command line.
-fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: bool) {
+fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> String, private: bool) {
     let started = std::fs::create_dir_all(hls).and_then(|()| sound_door()).and_then(|(door, port)| Ok((encoder(hls, port).spawn()?, door)));
     let (mut child, door) = match started {
         Ok(started) => started,
@@ -633,7 +648,8 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
     let mut scene = Scene::new(0);
     let mut frame = Frame::new(SIZE.0, SIZE.1);
     let mut before: Option<View> = None;
-    let mut words = Words { invite: invite.trim_start_matches("https://").to_owned(), code: Some(invite).filter(|address| !address.is_empty()).and_then(art::code), ..Words::default() };
+    let mut words = Words::default();
+    guide(&mut words, invite);
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
     loop {
@@ -705,6 +721,10 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
         let_go += late;
         std::thread::sleep(wait);
         if frames.is_multiple_of(u64::from(RATE)) {
+            words.call = hub.call();
+            if frames.is_multiple_of(GUIDED) {
+                guide(&mut words, invite);
+            }
             if !hub.tv_wanted() {
                 break;
             }
@@ -759,8 +779,7 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
             continue;
         }
         let began = Instant::now();
-        // Where a viewer is sent is asked for each time video starts: the bot's name may have come, or changed, since.
-        show(hub, &hls, &art, &mut pen, &invite(), private);
+        show(hub, &hls, &art, &mut pen, invite, private);
         hub.tv_on.store(0, Ordering::Relaxed);
         // A player that comes now must be told to wait, not handed the list of a video that has ended.
         let _ = std::fs::remove_dir_all(&hls);

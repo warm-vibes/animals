@@ -4,7 +4,7 @@
 //! the screen with its music, and goes on when the feed is back.
 //!
 //! Where the video goes and whether a player wants it are read from what the world's server keeps: the book in
-//! the folder both share, and its `/now`.
+//! the folder both share, and its `/now`; what the video says to its viewers, from its `/call`.
 
 use crate::hub::{unix, Hub, Stretch};
 use crate::pay::Book;
@@ -84,6 +84,11 @@ pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
                 if now["live"].as_bool() == Some(true) {
                     next = from_here(next, now["first"].as_u64().unwrap_or(0), now["seq"].as_u64().unwrap_or(0));
                 }
+            }
+            // While that server is away, or is of before it told this, what was said last stands.
+            let call = fetch(&client, &format!("{from}/call")).await.ok().flatten().and_then(|body| serde_json::from_slice(&body).ok());
+            if let (Some(call), Ok(mut calls)) = (call, hub.calls.write()) {
+                *calls = call;
             }
             if next == 0 {
                 tokio::time::sleep(Duration::from_secs(1)).await;

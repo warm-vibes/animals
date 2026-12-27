@@ -3,6 +3,7 @@
 //! and when the server is told to stop; what viewers ask carried out between ticks; and when a world ends, a pause,
 //! and the next one.
 
+use crate::call::{self, Sight};
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
 use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
@@ -48,8 +49,8 @@ fn save(world: &World, data: &Path) -> bool {
     true
 }
 
-fn menu() -> Vec<Item> {
-    Power::ALL.iter().map(|p| Item { id: p.id(), label: p.words().0, note: p.words().1, stars: p.stars(), good: p.good(), of_a_kind: p.of_a_kind() }).collect()
+fn menu(hub: &Hub) -> Vec<Item> {
+    Power::ALL.iter().map(|p| Item { id: p.id(), label: p.words().0, note: p.words().1, stars: hub.price(*p), good: p.good(), of_a_kind: p.of_a_kind() }).collect()
 }
 
 fn sky_of(world: &World) -> Sky {
@@ -208,8 +209,24 @@ fn breeds_of(world: &World) -> Vec<String> {
     all.into_iter().take(3).map(|(count, name)| format!("{name} {count}")).collect()
 }
 
-fn now_of(world: &World, seq: u64, first: u64) -> Now {
-    let vote = world.crowd.vote.as_ref().map(|v| ((v.closes - world.time).max(0.0) as f32, v.choices.iter().zip(v.tally()).map(|(p, n)| (p.words().0.to_owned(), n)).collect()));
+/// Each choice of the vote that is open, by its name, and its votes.
+fn choices_of(world: &World) -> Option<Vec<(String, usize)>> {
+    world.crowd.vote.as_ref().map(|v| v.choices.iter().zip(v.tally()).map(|(p, n)| (p.words().0.to_owned(), n)).collect())
+}
+
+/// What the video says to its viewers just now: what to do, and while a chat is read, how to vote from it.
+fn call_of(world: &World, hub: &Hub) -> Vec<String> {
+    let sick = world.animals.iter().filter(|a| a.sick_until > world.time).count();
+    let sight = Sight { counts: world.counts(), stage: world.stage as u8, burning: world.fires.len(), sick: sick as f32 / world.animals.len().max(1) as f32, ended: world.ended };
+    let mut call = vec![call::act(&sight, |power| hub.price(power))];
+    if hub.chat_on.load(Ordering::Relaxed) {
+        call.push(call::chat(choices_of(world).as_deref()));
+    }
+    call
+}
+
+fn now_of(world: &World, seq: u64, first: u64, hub: &Hub) -> Now {
+    let vote = world.crowd.vote.as_ref().map(|v| (v.closes - world.time).max(0.0) as f32).zip(choices_of(world));
     Now {
         at: crate::hub::unix() as f64,
         seq,
@@ -224,7 +241,7 @@ fn now_of(world: &World, seq: u64, first: u64) -> Now {
         vote,
         next_vote: (world.crowd.next_vote - world.time).max(0.0) as f32,
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
-        menu: menu().into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
+        menu: menu(hub).into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
         sectors: world.open.len(),
         breeds: breeds_of(world),
         ended: world.ended,
@@ -356,6 +373,9 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         let events = std::mem::take(&mut world.events);
         director.update(&world, &events, DT);
         gathered.hear(&world, &events, &mut director, &mut herald);
+        if let Ok(mut wards) = hub.wards.lock() {
+            wards.note(&world, &events, crate::hub::unix());
+        }
         if world.ended {
             ended_for += DT;
             world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent
@@ -369,7 +389,11 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if world.tick.is_multiple_of(TICKS) {
             if let Ok(mut state) = hub.now.write() {
-                *state = now_of(&world, n, first);
+                *state = now_of(&world, n, first, hub);
+            }
+            let call = call_of(&world, hub);
+            if let Ok(mut told) = hub.calls.write() {
+                *told = call;
             }
             kinds.extend(Kind::ALL.iter().filter(|k| world.count(**k) > 0));
         }
@@ -472,6 +496,20 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_price_the_admins_set_is_on_the_menu_and_on_the_video_at_once() {
+        let (asks, _asked) = std::sync::mpsc::channel();
+        let (hub, mut world) = (Hub::new(asks), World::new(7, 1));
+        let rain = |now: &Now| now.menu.iter().find(|item| item.id == "rain").map(|item| item.stars);
+        assert_eq!(rain(&now_of(&world, 2, 1, &hub)), Some(Power::Rain.stars()));
+        hub.prices.write().expect("the prices").insert("rain".to_owned(), 30);
+        assert_eq!(rain(&now_of(&world, 2, 1, &hub)), Some(30));
+        world.fires.extend((0..40).map(|x| ((x, 0), 10.0)));
+        assert_eq!(call_of(&world, &hub), ["Остров горит — потуши: 30 ⭐"], "and no word of a chat no one reads");
+        hub.chat_on.store(true, Ordering::Relaxed);
+        assert_eq!(call_of(&world, &hub)[1..], [call::chat(None)]);
     }
 
     #[test]

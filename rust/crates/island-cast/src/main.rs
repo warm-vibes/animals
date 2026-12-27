@@ -5,7 +5,11 @@
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
 //! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`;
-//! and `OMENS_OFF`, the world's rare events that are not to happen, by name with commas between (`fate::Omen`).
+//! `OMENS_OFF`, the world's rare events that are not to happen, by name with commas between (`fate::Omen`);
+//! `TWITCH_CHANNEL`, the channel whose chat votes, and `CHANNEL_ID`, the Telegram channel the bot posts to, each
+//! until the admins name one in the «Эфир» sheet; `TON_ADDRESS`, the owners' TON address, with which the plain page
+//! also takes TON once the admins set a rate, and `TON_API` and `TON_API_KEY`, the indexer that is asked what came
+//! there (toncenter's, with no key, unless named).
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
@@ -13,12 +17,21 @@
 //! only to read it, and a token given to it is not used.
 
 mod art;
+mod call;
+mod chat;
 mod follow;
+mod herald;
 mod hub;
+mod outbox;
 mod pay;
+mod people;
+mod prices;
+mod push;
 mod run;
 mod tg;
+mod ton;
 mod video;
+mod wards;
 mod web;
 
 use hub::Hub;
@@ -133,9 +146,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
+    if let (Some(saved), Ok(mut prices)) = (book.get("prices"), hub.prices.write()) {
+        *prices = prices::read(&saved);
+    }
+    if let Ok(mut channel) = hub.chat.write() {
+        // An empty name in the book is an admin's word too: they turned the chat off.
+        *channel = book.get("chat").or_else(|| chat::channel_of(&var("TWITCH_CHANNEL", ""))).unwrap_or_default();
+    }
+    if follow.is_empty() {
+        herald::hook_env(&book, &var("CHANNEL_ID", ""));
+        if let Ok(mut wards) = hub.wards.lock() {
+            *wards = wards::Wards::from(book.tales());
+        }
+    }
+    // A follower has no part in money, this kind included.
+    let rail = if follow.is_empty() { ton::Rail::open(&book, &var("TON_ADDRESS", ""), &var("TON_API", ""), var("TON_API_KEY", "")).map(Arc::new) } else { None };
     let told: Vec<i64> = admins.iter().copied().collect();
+    let (cards, asked_for) = mpsc::sync_channel(4);
     let mut app = web::App::new(hub.clone(), book.clone(), bot.clone(), admins, origin.clone(), data.clone(), &game)?;
     app.dev = dev;
+    app.ton = rail.clone();
     if !app.dev.is_empty() {
         println!("web: a preview, its key lets anyone in as an admin and nothing is paid");
     }
@@ -152,9 +182,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if var("VIDEO", "on") != "off" {
         let (hub, data, game, book, origin) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone());
-        // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
-        // word with Telegram, which is later than this.
-        let invite = move || book.get("bot").filter(|name| !name.is_empty()).map_or_else(|| origin.clone(), |name| format!("https://t.me/{name}"));
+        // Asked while video runs, not once here: the way in is in the book only after the bot's first word with
+        // Telegram, which is later than this.
+        let invite = move || ton::way(&book, &origin, hub::unix()).unwrap_or_else(|| book.door().map_or_else(|| origin.clone(), |door| format!("{door}tv")));
         let following = !follow.is_empty();
         std::thread::Builder::new().name("video".into()).spawn(move || {
             let _watch = following.then(|| Watch(hub.clone(), "video"));
@@ -179,14 +209,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (app, game, fallen) = (app.clone(), game.clone(), fallen.clone());
         std::thread::Builder::new().name("preview".into()).spawn(move || {
             let _side = Side("preview", fallen);
-            web::keep_preview(&app, &game);
+            web::keep_preview(&app, &game, &asked_for);
         })?;
     }
     let port: u16 = var("PORT", "3000").parse()?;
     let fell = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
         // A follower's one task is to follow, and it is over only by a fall; it has no part in money.
         let (mut speaking, mut settling) = if follow.is_empty() {
-            (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin)), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
+            // Votes from a chat are no part of what must not fall: without them the rest goes on.
+            tokio::spawn(chat::run(hub.clone()));
+            // Nor are the letters and the channel's posts.
+            tokio::spawn(push::run(hub.clone(), book.clone()));
+            if let Some(rail) = rail {
+                tokio::spawn(ton::run(book.clone(), rail));
+            }
+            if !bot.off() {
+                tokio::spawn(herald::run(herald::Herald::new(hub.clone(), book.clone(), cards, &data)));
+                tokio::spawn(outbox::run(hub.clone(), outbox::Carrier::new(book.clone(), bot.clone(), &origin, &data)));
+            }
+            (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin, told.clone())), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
         } else {
             (tokio::spawn(std::future::pending::<()>()), tokio::spawn(follow::run(hub.clone(), book, follow)))
         };

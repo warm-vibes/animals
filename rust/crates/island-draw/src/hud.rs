@@ -18,6 +18,8 @@ pub struct Words {
     /// Where viewers go to take part, and that address as a square code.
     pub invite: String,
     pub code: Option<Picture>,
+    /// What to do there, and how to take part from a platform's chat: the server's `/call`.
+    pub call: Vec<String>,
 }
 
 impl Words {
@@ -97,17 +99,26 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
         frame.rect((w - wide) / 2, px(150.0), wide, px(58.0), back);
         pen.middle(frame, text, w as f32 / 2.0, 190.0 * s, tall, ink, 0);
     }
+    // The lines at the foot, from the lowest: the address, the chat's words when a chat is read, the call to act.
+    let chat = words.call.get(1).filter(|line| !line.is_empty());
+    let rise = if chat.is_some() { 28.0 * s } else { 0.0 };
     if let Some((text, _)) = &words.caption {
-        pen.middle(frame, text, w as f32 / 2.0, h as f32 - 84.0 * s, size(26.0), [255; 4], 2);
+        pen.middle(frame, text, w as f32 / 2.0, h as f32 - 84.0 * s - rise, size(26.0), [255; 4], 2);
     }
     // Where to take part: the address, and its code for a phone's camera.
     if let Some(picture) = &words.code {
         let code = (picture.w as f32 * 4.0 * s) as i32;
         frame.rect(w - code - px(22.0), h - code - px(22.0), code + px(12.0), code + px(12.0), [255; 4]);
         frame.draw(picture, [0, 0, picture.w, picture.h], [(w - code - px(16.0)) as f32, (h - code - px(16.0)) as f32, code as f32, code as f32], 255);
+        pen.middle(frame, "Наведи камеру", w as f32 - px(16.0) as f32 - code as f32 / 2.0, (h - code) as f32 - 30.0 * s, size(17.0), [255, 226, 150, 255], 2);
+    }
+    if let Some(line) = chat {
+        pen.middle(frame, line, w as f32 / 2.0, h as f32 - 44.0 * s, size(19.0), [214, 196, 255, 255], 2);
     }
     if !words.invite.is_empty() {
-        pen.middle(frame, "Спаси остров или сожги его:", w as f32 / 2.0, h as f32 - 44.0 * s, size(20.0), [255, 226, 150, 255], 2);
+        // The font has no shape for the emoji a page writes a price with; it has this star.
+        let act = words.call.first().map_or_else(|| "Сканируй: спаси остров".to_owned(), |act| act.replace('⭐', "★"));
+        pen.middle(frame, &act, w as f32 / 2.0, h as f32 - 44.0 * s - rise, size(22.0), [255, 226, 150, 255], 2);
         pen.middle(frame, &words.invite, w as f32 / 2.0, h as f32 - 16.0 * s, size(24.0), [255; 4], 2);
     }
 }

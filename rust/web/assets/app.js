@@ -1,6 +1,10 @@
 // The page about the viewer. The world, its pictures and its music are the Rust in island_web (WASM); this
 // fetches the feed for it, puts its frames on the canvas, plays its sound, and is the buttons.
 import init, { Viewer } from './island_web.js'
+import { openDoor, wanted } from './door.js'
+import { openDesk } from './desk.js'
+import { startLetters } from './letters.js'
+import { openTon, resumeTon, takesTon } from './ton.js'
 
 // A private preview may be tried with no Telegram: its address ends with #dev=<its key>, kept for the next visit.
 let devKey = (location.hash.match(/dev=([\w-]+)/) || [])[1] || ''
@@ -150,7 +154,9 @@ function showState() {
     $('counts').replaceChildren(...state.kinds.map((k, n) => { const b = document.createElement('button'), i = document.createElement('i'), c = document.createElement('span')
       i.style.backgroundImage = `url(/art/${k.art}_atlas.png)`; b.append(i, c); b.setAttribute('aria-label', k.many); b.onclick = () => cheer(n, k); return b }))
     for (const it of state.menu) { const b = document.createElement('button'); b.innerHTML = '<span></span><span class="stars"></span>'
-      b.children[0].textContent = it.label; b.children[1].textContent = `${it.stars} ⭐`; b.onclick = () => openItem(it); $(it.good ? 'good' : 'ill').append(b) } }
+      b.children[0].textContent = it.label; b.children[1].textContent = `${it.stars} ⭐`; b.dataset.power = it.id; b.onclick = () => openItem(state.menu.find(i => i.id === it.id) || it); $(it.good ? 'good' : 'ill').append(b) } }
+  // The admins may change a price while the page is open: its button says so at once.
+  for (const it of state.menu) { const s = document.querySelector(`[data-power="${it.id}"] .stars`), price = `${it.stars} ⭐`; if (s && s.textContent !== price) s.textContent = price }
   ;[...$('counts').children].forEach((b, n) => { const c = state.counts[n]; b.children[1].textContent = c; b.classList.toggle('low', c < 6); b.classList.toggle('mine', team === n) })
   const mood = $('mood'); mood.className = 'mood' + (state.stage === 1 ? ' gold' : state.stage === 2 ? ' hell' : '')
   mood.children[0].style.width = `${state.mood}%`; mood.children[1].textContent = state.stage === 1 ? 'ЗОЛОТОЙ ВЕК' : state.stage === 2 ? 'АД' : `гармония ${state.mood}%`
@@ -175,32 +181,53 @@ async function post(what, body) {
     return said
   } catch (e) { return { error: 'Нет связи, попробуй ещё раз' } }
 }
-function needTelegram() { if (tg) return false; location.href = `https://t.me/${(state && state.bot) || 'animals_reserve_bot'}?start=site`; return true }
-async function ask(what, body) {
-  if (needTelegram()) return false
+// On the plain page an act opens the way into Telegram, and never leaves the page by itself; `want` goes along.
+function needTelegram(want) { if (tg) return false; openDoor($('sheet'), state, want); return true }
+// Come by a link that carried an act: its sheet is opened, or a card with the one button that does it. Never done by
+// the link alone: anyone can make a link and spread it, and the one animal a viewer cares for is theirs to choose.
+async function arrive([what, a, b]) {
+  if (!what) return
+  if (!state) await readNow()
+  if (!state) return
+  const power = what === 'p' && state.menu.find(i => i.id === a)
+  if (power) openItem(power, b)
+  else if (what === 'c' && state.kinds[a]) propose('Поболеем вместе?', state.kinds[a].many, 'Болеть', () => cheer(+a, state.kinds[a]))
+  else if (what === 'a' && +a === state.number) propose('Зверь ждёт тебя', 'опека бесплатна', 'Опекать', async () => { if (await ask('adopt', { id: +b })) toast('Зверь теперь под твоей опекой') })
+}
+function propose(text, note, word, act) {
+  const card = $('card'), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
+  $('caption').hidden = true; box.textContent = text; small.textContent = note; box.append(small)
+  b.textContent = word; b.onclick = () => { card.hidden = true; act() }
+  card.replaceChildren(box, b); card.hidden = false
+  clearTimeout(card.t); card.t = setTimeout(() => card.hidden = true, 30000)
+}
+async function ask(what, body, want) {
+  if (needTelegram(want || what)) return false
   const r = await post(what, body); if (r.error) { toast(r.error); return false }
   tg.HapticFeedback.selectionChanged(); return true
 }
-async function cheer(n, k) { if (await ask('cheer', { kind: n })) { team = n; showState(); toast(`Ты болеешь: ${k.many}. Самым дружным раз в 5 минут достаётся выводок`) } }
-function openItem(it) {
+async function cheer(n, k) { if (await ask('cheer', { kind: n }, `c_${n}`)) { team = n; showState(); toast(`Ты болеешь: ${k.many}. Самым дружным раз в 5 минут достаётся выводок`) } }
+function openItem(it, chosen) {
   const sheet = $('sheet'), box = document.createElement('div'); let kind = -1
   box.innerHTML = '<h2></h2><p></p>'; box.children[0].textContent = it.label; box.children[1].textContent = it.note
-  const go = document.createElement('button'); go.className = 'go' + (it.good ? '' : ' ill'); go.textContent = tg ? `${it.good ? 'Сделать' : 'Устроить'} за ${it.stars} ⭐` : 'Открыть в Telegram'
+  const go = document.createElement('button'); go.className = 'go' + (it.good ? '' : ' ill'); go.textContent = `${it.good ? 'Сделать' : 'Устроить'} за ${it.stars} ⭐`
   const free = document.createElement('button'); free.className = 'go'; free.textContent = 'Бесплатно (админ)'
+  // On the plain page alone, and nowhere within Telegram: there the island is paid for in Stars.
+  const coin = document.createElement('button'); coin.className = 'go'; coin.textContent = 'Криптой'; coin.onclick = () => openTon(sheet, state, it, kind, toast)
   if (it.of_a_kind) { const kinds = document.createElement('div'); kinds.className = 'kinds'
     state.kinds.forEach((k, n) => { const b = document.createElement('button'), i = document.createElement('i')
       i.style.backgroundImage = `url(/art/${k.art}_atlas.png)`; b.append(i, k.many); b.disabled = it.id !== 'ark' && !state.counts[n]
-      b.onclick = () => { kind = n; for (const o of kinds.children) o.classList.toggle('on', o === b); go.disabled = free.disabled = false }; kinds.append(b) })
-    box.append(kinds); go.disabled = !!tg; free.disabled = true }
+      b.onclick = () => { kind = n; for (const o of kinds.children) o.classList.toggle('on', o === b); go.disabled = free.disabled = coin.disabled = false }; kinds.append(b) })
+    box.append(kinds); go.disabled = !!tg; free.disabled = coin.disabled = true; if (kinds.children[chosen]) kinds.children[chosen].click() }
   const body = () => ({ power: it.id, ...(kind >= 0 ? { kind } : {}) })
   go.onclick = async () => {
-    if (needTelegram()) return
+    if (needTelegram(`p_${it.id}${kind >= 0 ? `_${kind}` : ''}`)) return
     go.disabled = true; const r = await post('invoice', body()); go.disabled = false
     if (r.error) return toast(r.error)
     tg.openInvoice(r.link, st => { if (st === 'paid') { sheet.hidden = true; toast('Принято. Смотри на остров') } else if (st === 'failed') toast('Оплата не прошла, звёзды на месте') })
   }
   free.onclick = async () => { const r = await post('gift', body()); if (r.error) return toast(r.error); sheet.hidden = true }
-  box.append(go); if (me.admin) box.append(free)
+  box.append(go); if (!tg && takesTon(state)) box.append(coin); if (me.admin) box.append(free)
   sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
 }
 // Admins: where the video goes, and what the world has earned.
@@ -231,6 +258,7 @@ async function openStreams() {
   if ((now.targets || []).length) { const off = document.createElement('button'); off.className = 'go'; off.textContent = 'Выключить трансляции'
     off.onclick = () => { if (off.dataset.sure) return set([]); off.dataset.sure = '1'; off.textContent = 'Точно выключить? Нажми ещё раз' }; box.append(off) }
   sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true }
+  openDesk(box, post, toast)
 }
 
 // A drag moves the viewer's own camera, a pinch or the wheel draws it nearer; a tap picks an animal.
@@ -279,15 +307,18 @@ function tap(e) {
   const found = viewer.tap(e.clientX * scale, e.clientY * scale), card = $('card'); card.hidden = !found; if (!found) return
   const a = JSON.parse(found), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
   $('caption').hidden = true; box.textContent = a.name; small.textContent = a.kind + (a.ward ? `, опекает ${a.ward}` : ''); box.append(small); card.replaceChildren(box)
-  if (!a.ward) { b.textContent = 'Опекать'; b.onclick = async () => { if (await ask('adopt', { id: a.id })) { card.hidden = true; toast(`${a.name} теперь под твоей опекой`) } }; card.append(b) }
+  if (!a.ward) { b.textContent = 'Опекать'; b.onclick = async () => { if (await ask('adopt', { id: a.id }, `a_${state.number}_${a.id}`)) { card.hidden = true; toast(`${a.name} теперь под твоей опекой`) } }; card.append(b) }
   clearTimeout(card.t); card.t = setTimeout(() => card.hidden = true, 9000)
 }
 
 if (tg) {
   tg.ready(); tg.expand(); try { tg.disableVerticalSwipes(); tg.setHeaderColor('#1f3d63'); tg.setBackgroundColor('#1f3d63') } catch (e) { /* an older Telegram */ }
-  post('me', {}).then(r => { me = r; if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
+  post('me', { tz: -new Date().getTimezoneOffset() }).then(r => { me = r; arrive(wanted(tg)); if (!r.error) startLetters(tg, post, toast, !!(r.letters && r.letters.ask)); if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
 }
 const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
 const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId, init: tg ? tg.initData : '' }) }).catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
+if (!tg) resumeTon($('sheet'), toast)
+// The video's code for those who pay in TON leads here.
+if (location.hash === '#ton') readNow().then(() => { if (!tg && takesTon(state)) toast('Выбери силу внизу и нажми «Криптой»') })
 readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)
