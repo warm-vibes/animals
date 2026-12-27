@@ -14,3 +14,4 @@ text = ["dep:fontdue"]
 [dependencies]
 fontdue = { version = "0.9", optional = true }
 island-core = { path = "../island-core" }
+island-sound = { path = "../island-sound" }

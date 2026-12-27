@@ -5,9 +5,10 @@
 use island_core::feed::{Beat, Patch, Said, FELT, HEARD};
 use island_core::{Kind, Land, Mark, Sector, Sort, Vec2, HEX, HEX_INNER, SECTOR};
 use island_draw::ground::Paint;
+use island_draw::hear::Listener;
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
-use island_sound::{Mood, Music, Sting};
+use island_sound::Sting;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -82,7 +83,7 @@ pub struct Viewer {
     /// Where the viewer's own camera was at the last frame, and how it has been going: world units a second.
     was: Option<Vec2>,
     going: Vec2,
-    music: Music,
+    listener: Listener,
 }
 
 impl Default for Viewer {
@@ -112,7 +113,7 @@ impl Viewer {
             flight: None,
             was: None,
             going: Vec2::ZERO,
-            music: Music::new(7),
+            listener: Listener::new(7),
         }
     }
 
@@ -245,13 +246,7 @@ impl Viewer {
                 Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
                 Said::News { text, tone, ring, .. } => {
                     if ring >= HEARD {
-                        self.music.sting(match tone.as_str() {
-                            "good" => Sting::Good,
-                            "gold" => Sting::Gold,
-                            "hell" => Sting::Hell,
-                            "bad" => Sting::Ill,
-                            _ => Sting::Born,
-                        });
+                        self.listener.news(&tone);
                     }
                     told.said.push((if ring >= FELT { "news" } else { "line" }.to_owned(), text, tone));
                 }
@@ -259,7 +254,7 @@ impl Viewer {
         }
         if !blows.is_empty() {
             self.scene.strike();
-            self.music.sting(Sting::Boom);
+            self.listener.sting(Sting::Boom);
         }
         if let Some(flight) = &mut self.flight {
             flight.along = (flight.along + seconds / FLIGHT).min(1.0);
@@ -281,6 +276,7 @@ impl Viewer {
         self.was = self.free.map(|(at, _)| at);
         let (at, zoom) = self.free.or_else(|| self.line.camera(self.head)).unwrap_or_default();
         self.view = View::of(at, zoom, self.frame.w, self.frame.h);
+        self.listener.pass(&self.line, self.head, self.view, (self.frame.w, self.frame.h), seconds);
         told.far = self.view.k < FAR;
         told.scale = match self.view.k {
             k if k < FAR => 3,
@@ -305,9 +301,10 @@ impl Viewer {
     }
 
     /// The animal under a tap, as JSON: its number, name, kind, who cares for it, which generation of their line it
-    /// is and its state; nothing when none is near. The rest of its life is at `/api/life/<id>`.
+    /// is and its state; nothing when none is near. The rest of its life is at `/api/life/<id>`. It answers with its own
+    /// four notes.
     #[must_use]
-    pub fn tap(&self, x: f32, y: f32) -> String {
+    pub fn tap(&mut self, x: f32, y: f32) -> String {
         let reach = (self.frame.w.min(self.frame.h) as f32 * 0.06).max(24.0);
         if self.view.k < FAR {
             return String::new();
@@ -316,6 +313,7 @@ impl Viewer {
         let Some((id, _)) = near else { return String::new() };
         let Some(card) = self.line.who.get(&id) else { return String::new() };
         let kind = Kind::of(usize::from(card.kind)).map_or("", |k| k.life().one);
+        self.listener.tune(id);
         serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward, "line": card.line, "state": card.state}).to_string()
     }
 
@@ -456,24 +454,11 @@ impl Viewer {
         true
     }
 
-    /// The next `frames` of the music, left and right by turns.
+    /// The next `frames` of the music, left and right by turns, and of all that is heard from where the camera is;
+    /// silence while there is no world yet.
     pub fn sound(&mut self, frames: usize) -> Vec<f32> {
-        let sky = &self.line.sky;
-        // What is heard is what is near the camera: a fire far off is silent, and from high up all is fainter.
-        let (w, h) = (self.frame.w as f32, self.frame.h as f32);
-        let middle = self.view.world(Vec2::new(w / 2.0, h / 2.0));
-        let fire = self.line.fire_near(middle, w.max(h) / self.view.k.max(1e-3) * 0.9) * (self.view.k / 0.3).clamp(0.1, 1.0) * 0.3;
-        self.music.set(Mood {
-            harmony: self.line.mood / 100.0,
-            stage: self.line.stage,
-            night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
-            rain: sky.rain,
-            snow: sky.snow,
-            fire,
-            season: sky.season,
-        });
         let mut out = vec![0.0; frames.min(48_000) * 2];
-        self.music.render(&mut out);
+        self.listener.play(&self.line, self.head, self.view, (self.frame.w, self.frame.h), &mut out);
         out
     }
 }
@@ -574,5 +559,19 @@ mod tests {
             viewer.lay();
         }
         assert_eq!((viewer.line.laid, viewer.line.looks.iter().filter(|look| look.n == 3).count()), (laid + 2.0, 2));
+    }
+
+    #[test]
+    fn a_page_is_silent_until_the_first_stretch_is_laid() {
+        let mut viewer = Viewer::new();
+        viewer.resize(390, 844);
+        assert!(viewer.sound(8820).iter().all(|s| *s == 0.0));
+        let shot = |at: f32| Shot { at, x: 0.0, y: 0.0, zoom: 1.0, cut: false };
+        let beat = Beat { n: 1, long: 2.0, seed: 5, number: 1, mood: 80.0, shots: vec![shot(0.0), shot(1.0)], sky: island_core::feed::Sky { light: [1.0; 3], ..Default::default() }, ..Beat::default() };
+        let _ = viewer.beat(&serde_json::to_string(&beat).expect("json"));
+        assert!(viewer.sound(8820).iter().all(|s| *s == 0.0), "not all of it is in");
+        viewer.lay();
+        viewer.place();
+        assert!(viewer.sound(44_100).iter().any(|s| s.abs() > 0.001));
     }
 }

@@ -67,15 +67,15 @@ fn saga(told: &Told) -> (String, &'static str) {
             let bore = if *kind == Kind::Grouse { "вывела" } else { "родила" };
             (format!("{mother} {bore} {}: это {name}", mark.young(*kind)[1]), "good")
         }
-        Told::Breed { kind, mark, count, third: true, .. } => (format!("Новая порода: {}, их {count}, и это уже треть", mark.breed(*kind)), "gold"),
-        Told::Breed { kind, mark, count, .. } => (format!("Новая порода: {}, их уже {count}", mark.breed(*kind)), "gold"),
-        Told::Rules { kind, mark, .. } => (format!("{} берут верх: их уже треть", capital(&mark.breed(*kind))), "gold"),
+        Told::Breed { kind, mark, count, third: true, .. } => (format!("Новая порода: {}, их {count}, и это уже треть", mark.breed(*kind)), "evolve"),
+        Told::Breed { kind, mark, count, .. } => (format!("Новая порода: {}, их уже {count}", mark.breed(*kind)), "evolve"),
+        Told::Rules { kind, mark, .. } => (format!("{} берут верх: их уже треть", capital(&mark.breed(*kind))), "evolve"),
         Told::BreedGone { kind, mark, last, female } if !last.is_empty() => {
             (format!("{} больше нет. Последн{} {last}", capital(&mark.of_breed(*kind)), by(*female, "ей была", "им был")), "bad")
         }
         Told::BreedGone { kind, mark, .. } => (format!("{} больше нет", capital(&mark.of_breed(*kind))), "bad"),
-        Told::Legend { was, title, deed, .. } => (format!("Легенда! {was} теперь {title}: {deed}"), "gold"),
-        Told::LegendDied { title, female, cause: why, .. } => (format!("Не стало {}: {}. Остров {} помнит", of_title(title), end(*why, *female), by(*female, "её", "его")), "gold"),
+        Told::Legend { was, title, deed, .. } => (format!("Легенда! {was} теперь {title}: {deed}"), "wonder"),
+        Told::LegendDied { title, female, cause: why, .. } => (format!("Не стало {}: {}. Остров {} помнит", of_title(title), end(*why, *female), by(*female, "её", "его")), "wonder"),
         Told::Duel { feud: false, names: [a, b], .. } => (format!("Гон! {a} и {b} бьются за стадо"), "plain"),
         Told::Duel { feud: true, names: [a, b], .. } => (format!("Вражда стай: сошлись {a} и {b}"), "bad"),
         Told::DuelWon { feud, winner: (_, winner, she), loser: (loser, _) } => {
@@ -91,16 +91,16 @@ fn saga(told: &Told) -> (String, &'static str) {
         Told::Rescue { fawn: (_, fawn, female), fox } => (format!("Олени встали стеной: {fox} бежит, {fawn} {}", by(*female, "цела", "цел")), "good"),
         Told::Last { kind, name, .. } => (format!("{} {}: {name}", if *kind == Kind::Fox { "Осталась последняя" } else { "Остался последний" }, kind.life().one), "bad"),
         Told::Returned { kind, mark, names: [a, b], .. } => (format!("Из тумана вернулись {}: {a} и {b}", mark.breed(*kind)), "good"),
-        Told::Strain { name, why, count, .. } => (format!("Новая порода: {name}, их {count}. {}", capital(why)), "gold"),
-        Told::StrainSpread { name, count, .. } => (format!("{} расселились по острову: их уже {count}", capital(name)), "good"),
-        Told::StrainRules { name, .. } => (format!("{} берут верх: их уже половина", capital(name)), "gold"),
-        Told::StrainWon { kind, name, .. } => (format!("{} победили: теперь все {} такие", capital(name), kind.life().many), "gold"),
+        Told::Strain { name, why, count, .. } => (format!("Новая порода: {name}, их {count}. {}", capital(why)), "evolve"),
+        Told::StrainSpread { name, count, .. } => (format!("{} расселились по острову: их уже {count}", capital(name)), "evolve"),
+        Told::StrainRules { name, .. } => (format!("{} берут верх: их уже половина", capital(name)), "evolve"),
+        Told::StrainWon { kind, name, .. } => (format!("{} победили: теперь все {} такие", capital(name), kind.life().many), "evolve"),
         Told::StrainGone { name, last, female } if !last.is_empty() => (format!("{} больше нет. Последн{} {last}", capital(name), by(*female, "ей была", "им был")), "bad"),
         Told::StrainGone { name, .. } => (format!("{} больше нет", capital(name)), "bad"),
     }
 }
 
-/// What to say of an event and in what tone ("good", "bad", "gold", "hell", "plain"); None for the everyday.
+/// What to say of an event and in what tone ("good", "bad", "gold", "hell", "plain", "loss" for a death that is mourned, "evolve" for a breed, "wonder" for a legend); None for the everyday.
 #[must_use]
 pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
     Some(match event {
@@ -124,7 +124,7 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
         Event::Obituary(grave) => {
             let keepers = if grave.keepers.is_empty() { String::new() } else { format!(" ({})", grave.keepers) };
             let of = if grave.keepers.is_empty() { format!("{} ", capital(called(grave.kind, grave.female))) } else { String::new() };
-            (format!("{of}{}{keepers} {}. {}", grave.name, grave.end(), grave.fact), "bad")
+            (format!("{of}{}{keepers} {}. {}", grave.name, grave.end(), grave.fact), "loss")
         }
         Event::Heir { shown, kin, name, female, generation, .. } => {
             let kin = if *kin == Kin::Kind { String::new() } else { format!("{} ", kin.word(*female)) };
@@ -163,9 +163,9 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
             let animal = world.animals.iter().find(|a| a.id == *id)?;
             (format!("Мутант! {} {} {}", capital(kind.life().one), world.shown_name(animal), words::of_one(*gift)), "good")
         }
-        Event::Risen { kind, gift } => (format!("Новая порода: {}", words::breed(*kind, *gift)), "gold"),
+        Event::Risen { kind, gift } => (format!("Новая порода: {}", words::breed(*kind, *gift)), "evolve"),
         Event::Faded { kind, gift } => (format!("{} исчезли", capital(&words::breed(*kind, *gift))), "plain"),
-        Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "bad"),
+        Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "loss"),
         Event::End => ("Остров погиб. Рождается новый мир".to_owned(), "hell"),
         Event::Died { .. } | Event::Slept { .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
     })

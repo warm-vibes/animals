@@ -406,7 +406,7 @@ impl Watch {
         said.filter_map(|said| match said {
             // Words that Telegram could make a link of have someone's name in them; and a legendary card that was played
             // is its viewer's deed, told as one.
-            Said::News { text, tone, .. } if tone == "gold" && !text.starts_with("Золотой век") && !linked(text) && !words::played(text) => Some(Moment::Marvel(text.clone())),
+            Said::News { text, tone, .. } if matches!(tone.as_str(), "gold" | "evolve" | "wonder") && !text.starts_with("Золотой век") && !linked(text) && !words::played(text) => Some(Moment::Marvel(text.clone())),
             _ => None,
         })
         .collect()

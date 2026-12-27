@@ -19,6 +19,17 @@ pub const ELDER: u8 = 2;
 pub const MOTHER: u8 = 3;
 pub const LAST: u8 = 4;
 
+/// How old an animal is, as it is heard; 0 for a grown one.
+pub const YOUNG: u8 = 1;
+pub const OLD: u8 = 2;
+/// What is happening to it, as it is heard; 0 for nothing out of the way.
+pub const NEWBORN: u8 = 1;
+pub const HURT: u8 = 2;
+pub const DYING: u8 = 3;
+pub const COURTING: u8 = 4;
+/// A hunter that runs for its own life; one that hurries otherwise is after its prey.
+pub const FLEEING: u8 = 5;
+
 /// Left out of what is sent: every card of every animal is in every stretch, and few have anything here.
 fn nothing<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -59,6 +70,11 @@ pub struct Card {
     /// The marking of its breed; no pattern for one of none.
     #[serde(default, skip_serializing_if = "nothing")]
     pub dress: Dress,
+    /// `YOUNG` or `OLD`, and one of `NEWBORN`, `HURT`, `DYING`, `COURTING`, `FLEEING`: for its voice.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub age: u8,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub feel: u8,
 }
 
 /// A marking over a coat: its colour, and where it is: 1 the back, 2 the legs, 3 the head; 0 for none. Sent as those
@@ -154,7 +170,8 @@ pub struct Sky {
 pub enum Said {
     /// What the camera shows, for some seconds.
     Caption { at: f32, text: String, seconds: f32 },
-    /// News: `tone` is "good", "bad", "gold", "hell" or "plain"; `ring` is `SEEN`, `HEARD` or `FELT`.
+    /// News: `tone` is "good", "bad", "gold", "hell" or "plain"; and for a sound of their own "loss" for one that was
+    /// loved, "evolve" for a kind that has changed, "wonder" for what nobody has seen before. `ring` is `SEEN`, `HEARD` or `FELT`.
     News {
         at: f32,
         text: String,

@@ -85,8 +85,8 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
     if let Some((text, tone, _)) = &words.news {
         let (back, ink) = match tone.as_str() {
             "good" => ([226, 244, 200, 240], [28, 60, 20, 255]),
-            "bad" => ([70, 16, 12, 240], [255, 220, 200, 255]),
-            "gold" => ([250, 206, 90, 245], [60, 36, 4, 255]),
+            "bad" | "loss" => ([70, 16, 12, 240], [255, 220, 200, 255]),
+            "gold" | "evolve" | "wonder" => ([250, 206, 90, 245], [60, 36, 4, 255]),
             "hell" => ([120, 10, 6, 245], [255, 236, 190, 255]),
             _ => ([233, 216, 166, 240], [51, 33, 15, 255]),
         };

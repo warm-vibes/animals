@@ -11,6 +11,19 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub struct Spot {
     pub at: Vec2,
     pub doing: i32,
+    /// How old it was and what was happening to it, as its card said then: `who` knows only the newest card, which
+    /// runs some seconds ahead of the picture.
+    pub age: u8,
+    pub feel: u8,
+}
+
+/// The animals of a patch at one of its looks.
+fn spots(patch: &Patch, index: usize) -> impl Iterator<Item = (u32, Spot)> + '_ {
+    patch.looks.get(index).map_or(&[][..], Vec::as_slice).as_chunks::<4>().0.iter().map(|a| {
+        let id = a[0] as u32;
+        let (age, feel) = patch.who.get(&id).map_or((0, 0), |card| (card.age, card.feel));
+        (id, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3], age, feel })
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -19,6 +32,8 @@ pub struct Look {
     pub at: f64,
     pub shot: Shot,
     pub animals: HashMap<u32, Spot>,
+    /// The animal the camera was with.
+    pub follow: Option<u32>,
     /// The stretch it came in, and which of its looks it is.
     pub n: u64,
     pub index: usize,
@@ -189,11 +204,9 @@ impl Timeline {
             let shot = Shot { cut: shot.cut || (gap && index == 0), ..*shot };
             let mut animals = HashMap::new();
             for (_, patch) in patches {
-                for a in patch.looks.get(index).map_or(&[][..], Vec::as_slice).as_chunks::<4>().0 {
-                    animals.insert(a[0] as u32, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3] });
-                }
+                animals.extend(spots(patch, index));
             }
-            self.looks.push_back(Look { at: from + f64::from(shot.at), shot, animals, n: beat.n, index });
+            self.looks.push_back(Look { at: from + f64::from(shot.at), shot, animals, follow: beat.follow, n: beat.n, index });
         }
         if let Some(herds) = &beat.herds {
             // The first told of, and those after a gap, are where they are: nobody saw them come.
@@ -286,9 +299,7 @@ impl Timeline {
         }
         let Some(patch) = patch else { return };
         for look in self.looks.iter_mut().filter(|look| look.n == n) {
-            for a in patch.looks.get(look.index).map_or(&[][..], Vec::as_slice).as_chunks::<4>().0 {
-                look.animals.insert(a[0] as u32, Spot { at: Vec2::new(a[1] as f32, a[2] as f32), doing: a[3] });
-            }
+            look.animals.extend(spots(patch, look.index));
         }
         self.who.extend(patch.who.iter().map(|(id, card)| (*id, card.clone())));
         // The ground of a sector never seen before; one already known is newer than this.

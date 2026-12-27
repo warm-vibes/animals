@@ -30,11 +30,12 @@
 use crate::art;
 use crate::hub::Hub;
 use island_core::feed::{Said, HEARD};
+use island_draw::hear::Listener;
 use island_draw::hud::{self, Words};
 use island_draw::scene::Art;
 use island_draw::text::Pen;
 use island_draw::{Frame, Scene, Timeline, View};
-use island_sound::{Mood, Music, Sting};
+use island_sound::Sting;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -116,24 +117,6 @@ fn let_in(door: &TcpListener) -> Option<TcpStream> {
         std::thread::sleep(Duration::from_millis(100));
     }
     None
-}
-
-/// How much of a fire's sound is let through until it has a sound worth hearing.
-const FIRE_HEARD: f32 = 0.3;
-
-/// What the music should know of the world just now, heard from where the camera is: a fire far off is silent.
-fn mood_of(line: &Timeline, camera: Option<(island_core::Vec2, f32)>) -> Mood {
-    let sky = &line.sky;
-    let fire = camera.map_or(0.0, |(at, zoom)| line.fire_near(at, 1500.0 / zoom.max(0.05)) * (zoom / 0.3).clamp(0.1, 1.0) * FIRE_HEARD);
-    Mood {
-        harmony: line.mood / 100.0,
-        stage: line.stage,
-        night: ((1.0 - sky.light[0]) / 0.66).clamp(0.0, 1.0),
-        rain: sky.rain,
-        snow: sky.snow,
-        fire,
-        season: sky.season,
-    }
 }
 
 /// Any address in a line, cut down to where it goes: all that follows the host is left out, and a name and
@@ -633,12 +616,12 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
             return;
         }
     };
-    let mut music = Music::new(crate::hub::unix());
+    let mut listener = Listener::new(crate::hub::unix());
     let mut samples = vec![0.0_f32; SAMPLES * 2];
-    // ffmpeg reads a tenth of a second of sound before it turns to the picture at all, so the music runs that
-    // far ahead of the frames from the start; a sting is heard a few hundredths of a second late for it.
+    // ffmpeg reads a tenth of a second of sound before it turns to the picture at all, so the sound runs that
+    // far ahead of the frames from the start; a sting is heard a few hundredths of a second late for it. It is
+    // silence: the music begins with the first frame, when it is known how the world is.
     for _ in 0..LEAD {
-        music.render(&mut samples);
         let _ = to_sound.send(pcm(&samples));
     }
     println!("video: on");
@@ -662,19 +645,13 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
             match one {
                 Said::Caption { text, seconds, .. } => {
                     if text.starts_with("Пополнение") {
-                        music.sting(Sting::Born);
+                        listener.sting(Sting::Born);
                     }
                     words.caption = Some((text, seconds));
                 }
                 Said::News { text, tone, ring, .. } => {
                     if ring >= HEARD {
-                        music.sting(match tone.as_str() {
-                            "good" => Sting::Good,
-                            "gold" => Sting::Gold,
-                            "hell" => Sting::Hell,
-                            "bad" => Sting::Ill,
-                            _ => Sting::Born,
-                        });
+                        listener.news(&tone);
                     }
                     words.news = Some((text, tone, 6.0));
                 }
@@ -682,7 +659,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
         }
         if !blows.is_empty() {
             scene.strike();
-            music.sting(Sting::Boom);
+            listener.sting(Sting::Boom);
         }
         let away = reel.away(Instant::now());
         if away {
@@ -690,15 +667,15 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
             words.caption = Some((AWAY_SAID.to_owned(), 0.5));
         }
         let camera = reel.line.camera(reel.head);
-        music.set(mood_of(&reel.line, camera));
-        music.render(&mut samples);
+        let view = camera.map_or(View { left: 0.0, top: 0.0, k: 1.0 }, |(at, zoom)| View::of(at, zoom, SIZE.0, SIZE.1));
+        listener.pass(&reel.line, reel.head, view, SIZE, step as f32);
+        listener.play(&reel.line, reel.head, view, SIZE, &mut samples);
         if to_sound.send(pcm(&samples)).is_err() {
             eprintln!("video: the sound stopped");
             break;
         }
         words.pass(step as f32);
-        if let Some((at, zoom)) = camera {
-            let view = View::of(at, zoom, SIZE.0, SIZE.1);
+        if camera.is_some() {
             // A cut shows a new place whole: all its ground is painted in that one frame.
             let tiles = if before.is_some_and(|before| near(before, view)) { TILES } else { usize::MAX };
             before = Some(view);
