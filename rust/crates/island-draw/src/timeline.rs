@@ -130,6 +130,9 @@ pub struct Timeline {
     /// The herds as last told: `[x, y, kind, how many]`, and their ways from telling to telling.
     told: Vec<[i32; 4]>,
     ways: VecDeque<Way>,
+    /// The feed was away since the herds were last told of: they come only with some stretches, and seldom with
+    /// the first one after a gap.
+    herds_cut: bool,
     stretches: VecDeque<Laid>,
     /// What is to be said and the blows to come, each with its time on the clock.
     said: VecDeque<(f64, Said)>,
@@ -144,6 +147,13 @@ pub struct Timeline {
 }
 
 impl Timeline {
+    /// Whether a stretch is on the timeline already, or was: a page that goes back to look for the newest of the
+    /// feed meets again those it has. Their numbers only grow, over the server's restarts too.
+    #[must_use]
+    pub fn has(&self, beat: &Beat) -> bool {
+        (beat.seed, beat.number) == (self.seed, self.number) && self.stretches.back().is_some_and(|last| beat.n <= last.n)
+    }
+
     /// One more stretch: its beat and the patches had for it. Another world's beat begins the timeline anew;
     /// true then.
     pub fn lay(&mut self, beat: &Beat, patches: &[(Sector, &Patch)]) -> bool {
@@ -159,6 +169,7 @@ impl Timeline {
         // A stretch that does not follow the last one, for the feed was away in between, begins with a cut: the
         // camera does not fly to it over the land.
         let gap = self.stretches.back().is_some_and(|last| beat.n > last.n + 1);
+        self.herds_cut |= gap;
         for (index, shot) in beat.shots.iter().enumerate() {
             let shot = Shot { cut: shot.cut || (gap && index == 0), ..*shot };
             let mut animals = HashMap::new();
@@ -171,7 +182,8 @@ impl Timeline {
         }
         if let Some(herds) = &beat.herds {
             // The first told of, and those after a gap, are where they are: nobody saw them come.
-            let from = self.ways.back().filter(|_| !gap).map(|way| way.to);
+            let from = self.ways.back().filter(|_| !self.herds_cut).map(|way| way.to);
+            self.herds_cut = false;
             let to = self.laid + f64::from(beat.long);
             let known = if from.is_some() { &self.told } else { herds };
             self.ways.push_back(Way { from: from.unwrap_or(to), to, herds: on_their_way(known, herds) });
@@ -249,8 +261,12 @@ impl Timeline {
 
     /// A patch that comes after its stretch was laid, or word that there is none to be had (`None`).
     pub fn late(&mut self, n: u64, sector: Sector, patch: Option<&Patch>) {
-        let Some(laid) = self.stretches.iter_mut().find(|laid| laid.n == n) else { return };
-        if !laid.had.insert(sector) {
+        // Every stretch of that number: were one laid twice, a copy left lacking would be asked for without end.
+        let mut new = false;
+        for laid in self.stretches.iter_mut().filter(|laid| laid.n == n) {
+            new |= laid.had.insert(sector);
+        }
+        if !new {
             return;
         }
         let Some(patch) = patch else { return };
@@ -383,6 +399,38 @@ mod tests {
         assert_eq!(line.herds(99.0).1, 1.0, "with no news of them they stand");
         line.advance(HERDS_BEHIND + 4.0);
         assert_eq!(line.ways.len(), 1);
+    }
+
+    #[test]
+    fn herds_told_of_after_a_gap_stand_where_they_are_though_the_gap_was_a_stretch_before() {
+        let told = |n: u64, x: i32| Beat { n, herds: Some(vec![[x, 100, 0, 10]]), ..beat(5, false) };
+        let mut line = Timeline::default();
+        line.lay(&told(3, 100), &[]);
+        // The first stretch after the gap tells nothing of the herds; the next one does.
+        line.lay(&Beat { n: 200, ..beat(5, false) }, &[]);
+        line.lay(&told(201, 300), &[]);
+        let (herds, _) = line.herds(HERDS_BEHIND + 4.0);
+        assert_eq!((herds.len(), herds[0].from, herds[0].to), (1, Vec2::new(300.0, 100.0), Vec2::new(300.0, 100.0)));
+        // From there on they walk again.
+        line.lay(&told(202, 400), &[]);
+        let (herds, _) = line.herds(HERDS_BEHIND + 7.0);
+        assert_eq!((herds[0].from, herds[0].to), (Vec2::new(300.0, 100.0), Vec2::new(400.0, 100.0)));
+    }
+
+    #[test]
+    fn a_stretch_laid_twice_is_known_and_lacks_nothing_once_its_patch_is_in() {
+        let told = |n: u64, seed: u64| Beat { n, alive: vec![(0, 0)], ..beat(seed, false) };
+        let mut line = Timeline::default();
+        assert!(!line.has(&told(7, 5)));
+        line.lay(&told(7, 5), &[]);
+        assert!(line.has(&told(7, 5)) && line.has(&told(6, 5)) && !line.has(&told(8, 5)));
+        assert!(!line.has(&told(7, 6)), "of another world");
+        line.lay(&told(7, 5), &[]);
+        let patch = Patch { looks: vec![vec![7, 10, 20, 2]], ..Patch::default() };
+        assert_eq!(line.missing(&[(0, 0)], 9).len(), 2);
+        line.late(7, (0, 0), Some(&patch));
+        assert!(line.missing(&[(0, 0)], 9).is_empty());
+        assert!(line.looks[0].animals.contains_key(&7) && line.looks[2].animals.contains_key(&7), "both show who is there");
     }
 
     #[test]

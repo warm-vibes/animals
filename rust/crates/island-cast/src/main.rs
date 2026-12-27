@@ -35,25 +35,31 @@ use tokio::sync::Notify;
 const DRAIN: Duration = Duration::from_secs(4);
 const WORLD_STOPS: Duration = Duration::from_secs(5);
 
-/// Held by the world's thread for as long as it lives. A world that ends without being told to stop (a panic,
-/// since it does not return otherwise) would leave a server that answers and does nothing, with paid orders
-/// waiting for ever: the whole server ends instead, with an error, so that whatever keeps it starts it again.
-struct Watch(Arc<Hub>);
+/// How long after its thread has fallen video is begun again, on a server that has a world to keep besides.
+const VIDEO_AGAIN: Duration = Duration::from_secs(30);
+
+/// Held for as long as it lives by the thread a server is there for: the world's, or a follower's video, and
+/// named by it. One that ends without the server being told to stop (a panic, since it does not return
+/// otherwise) would leave a server that answers and does nothing, with paid orders waiting for ever or a stream
+/// that never comes back: the whole server ends instead, with an error, so that whatever keeps it starts it
+/// again.
+struct Watch(Arc<Hub>, &'static str);
 
 impl Drop for Watch {
     fn drop(&mut self) {
         if !self.0.stop.load(Ordering::Relaxed) {
-            eprintln!("world: its thread ended; the server stops, to be started again");
+            eprintln!("{}: its thread ended; the server stops, to be started again", self.1);
             std::process::exit(1);
         }
     }
 }
 
-/// Held by a thread the server can live without for a moment, the video's and the preview's. Should it fall, no
-/// one would know: the page and the health check go on answering while the video stays dark. The server is told
-/// to stop instead, as a signal tells it, so that the world is saved first; it then ends with an error and is
-/// started again. A thread that only returns (its pictures or its font are not there, as on a preview without
-/// them) is no fall: that is said in the log and the rest of the server goes on.
+/// Held by a thread the server can live without for a moment, the preview's. Should it fall, no one would know:
+/// the page and the health check go on answering while its picture grows old. The server is told to stop
+/// instead, as a signal tells it, so that the world is saved first; it then ends with an error and is started
+/// again. A thread that only returns (its pictures or its font are not there, as on a preview without them) is no
+/// fall: that is said in the log and the rest of the server goes on. The video, which costs a world's own server
+/// no restart, is begun again by itself.
 struct Side(&'static str, Arc<Notify>);
 
 impl Drop for Side {
@@ -137,20 +143,35 @@ fn main() -> Result<(), Box<dyn Error>> {
     let world = if follow.is_empty() {
         let (hub, data) = (hub.clone(), data.clone());
         Some(std::thread::Builder::new().name("world".into()).spawn(move || {
-            let _watch = Watch(hub.clone());
+            let _watch = Watch(hub.clone(), "world");
             run::run(&hub, &asked, &data);
         })?)
     } else {
         None
     };
     if var("VIDEO", "on") != "off" {
-        let (hub, data, game, book, origin, fallen) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone(), fallen.clone());
+        let (hub, data, game, book, origin) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone());
         // Asked each time video starts, not once here: the bot's name is in the book only after the bot's first
         // word with Telegram, which is later than this.
         let invite = move || book.get("bot").filter(|name| !name.is_empty()).map_or_else(|| origin.clone(), |name| format!("https://t.me/{name}"));
+        let following = !follow.is_empty();
         std::thread::Builder::new().name("video".into()).spawn(move || {
-            let _side = Side("video", fallen);
-            video::run(&hub, &data, &game, &invite);
+            let _watch = following.then(|| Watch(hub.clone(), "video"));
+            loop {
+                // A panic has said what it was by itself; its senders and its encoder are stopped as it unwinds.
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| video::run(&hub, &data, &game, &invite)));
+                hub.tv_on.store(0, Ordering::Relaxed);
+                if following {
+                    return;
+                }
+                if ended.is_ok() {
+                    // Its pictures or its font are not there, as on a preview without them: trying again finds no more.
+                    eprintln!("video: its thread ended and is not started again; the rest of the server goes on");
+                    return;
+                }
+                eprintln!("video: its thread fell; it begins again in {} s", VIDEO_AGAIN.as_secs());
+                std::thread::sleep(VIDEO_AGAIN);
+            }
         })?;
     }
     {
@@ -174,9 +195,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let stop = {
             let (hub, fell) = (hub.clone(), fell.clone());
             async move {
-                // Money is taken and given back on these two tasks. Should either fall, or the video's or the
-                // preview's thread, the server stops with an error and is started again, not left running with
-                // payments unanswered or the video dark. The bot's task ends by itself only when there is no
+                // Money is taken and given back on these two tasks. Should either fall, or the preview's thread,
+                // the server stops with an error and is started again, not left running with payments
+                // unanswered or a picture that grows old. The bot's task ends by itself only when there is no
                 // token, which is no fall. Stopped from a terminal, a preview saves its world as a container
                 // told to stop does.
                 tokio::select! {
