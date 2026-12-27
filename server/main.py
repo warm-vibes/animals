@@ -15,6 +15,10 @@ small state files; runs the bot; takes Telegram Stars and sees every paid order 
 Money: an order is a row in orders.db from the moment its invoice is made. Paid, it is handed to the world until
 the world says it is settled - over restarts of either; carried out, it is done; given up by the world
 (`DonationDesk`), its stars go back (refundStarPayment) and the person is told.
+
+/bench [minutes] [modes] (admins, in the bot): the world is put to sleep and `reserve_bench.gd` compares the LOD
+presets in its place, under nice; the report goes to bench/<time>.json, the run's state to bench/latest.json, and
+the one who asked is told the CPU of each mode. /bench status: how far it is. The world wakes by itself afterwards.
 """
 import gzip, hashlib, hmac, json, os, pathlib, re, secrets, shutil, signal, socket, sqlite3, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
@@ -37,6 +41,11 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".json": "application/json", ".webp": "image/webp", ".png": "image/png", ".svg": "image/svg+xml"}
 stopping = threading.Event()
 bot_name = ""
+BENCH = DATA / "bench"
+BENCH_MODES = ("current", "current_repeat", "optimal", "norm", "min")
+bench_lock = threading.Lock()
+world_paused, world_down = threading.Event(), threading.Event()   # asked to sleep for a bench; asleep
+world_back = 0.0   # when the world was last let wake
 
 
 def log(*words):
@@ -62,14 +71,28 @@ def status():
 def keep_world():
     home = DATA / "home"; home.mkdir(parents=True, exist_ok=True); pause = 2
     while not stopping.is_set():
+        if world_paused.is_set():
+            world_down.set()
+            while world_paused.is_set() and not stopping.wait(1):
+                pass
+            world_down.clear(); continue
         begun = time.time()
         p = subprocess.Popen(["godot", "--headless", "--path", str(ROOT), "--script", "res://scripts/server/reserve_server.gd", "--", str(FEED)],
                              env=world_env(home), stdout=subprocess.DEVNULL if os.environ.get("QUIET") else None)
         while p.poll() is None and not stopping.wait(2):
+            if world_paused.is_set():
+                log("world: paused for bench"); p.terminate()
+                try:
+                    p.wait(20)
+                except subprocess.TimeoutExpired:
+                    p.kill(); p.wait()
+                break
             if time.time() - begun > WORLD_GRACE and status()[1] > WORLD_STALE:
                 log("world: silent, starting it again"); p.kill()
         if stopping.is_set():
             p.terminate(); return
+        if world_paused.is_set():
+            continue   # asleep on purpose: no longer pause before it wakes
         pause = 2 if time.time() - begun > 300 else min(60, pause * 2)
         log("world: ended with", p.returncode, "- again in", pause, "s"); stopping.wait(pause)
 
@@ -259,7 +282,11 @@ def on_update(u):
     if (m.get("chat") or {}).get("type") != "private":
         return
     text = str(m.get("text") or ""); chat = m["chat"]["id"]
-    if text.startswith(("/paysupport", "/terms", "/support")):
+    word = (text.split() or [""])[0].lower()
+    if word in ("/bench", "/bench@" + bot_name.lower()):
+        who = (m.get("from") or {}).get("id")
+        tg("sendMessage", chat_id=chat, text=bench_command(who, text.split()[1:]) if who in ADMINS else "Только для админов")
+    elif text.startswith(("/paysupport", "/terms", "/support")):
         tg("sendMessage", chat_id=chat, text=TERMS)
     elif text:
         tg("sendMessage", chat_id=chat, text=HELLO, reply_markup=watch_button())
@@ -289,6 +316,183 @@ def run_bot():
                 changed("INSERT INTO kv VALUES ('offset', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", str(offset))
         except (TgError, sqlite3.Error) as e:
             log("bot:", str(e)[:160]); stopping.wait(5)
+
+
+# ---------------------------------------------------------------- the bench: the presets measured while the world sleeps
+
+BENCH_NEEDS = ("tick_ms", "cpu_ms_per_tick", "rss_mb", "tick_ms_series", "final_counts", "vs_base")
+PROGRESS = re.compile(r"bench progress (\S+) (\d+)/(\d+) (?:warmup|([\d.]+)/([\d.]+))")
+BENCH_HELP = ("Как: /bench [минуты] [режимы через запятую] или /bench status.\n"
+              "Режимы: " + ", ".join(BENCH_MODES) + ". Например: /bench 10 current,optimal")
+
+
+def read_latest():
+    try:
+        return json.loads((BENCH / "latest.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_latest(d):
+    BENCH.mkdir(parents=True, exist_ok=True); tmp = BENCH / "latest.json.tmp"
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1)); os.replace(tmp, BENCH / "latest.json")
+
+
+def recover_latest():
+    """A run the service was restarted in the middle of: it is over, and the world is awake again."""
+    d = read_latest()
+    if d.get("state") == "running":
+        write_latest({**d, "state": "failed", "why": "прерван перезапуском", "ended": int(time.time())})
+
+
+def share_done(p):
+    """How much of the whole run is behind, 0..1, from its progress."""
+    try:
+        return (p["k"] - 1 + p["minute"] / p["minutes"]) / p["n"]
+    except (KeyError, TypeError, ZeroDivisionError):
+        return 0.0
+
+
+def bench_left(d):
+    f = share_done(d.get("progress") or {})
+    if f <= 0:
+        return "оценки ещё нет"
+    return f"~{max(1, round((time.time() - float(d.get('started') or time.time())) * (1 - f) / f / 60))} мин"
+
+
+def bench_command(who, args):
+    """The answer to /bench from an admin."""
+    if args == ["status"]:
+        return bench_status()
+    got = {}
+    for a in args:
+        if "minutes" not in got and re.fullmatch(r"\d+(?:[.,]\d+)?", a) and float(a.replace(",", ".")) > 0:
+            got["minutes"] = float(a.replace(",", "."))
+        elif "modes" not in got and all(x in BENCH_MODES for x in a.lower().split(",")):
+            got["modes"] = list(dict.fromkeys(a.lower().split(",")))
+        else:
+            return BENCH_HELP
+    return start_bench(who, got.get("minutes", 30.0), got.get("modes", list(BENCH_MODES)))
+
+
+def bench_status():
+    d = read_latest(); state = d.get("state")
+    if state == "running":
+        p = d.get("progress") or {}
+        return (f"Идёт замер: режим {d.get('mode')} ({p.get('k', 1)} из {p.get('n', len(d.get('modes') or []))}), "
+                f"минута {float(p.get('minute') or 0):g} из {float(p.get('minutes') or d.get('minutes') or 0):g}, "
+                f"осталось {bench_left(d)}. Остров спит до конца замера.")
+    if state == "done":
+        return bench_report(d)
+    if state == "failed":
+        return f"Последний замер не удался: {d.get('why') or 'причина неизвестна'}. Журнал: {d.get('log')}"
+    return "Замеров ещё не было. " + BENCH_HELP
+
+
+def bench_report(d):
+    """Done: where the report is and each mode's CPU a tick, against the base."""
+    try:
+        r = json.loads(pathlib.Path(d["out"]).read_text()); base = r.get("base")
+    except (OSError, ValueError, KeyError):
+        return f"Замер готов, но результат не читается: {d.get('out')}"
+    lines = [f"Замер готов: {d['out']}"]
+    for mode, s in (r.get("summary") or {}).items():
+        lines.append(f"{mode}: {s.get('cpu_ms_per_tick')} мс процессора на тик" +
+                     ("" if mode == base else f", {float((s.get('vs_base') or {}).get('cpu_change_pct') or 0):+.1f}% к {base}"))
+    return "\n".join(lines)
+
+
+def start_bench(who, minutes, modes):
+    global bench_thread
+    with bench_lock:
+        d = read_latest()
+        if world_paused.is_set() or d.get("state") == "running":
+            return f"Уже идёт: режим {d.get('mode')}, осталось {bench_left(d)}"
+        at = time.strftime("%Y%m%d-%H%M%S"); out = BENCH / (at + ".json")
+        try:
+            write_latest({"state": "running", "mode": modes[0], "modes": modes, "minutes": minutes,
+                          "progress": {"k": 1, "n": len(modes), "minute": 0.0, "minutes": minutes, "share": 0.0},
+                          "started": int(time.time()), "by": who, "out": str(out), "log": str(BENCH / (at + ".log"))})
+        except OSError as e:
+            log("bench: not started,", type(e).__name__); return "Замер не начат: не удалось записать его состояние на сервере"
+        world_paused.set()
+        bench_thread = threading.Thread(target=run_bench, args=(who, minutes, modes, out), daemon=True); bench_thread.start()
+    log("bench: started by an admin,", f"{minutes:g} min,", ",".join(modes))
+    return (f"Замер начат: {', '.join(modes)}, по {minutes:g} мин мира на режим. Остров на это время спит и проснётся сам.\n"
+            "Итог пришлю сюда, ход — /bench status")
+
+
+bench_thread = None
+
+
+def bench_stop_on_exit(p):
+    """The service is stopping: the bench goes with it, its whole group (nice, godot)."""
+    while p.poll() is None:
+        if stopping.wait(1):
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            return
+
+
+def run_bench(who, minutes, modes, out):
+    global world_back
+    report, why = None, "замер не запустился"
+    try:
+        if not world_down.wait(30):
+            log("bench: the world did not stop in 30 s, measuring anyway")
+        home = pathlib.Path("/tmp/bench-home"); shutil.rmtree(home, ignore_errors=True); home.mkdir(parents=True)
+        cmd = ["nice", "-n", "19", "stdbuf", "-oL", "godot", "--headless", "--path", str(ROOT), "--script", "res://scripts/dev/reserve_bench.gd", "--",
+               "7", f"{minutes:g}", str(out), ",".join(modes)]
+        with open(out.with_suffix(".log"), "w", encoding="utf-8") as journal:
+            p = subprocess.Popen(cmd, env=world_env(home), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                 start_new_session=True)
+            threading.Thread(target=bench_stop_on_exit, args=(p,), daemon=True).start()
+            for line in p.stdout:
+                journal.write(line); journal.flush()
+                got = PROGRESS.search(line)
+                if got:
+                    k, n = int(got[2]), int(got[3]); minute = float(got[4] or 0)
+                    progress = {"k": k, "n": n, "minute": minute, "minutes": minutes}
+                    progress["share"] = round(share_done(progress), 4)
+                    try:
+                        with bench_lock:
+                            write_latest({**read_latest(), "mode": got[1], "progress": progress})
+                    except OSError as e:
+                        log("bench: progress not written,", type(e).__name__)
+            rc = p.wait()
+        if stopping.is_set():
+            why = "прерван остановкой сервиса"
+        elif rc != 0:
+            why = f"замер вышел с кодом {rc}"
+        else:
+            try:
+                summary = json.loads(out.read_text()).get("summary") or {}
+                if all(isinstance(summary.get(m), dict) and all(k in summary[m] for k in BENCH_NEEDS) for m in modes):
+                    report = summary
+                else:
+                    why = "в результате не хватает данных"
+            except (OSError, ValueError, AttributeError):
+                why = "результат не записан"
+    except OSError as e:
+        why = f"замер не запустился ({type(e).__name__})"
+    finally:
+        d = {"out": str(out), "log": str(out.with_suffix(".log"))}
+        try:
+            with bench_lock:
+                d = {**read_latest(), "state": "done" if report else "failed", "ended": int(time.time())}
+                if not report:
+                    d["why"] = why
+                write_latest(d)
+        except OSError as e:
+            log("bench: state not written,", type(e).__name__)
+        world_back = time.time(); world_paused.clear()   # the world wakes whatever became of the bench
+    log("bench:", "done" if report else "failed - " + why)
+    try:
+        tg("sendMessage", chat_id=who, text=bench_report(d) if report else f"Замер не удался: {why}. Журнал: {d.get('log')}. Остров снова живёт.")
+    except TgError as e:
+        log("bench: not told,", str(e)[:120])
 
 
 def person(init):
@@ -321,7 +525,7 @@ def now_json():
             watching = len(here)
         s.pop("done", None)
         s["menu"] = menu()   # in the order it is written, which the game's own JSON does not keep
-        s.update(live=age < 15, map=newest_map(), bot=bot_name, watching=watching)
+        s.update(live=age < 15, map=newest_map(), bot=bot_name, watching=watching, bench=world_paused.is_set())
         raw = json.dumps(s, ensure_ascii=False).encode(); now_cache[:] = [t, raw, gzip.compress(raw, 5)]
     return now_cache[1], now_cache[2]
 
@@ -384,7 +588,8 @@ class Web(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/health":
-            age = status()[1]; ok = age < WORLD_STALE or time.time() - START < WORLD_GRACE
+            age = status()[1]; t = time.time()   # asleep for a bench, or waking from it, is not ill
+            ok = age < WORLD_STALE or t - START < WORLD_GRACE or world_paused.is_set() or t - world_back < WORLD_GRACE
             return self.say(200 if ok else 503, ok=ok, world_age=round(min(age, 1e6), 1))
         if path == "/now":
             raw, gz = now_json(); return self.answer(200, raw, cache="public, max-age=1", gz=gz)
@@ -456,7 +661,7 @@ class Server(ThreadingHTTPServer):
 def main():
     for d in (DATA, FEED, MAPS):
         d.mkdir(parents=True, exist_ok=True)
-    open_db()
+    open_db(); recover_latest()
     signal.signal(signal.SIGTERM, lambda *_: (stopping.set(), threading.Thread(target=web.shutdown).start()))
     web = Server(("0.0.0.0", PORT), Web)
     keepers = [threading.Thread(target=f, daemon=True) for f in (keep_world, keep_map, run_bot, settle_orders)]

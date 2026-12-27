@@ -18,6 +18,11 @@ extends SceneTree
 ##
 ## The bench runs flat out, so its CPU share is near 100% in every mode: compare `cpu_ms_per_tick`
 ## and `realtime_cpu_pct`, the share the server would use at the world's own pace.
+##
+## Every `SERIES_SECONDS` of world time the tick's mean/p95/max over that stretch goes to the mode's
+## `tick_ms_series`, and a line `bench progress <mode> <k>/<n> <minute>/<minutes>` is printed (and
+## `... warmup` before the warm-up) for whoever runs the bench (`server/main.py`'s /bench). The exit
+## code is 1 when `out` could not be written, 0 otherwise.
 
 const LodPresets := preload("res://scripts/server/lod_presets.gd")
 const ProcessUsage := preload("res://scripts/stats/process_usage.gd")
@@ -26,6 +31,7 @@ const ServerScript := preload("res://scripts/server/reserve_server.gd")
 const SimulationManagerScript := preload("res://scripts/core/simulation_manager.gd")
 
 const SAMPLE_SECONDS := 60.0
+const SERIES_SECONDS := 10.0
 const LOOK_SECONDS := 25.0
 const WARMUP_SECONDS := 120.0
 const EVENTS := ["AgentBorn", "AgentDied", "PredationSuccess", "PredationFailed", "HuntStarted"]
@@ -48,8 +54,8 @@ func _initialize() -> void:
 	print("reserve bench: seed %d, %.0f min a mode after %.0f s of warm-up, modes %s" % [run_seed, minutes, WARMUP_SECONDS,
 		",".join(modes)])
 	var runs := {}
-	for mode in modes:
-		runs[mode] = _run(str(mode), run_seed, minutes)
+	for turn in modes.size():
+		runs[modes[turn]] = _run(str(modes[turn]), run_seed, minutes, turn + 1, modes.size())
 	var base := "current" if runs.has("current") else str(modes[0])
 	var summary := {}
 	for mode in modes:
@@ -61,15 +67,16 @@ func _initialize() -> void:
 	var file := FileAccess.open(output_path, FileAccess.WRITE)
 	if file == null:
 		push_error("cannot write %s" % output_path)
-	else:
-		file.store_string(JSON.stringify(report, "  "))
-		file.close()
-		print("written: ", ProjectSettings.globalize_path(output_path))
-	quit()
+		quit(1)
+		return
+	file.store_string(JSON.stringify(report, "  "))
+	file.close()
+	print("written: ", ProjectSettings.globalize_path(output_path))
+	quit(0)
 
 
-## One mode from a fresh world: its samples and what it cost.
-func _run(mode: String, run_seed: int, minutes: float) -> Dictionary:
+## One mode from a fresh world, the `turn`-th of `turns`: its samples and what it cost.
+func _run(mode: String, run_seed: int, minutes: float, turn: int, turns: int) -> Dictionary:
 	var preset := "" if mode.begins_with("current") else mode
 	if preset != "" and not LodPresets.PRESETS.has(preset):
 		push_warning("no preset '%s': run as current" % preset)
@@ -90,7 +97,9 @@ func _run(mode: String, run_seed: int, minutes: float) -> Dictionary:
 	var look_ticks := maxi(1, int(LOOK_SECONDS * rate))
 	var every := maxi(1, int(SAMPLE_SECONDS * rate))
 	var total := int(minutes * 60.0 * rate)
+	var slice_ticks := maxi(1, int(SERIES_SECONDS * rate))
 	var tick := 0
+	print("bench progress %s %d/%d warmup" % [mode, turn, turns])
 	for _index in int(WARMUP_SECONDS * rate):
 		tick += 1
 		_tick(tick, look_ticks, sample_ticks)
@@ -98,6 +107,9 @@ func _run(mode: String, run_seed: int, minutes: float) -> Dictionary:
 	phase_ms = {}
 	var times = PerformanceWindowScript.new()
 	times.capacity = maxi(1, total)
+	var slice = PerformanceWindowScript.new()
+	slice.capacity = slice_ticks
+	var tick_series: Array = []
 	var samples: Array = [_sample(0.0)]
 	var wall_from := Time.get_ticks_msec()
 	var cpu_from := ProcessUsage.cpu_seconds()
@@ -105,7 +117,17 @@ func _run(mode: String, run_seed: int, minutes: float) -> Dictionary:
 		tick += 1
 		var begun := Time.get_ticks_usec()
 		_tick(tick, look_ticks, sample_ticks)
-		times.add(float(Time.get_ticks_usec() - begun) / 1000.0)
+		var spent := float(Time.get_ticks_usec() - begun) / 1000.0
+		times.add(spent)
+		slice.add(spent)
+		if index % slice_ticks == 0:
+			var part: Dictionary = slice.summary()
+			var minute := float(index) / rate / 60.0
+			tick_series.append({"minute": snappedf(minute, 0.001), "mean": snappedf(float(part["mean"]), 0.001),
+				"p95": snappedf(float(part["p95"]), 0.001), "max": snappedf(float(part["max"]), 0.001)})
+			slice = PerformanceWindowScript.new()
+			slice.capacity = slice_ticks
+			print("bench progress %s %d/%d %.2f/%.2f" % [mode, turn, turns, minute, minutes])
 		var counters: Dictionary = manager.world_state.performance_counters
 		for key in counters.keys():
 			if str(key).ends_with("_ms"):
@@ -121,7 +143,7 @@ func _run(mode: String, run_seed: int, minutes: float) -> Dictionary:
 	var result := {"mode": mode, "preset": preset, "sample_ticks": sample_ticks, "ticks": total, "wall_seconds": wall,
 		"cpu_seconds": cpu - cpu_from if cpu >= 0.0 and cpu_from >= 0.0 else -1.0, "tick_ms": times.summary(),
 		"rss_mb": ProcessUsage.rss_mb(), "simulated_seconds": float(total) / rate, "samples": samples,
-		"phases_ms_per_tick": phases.slice(0, PHASES_KEPT)}
+		"phases_ms_per_tick": phases.slice(0, PHASES_KEPT), "tick_series": tick_series}
 	manager.event_bus.event_emitted.disconnect(_on_event)
 	session = null
 	manager.shutdown()
@@ -216,7 +238,7 @@ func _summary(run: Dictionary, base: Dictionary) -> Dictionary:
 		"cpu_ms_per_tick": snappedf(cpu * 1000.0 / float(maxi(1, int(run["ticks"]))), 0.001) if cpu >= 0.0 else -1.0,
 		"realtime_cpu_pct": snappedf(cpu * 100.0 / maxf(0.001, float(run["simulated_seconds"])), 0.1) if cpu >= 0.0 else -1.0,
 		"tick_ms": {"mean": snappedf(float(times["mean"]), 0.001), "p95": snappedf(float(times["p95"]), 0.001),
-			"max": snappedf(float(times["max"]), 0.001)},
+			"max": snappedf(float(times["max"]), 0.001)}, "tick_ms_series": run["tick_series"],
 		"rss_mb": snappedf(float(run["rss_mb"]), 0.1), "events": _totals(run),
 		"final_counts": run["samples"][run["samples"].size() - 1]["counts"], "phases_ms_per_tick": run["phases_ms_per_tick"]}
 	var base_cpu := float(base["cpu_seconds"])
