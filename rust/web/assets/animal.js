@@ -76,6 +76,7 @@ async function recall(a, own) {
   $('animalKind').textContent = capital(life.called) + (life.generation > 1 ? ` · ${life.generation}-е поколение` : '')
   // Several may keep one animal: the server says whether there is room for one more.
   if (!own) act.hidden = !life.free
+  const words = gift.querySelector('b'); if (gift.dataset.power === 'litter') words.textContent = act.hidden ? 'Подарить выводок' : 'Выводок'
 }
 box.addEventListener('pointerdown', () => { clearTimeout(timer); timer = setTimeout(hideAnimal, 20000) })
 

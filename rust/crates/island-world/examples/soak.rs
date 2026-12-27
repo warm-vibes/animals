@@ -94,6 +94,8 @@ fn main() {
         let mut low = world.counts();
         let mut deaths = BTreeMap::new();
         let (mut moods, mut stages, mut ended) = (Vec::new(), [0_u32; 3], 0);
+        // When harmony fell to the brink, coming from above 60, and how it was each half a minute.
+        let (mut falls, mut fallen, mut curve): (Vec<f64>, bool, Vec<String>) = (Vec::new(), false, Vec::new());
         // The most animals at once, and what a tick cost in the year that had them.
         let (mut most, mut most_cost) = (0, 0.0);
         let (mut thirst, mut beside_water, mut back) = (0_u32, 0_u32, Vec::new());
@@ -117,7 +119,14 @@ fn main() {
             let mut most_this_year = 0;
             for tick in 0..(YEAR / DT) as u32 {
                 world.step();
+                if world.mood <= 42.0 && !fallen {
+                    fallen = true;
+                    falls.push(world.time / 60.0);
+                } else if world.mood >= 60.0 {
+                    fallen = false;
+                }
                 if tick % 300 == 0 {
+                    curve.push(format!("{:.0}", world.mood));
                     for keeper in 0..keepers {
                         world.greet(&format!("tg:{keeper}"));
                     }
@@ -244,6 +253,9 @@ fn main() {
             heaps / looks.max(1) as f32,
             begun.elapsed().as_secs_f32() * 1e6 / ticks
         );
+        let apart: Vec<f64> = falls.windows(2).map(|two| two[1] - two[0]).collect();
+        println!("  harmony on the brink {} times, at minute {}; {:.1} minutes apart, {:.1} at the least and {:.1} at the most", falls.len(), falls.iter().map(|at| format!("{at:.0}")).collect::<Vec<_>>().join(" "), apart.iter().sum::<f64>() / apart.len().max(1) as f64, apart.iter().copied().fold(f64::MAX, f64::min), apart.iter().copied().fold(0.0, f64::max));
+        println!("  harmony each half a minute: {}", curve.join(" "));
         let generations: Vec<u16> = world.lines.values().map(|line| line.generation).collect();
         println!("  family news {news:?} · lines {} led {} the furthest in generation {:?} · {} feuds · a save of {} bytes", generations.len(), world.lines.values().filter(|line| line.bearer.is_some()).count(), generations.iter().max(), world.feuds().len(), world.save().len());
         let mut standing: BTreeMap<_, u32> = BTreeMap::new();

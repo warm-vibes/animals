@@ -29,6 +29,31 @@ impl Words {
     }
 }
 
+/// Words broken into lines that are no wider than this.
+fn lines(pen: &mut Pen, text: &str, tall: u32, wide: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line) if pen.width(&format!("{line} {word}"), tall) <= wide => *line = format!("{line} {word}"),
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+/// The end of a world: all goes dark, and it is said who did it.
+fn mourning(frame: &mut Frame, title: &str, pen: &mut Pen, s: f32) {
+    let (w, h) = (frame.w as i32, frame.h as i32);
+    frame.rect(0, 0, w, h, [10, 6, 10, 175]);
+    let (first, rest) = title.split_once(". ").unwrap_or((title, ""));
+    let size = |v: f32| (v * s) as u32;
+    pen.middle(frame, &first.to_uppercase(), w as f32 / 2.0, h as f32 * 0.42, size(76.0), [255, 120, 90, 255], 4);
+    let told = lines(pen, rest, size(36.0), w as f32 * 0.86);
+    for (n, line) in told.iter().enumerate() {
+        pen.middle(frame, line, w as f32 / 2.0, h as f32 * 0.42 + (64.0 + 46.0 * n as f32) * s, size(36.0), [255, 236, 200, 255], 3);
+    }
+}
+
 pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen) {
     let (w, h) = (frame.w as i32, frame.h as i32);
     let s = (frame.w.min(frame.h) as f32 / 720.0).max(0.6);
@@ -70,6 +95,7 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
     let state = match line.stage {
         1 => "ЗОЛОТОЙ ВЕК",
         2 => "АД",
+        _ if line.mood <= 40.0 => "НА КРАЮ",
         _ => "гармония",
     };
     let season = SEASONS[usize::from(line.sky.season.min(3))];
@@ -82,7 +108,7 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
         }
     }
     pen.middle(frame, &about, w as f32 / 2.0, top as f32 + 40.0 * s, size(20.0), [255; 4], 2);
-    if let Some((text, tone, _)) = &words.news {
+    if let Some((text, tone, _)) = words.news.as_ref().filter(|_| line.title.is_empty()) {
         let (back, ink) = match tone.as_str() {
             "good" => ([226, 244, 200, 240], [28, 60, 20, 255]),
             "bad" | "loss" => ([70, 16, 12, 240], [255, 220, 200, 255]),
@@ -98,6 +124,9 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
         let wide = pen.width(text, tall) as i32 + px(48.0);
         frame.rect((w - wide) / 2, px(150.0), wide, px(58.0), back);
         pen.middle(frame, text, w as f32 / 2.0, 190.0 * s, tall, ink, 0);
+    }
+    if !line.title.is_empty() {
+        mourning(frame, &line.title, pen, s);
     }
     // The lines at the foot, from the lowest: the address, the chat's words when a chat is read, the call to act.
     let chat = words.call.get(1).filter(|line| !line.is_empty());

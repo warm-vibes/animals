@@ -129,7 +129,7 @@ also takes TON once an admin sets the rate in the «Эфир» sheet; `TON_API` 
 (toncenter's v3 unless given). What is sent too little or too late stays its donor's credit. Orders in TON are counted by
 the visitor's address, which the proxy in front must tell in `X-Forwarded-For`; untold, only all of them together are held back.
 The living cards are put away by the row `deck` = `off` in the table `kv` of `orders.db`: none is shown, sold or told of, and what is paid for already is carried out.
-A `world.bin` of version 1 is refused and left as it is; `island-cast renew <old> <new>` writes the world in it as a save of today beside it.
+A `world.bin` the server cannot read is set aside beside it as `world.bin.<time>.bad` and a new world begins; orders are in `orders.db` and go on.
 The orders are kept in `orders.db` with a log beside it (`orders.db-wal`): copy it with `sqlite3 orders.db ".backup …"`, or both files with the server stopped.
 The posts to the Telegram channel and the evening letters are off until an admin turns them on in the «Эфир» sheet.
 The code on the video and every link carry where they were met (`?startapp=tv`, `ch_<post>`, `r_<friend's code>`), kept

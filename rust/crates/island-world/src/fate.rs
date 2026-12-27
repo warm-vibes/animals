@@ -6,6 +6,7 @@
 //! No omen can end a world: the ill ones wait while any kind is few or the mood is low, each does no more than so much,
 //! and each rests for years after it has been.
 
+use crate::glut::Face;
 use crate::animal::{Animal, Doing};
 use crate::echo::Echo;
 use crate::lives::{called, plural, Moment};
@@ -266,6 +267,9 @@ pub enum Turn {
     ExodusEnds { id: u32, count: usize },
     /// A line about a world that has ended.
     Epitaph(String),
+    /// A long golden age has brought its fall on itself; and it is over, by the viewer who turned it back or of itself.
+    Reckoning { face: Face, at: Vec2 },
+    Weathered { by: Option<String> },
 }
 
 /// What the camera is to show: an animal by its number or else a place, how near, for how long, and the words under it.
@@ -310,13 +314,15 @@ impl Turn {
             Self::Exodus { .. } => "great migration",
             Self::ExodusEnds { .. } => "great arrival",
             Self::Epitaph(_) => "epitaph",
+            Self::Reckoning { .. } => "reckoning",
+            Self::Weathered { .. } => "weathered",
         }
     }
 
-    /// Whether it is a viewer's doing, whose name must be shown its whole time.
+    /// Whether it is a viewer's doing, whose name must be shown its whole time, or a danger they may still turn back.
     #[must_use]
     pub const fn owed(&self) -> bool {
-        matches!(self, Self::Rainbow { by: Some(_), .. } | Self::GladeFound { by: Some(_), .. } | Self::SpiritFound { .. } | Self::Stars { .. } | Self::Comet { called: true, .. } | Self::Hundredth { .. } | Self::Saviour { .. })
+        matches!(self, Self::Rainbow { by: Some(_), .. } | Self::GladeFound { by: Some(_), .. } | Self::SpiritFound { .. } | Self::Stars { .. } | Self::Comet { called: true, .. } | Self::Hundredth { .. } | Self::Saviour { .. } | Self::Reckoning { .. } | Self::Weathered { by: Some(_) })
     }
 
     /// Whether it only closes what was told of before: let go when there is weightier news.
@@ -379,6 +385,9 @@ impl Turn {
             Self::Exodus { name, herds, count, .. } => (format!("Великий переход! Пастбища голы, и в путь вышли {herds} {}: оленей {count}, впереди {name}", plural(*herds as u64, ["стадо", "стада", "стад"])), "gold"),
             Self::ExodusEnds { count, .. } => (format!("Великий переход окончен: оленей на новых пастбищах {count}"), "good"),
             Self::Epitaph(line) => (line.clone(), "gold"),
+            Self::Reckoning { face, .. } => (face.words().to_owned(), "bad"),
+            Self::Weathered { by: Some(by) } => (format!("{by} спасает остров: беда отступила"), "gold"),
+            Self::Weathered { by: None } => ("Остров выстоял. Беда отступает".to_owned(), "good"),
         }
     }
 
@@ -409,7 +418,8 @@ impl Turn {
             Self::Exodus { id, name, .. } => of(id, 0.5, 30.0, format!("Великий переход, впереди {name}")),
             Self::ExodusEnds { id, .. } => of(id, 0.6, 11.0, "Стада на новых пастбищах".to_owned()),
             Self::Saviour { kind, at: place, .. } => at(place, 1.0, 12.0, &format!("Спасение: {}", kind.life().many)),
-            Self::MoonSets { .. } | Self::CometPassed | Self::TruceOver | Self::GladeOpens | Self::GladeCloses | Self::SpiritGone { .. } | Self::Epitaph(_) => None,
+            Self::MoonSets { .. } | Self::CometPassed | Self::TruceOver | Self::GladeOpens | Self::GladeCloses | Self::SpiritGone { .. } | Self::Epitaph(_) | Self::Weathered { .. } => None,
+            Self::Reckoning { face, at: place } => at(place, 0.55, 14.0, face.seen()),
         }
     }
 }
@@ -431,8 +441,9 @@ impl World {
 
     /// An omen begins: it is remembered, it rests from now, and no other begins of itself for a while.
     pub(crate) fn begin(&mut self, omen: Omen, place: Vec2, by: Option<String>) {
-        self.fate.rests.insert(omen, self.time + f64::from(omen.rests() * YEAR));
-        self.fate.quiet = self.time + QUIET;
+        self.fate.rests.insert(omen, self.time + f64::from(omen.rests() * YEAR * (1.0 - 0.4 * self.glut.ripe.clamp(0.0, 1.0))));
+        // The longer all is well, the sooner the next one.
+        self.fate.quiet = self.time + QUIET * f64::from(1.0 - 0.6 * self.glut.ripe.clamp(0.0, 1.0));
         self.note_omen(omen, place, by);
     }
 
@@ -488,9 +499,9 @@ impl World {
         }
     }
 
-    /// Whether a golden age has gone on for so many years.
+    /// Whether a golden age has gone on for so many thirds of a year: it brings its own fall within a year or so.
     pub(crate) fn calm_for(&self, years: f32) -> bool {
-        self.fate.golden_since.is_some_and(|since| self.time - since >= f64::from(years * YEAR))
+        self.fate.golden_since.is_some_and(|since| self.time - since >= f64::from(years * YEAR / 3.0))
     }
 
     /// How long the golden age has gone on, and whether rain has just ended in it by day.
@@ -1269,7 +1280,7 @@ mod tests {
             Turn::MoonRises { id: 1, name: name.clone(), count: 9 }, Turn::MoonSets { at, taken: 0 }, Turn::MoonSets { at, taken: 3 },
             Turn::Comet { called: true, at }, Turn::Comet { called: false, at }, Turn::CometFeared { at }, Turn::CometPassed,
             Turn::Rainbow { by: None, at }, Turn::Rainbow { by: Some((shown.clone(), shown.clone())), at }, Turn::TruceOver, Turn::Birthday { years: 50, at },
-            Turn::GladeOpens, Turn::GladeFound { by: Some(shown.clone()), one: None, at }, Turn::GladeCloses, Turn::Spirit { id: 1 }, Turn::SpiritFound { id: 1, by: shown.clone() },
+            Turn::Weathered { by: None }, Turn::Weathered { by: Some(shown.clone()) }, Turn::GladeOpens, Turn::GladeFound { by: Some(shown.clone()), one: None, at }, Turn::GladeCloses, Turn::Spirit { id: 1 }, Turn::SpiritFound { id: 1, by: shown.clone() },
             Turn::Exodus { id: 1, name: name.clone(), herds: 6, count: 112 }, Turn::ExodusEnds { id: 1, count: 98 }, Turn::SpiritGone { found: true }, Turn::SpiritGone { found: false }, Turn::Stars { at },
         ];
         for yes in [true, false] {
@@ -1284,6 +1295,7 @@ mod tests {
             all.push(Turn::Truce { hunters: Kind::Wolf, prey: kind, at });
         }
         all.extend([100, 300].map(|count| Turn::Hundredth { id: 1, name: name.clone(), count, key: "tg:1".to_owned(), shown: shown.clone() }));
+        all.extend([Face::Plague, Face::Bare, Face::Dry].map(|face| Turn::Reckoning { face, at }));
         for turn in &all {
             let (text, tone) = turn.words();
             assert!(text.chars().count() <= 135 && !text.contains("  ") && !text.contains("()"), "{text}");

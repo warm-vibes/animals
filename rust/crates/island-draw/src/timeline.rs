@@ -143,6 +143,8 @@ pub struct Timeline {
     pub sky: Sky,
     pub mood: f32,
     pub stage: u8,
+    /// Written over a world that has died; empty while it lives.
+    pub title: String,
     pub counts: [u32; 5],
     pub open: HashSet<Sector>,
     /// The open hexes, and when on this clock the mist begins to lift off each; long ago for the first told of.
@@ -189,6 +191,7 @@ impl Timeline {
         self.begun = true;
         let from = self.laid;
         (self.seed, self.number, self.mood, self.stage, self.counts, self.follow) = (beat.seed, beat.number, beat.mood, beat.stage, beat.counts, beat.follow);
+        self.title.clone_from(&beat.title);
         self.sky = beat.sky.clone();
         self.breeds.clone_from(&beat.breeds);
         self.open = beat.open.iter().copied().collect();

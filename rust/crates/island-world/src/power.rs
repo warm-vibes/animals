@@ -229,6 +229,7 @@ impl World {
             // No viewer's doing: not counted for or against them.
         } else if good {
             self.tally.good += 1;
+            self.relieved(by);
         } else {
             self.tally.bad += 1;
             self.deck.struck(self.stage);

@@ -25,6 +25,7 @@ export function fares(state) {
   if (state.stage === 1) return ['Золотой век', 'gold']
   if (state.stage === 2) return ['Ад', 'red']
   const m = state.mood
+  if (state.brink) return ['На краю', 'ember']
   return m >= 62 ? ['Всё цветёт', 'jade'] : m > 40 ? ['Равновесие', 'ink'] : ['На краю', 'ember']
 }
 let mood = -1
@@ -38,6 +39,16 @@ function showMood(state) {
   mood = m
   $('ropeGood').style.transform = `scaleX(${m / 100})`; $('knot').style.transform = `translateX(${m}%)`; write($('mood'), m, state.stage === 2 ? {} : { colour: 'dark', edge: false })
   $('harmony').setAttribute('aria-label', `Гармония ${m} из 100: ${word}`)
+}
+
+// The world has died: all goes dark, and it is said by whose hand, till the next one is born.
+let ended = false
+function showEnd(state) {
+  const title = state.ended && (state.title || 'Остров погиб') || '', [what, ...who] = title.split('. ')
+  $('fallen').hidden = !title
+  if (!title) { ended = false; return }
+  $('fallenWhat').textContent = what; $('fallenWho').textContent = who.join('. ')
+  if (!ended) { ended = true; play('bad'); buzz('bad') }
 }
 
 // ---------------------------------------------------------------- the animals
@@ -125,7 +136,7 @@ on('state', () => {
   $('live').classList.toggle('off', !state.live)
   $('live').lastChild.textContent = state.watching > 1 ? spaced(state.watching) : 'эфир'
   $('sky').textContent = `${SEASON[state.season]}, год ${state.year} · ${state.breeds && state.breeds.length && Date.now() % 16000 < 8000 ? state.breeds[0] : `мир №${state.number}`}`
-  showMood(state); showCounts(state); showVote(state)
+  showMood(state); showCounts(state); showVote(state); showEnd(state)
 })
 on('lost', () => $('live').classList.add('off'))
 on('second', tickVote)

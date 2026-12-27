@@ -32,6 +32,12 @@ const OUT_OF_FIRE: f64 = 12.0;
 const A_WINTER: f32 = 60.0;
 /// Seconds between obituaries of those that no one keeps.
 const OBITUARIES: f64 = 90.0;
+/// Seconds in which a harm comes to weigh half, what a mere sending of an ill power weighs against one death laid to
+/// it, and the least that is told of when the world dies.
+const HARM_HALVES: f64 = 240.0;
+const SENT: f32 = 4.0;
+const HARM_TOLD: f32 = 1.0;
+const HARMS: usize = 60;
 
 /// Something worth remembering, of an animal or of the whole world.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -177,6 +183,34 @@ struct Cast {
     place: Vec2,
 }
 
+/// The harm one viewer did in one way: how heavy it weighs, as of when. It is halved with every half a year.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Harm {
+    by: String,
+    what: String,
+    weight: f32,
+    at: f64,
+}
+
+impl Harm {
+    fn now(&self, time: f64) -> f32 {
+        self.weight * 0.5_f64.powf((time - self.at).max(0.0) / HARM_HALVES) as f32
+    }
+}
+
+/// The word for an ill power, as it is said after whoever sent it; None for the good ones.
+const fn ill_word(power: Power) -> Option<&'static str> {
+    Some(match power {
+        Power::Fire => "пожар",
+        Power::Meteor => "метеорит",
+        Power::Plague => "мор",
+        Power::Frost => "стужа",
+        Power::Drought => "сушь",
+        Power::Wolves => "волки",
+        _ => return None,
+    })
+}
+
 /// A hunter that took two or more of one family, and who of that family still lives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Feud {
@@ -201,6 +235,8 @@ pub struct Chronicle {
     stage: Option<Stage>,
     season: u8,
     obituary_at: f64,
+    /// What viewers did to the world of late, for the day it dies.
+    harms: Vec<Harm>,
     /// Mothers with young not grown, as of the last second.
     #[serde(skip)]
     pub(crate) nursing: BTreeSet<u32>,
@@ -314,6 +350,9 @@ impl World {
     pub(crate) fn note_cast(&mut self, power: Power, kind: Option<Kind>, by: &str, place: Vec2) {
         let (time, by) = (self.time, (by != NATURE && by != VOTE).then(|| by.to_owned()));
         push(&mut self.chronicle.casts, Cast { at: time, power, kind, by: by.clone(), place }, CASTS);
+        if let (Some(by), Some(what)) = (&by, ill_word(power)) {
+            self.lay_harm(by.clone(), what, SENT);
+        }
         if by.is_some() {
             push(&mut self.chronicle.notes, Note { at: time, what: Deed::Cast(power), place, kind, who: 0, name: String::new(), by: by.clone() }, NOTES);
         }
@@ -326,6 +365,48 @@ impl World {
             }
             _ => {}
         }
+    }
+
+    fn lay_harm(&mut self, by: String, what: &str, weight: f32) {
+        let time = self.time;
+        let harms = &mut self.chronicle.harms;
+        if let Some(harm) = harms.iter_mut().find(|harm| harm.by == by && harm.what == what) {
+            (harm.weight, harm.at) = (harm.now(time) + weight, time);
+        } else {
+            harms.push(Harm { by, what: what.to_owned(), weight, at: time });
+            if harms.len() > HARMS
+                && let Some((least, _)) = harms.iter().enumerate().min_by(|a, b| a.1.now(time).total_cmp(&b.1.now(time)))
+            {
+                harms.swap_remove(least);
+            }
+        }
+    }
+
+    /// What is written over a world that has died: by whose hand, the heaviest three first and each with what they did
+    /// most of; or what the elements took it with.
+    pub(crate) fn verdict(&self) -> String {
+        let time = self.time;
+        let mut hands: BTreeMap<&str, (f32, f32, &str)> = BTreeMap::new();
+        for harm in &self.chronicle.harms {
+            let (weight, hand) = (harm.now(time), hands.entry(&harm.by).or_insert((0.0, 0.0, "")));
+            hand.0 += weight;
+            if weight > hand.1 {
+                (hand.1, hand.2) = (weight, &harm.what);
+            }
+        }
+        let mut hands: Vec<(&str, (f32, f32, &str))> = hands.into_iter().filter(|(_, hand)| hand.0 >= HARM_TOLD).collect();
+        hands.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+        hands.truncate(3);
+        if let Some((_, (.., worst))) = hands.first() {
+            let did = if matches!(*worst, "пожар" | "метеорит") { "сожгли" } else { "погубили" };
+            let all: Vec<String> = hands.iter().map(|(by, (.., what))| format!("{by} — {what}")).collect();
+            return format!("Остров погиб. Его {did}: {}", all.join(", "));
+        }
+        let mut causes: BTreeMap<&str, u32> = BTreeMap::new();
+        for grave in self.chronicle.graves.iter().filter(|grave| grave.cause != Cause::Age) {
+            *causes.entry(tell::cause(grave.cause)).or_default() += 1;
+        }
+        causes.into_iter().max_by_key(|(_, count)| *count).map_or_else(|| "Остров погиб. Его забрала природа".to_owned(), |(cause, _)| format!("Остров погиб. Его забрала природа: {cause}"))
     }
 
     /// The pack put down last is a viewer's: whom it takes is laid to them for a while.
@@ -398,6 +479,21 @@ impl World {
             return;
         }
         let graves: Vec<Grave> = dead.iter().map(|a| self.grave_of(a, dead)).collect();
+        for grave in &graves {
+            let what = match grave.cause {
+                Cause::Age => continue,
+                Cause::Hunger => "голод",
+                Cause::Thirst | Cause::Heat => "сушь",
+                Cause::Killed => "волки",
+                Cause::Fire => "пожар",
+                Cause::Sickness => "мор",
+                Cause::Cold => "стужа",
+                Cause::Meteor => "метеорит",
+            };
+            if let Some(by) = grave.by.clone() {
+                self.lay_harm(by, what, 1.0);
+            }
+        }
         self.grieve(&graves);
         self.hold_against(&graves);
         for (a, grave) in dead.iter().zip(&graves) {
@@ -768,5 +864,24 @@ mod tests {
         };
         println!("{} animals: {whole} bytes, {without} without the memory", world.animals.len());
         assert!(whole < without * 2 + 120_000, "{whole} bytes, {without} without the memory");
+    }
+
+    #[test]
+    fn a_dead_world_names_who_killed_it() {
+        let mut world = World::new(7, 1);
+        assert_eq!(world.verdict(), "Остров погиб. Его забрала природа");
+        for (by, power, times) in [("Старый", Power::Frost, 2), (NATURE, Power::Fire, 9)] {
+            (0..times).for_each(|_| world.note_cast(power, None, by, Vec2::ZERO));
+        }
+        world.time += 20.0 * f64::from(crate::YEAR);
+        world.note_cast(Power::Rain, None, "Добрый", Vec2::ZERO);
+        world.note_cast(Power::Meteor, None, "Лена", Vec2::ZERO);
+        (0..3).for_each(|_| world.note_cast(Power::Fire, None, "Вася", Vec2::ZERO));
+        world.note_cast(Power::Drought, None, "Вася", Vec2::ZERO);
+        assert_eq!(world.verdict(), "Остров погиб. Его сожгли: Вася — пожар, Лена — метеорит");
+        world.animals.clear();
+        (0..20).for_each(|_| world.step());
+        assert!(world.ended && world.title == world.verdict());
+        assert_eq!(crate::tell::tell(&Event::End, &world).map(|(text, _)| text), Some(world.title.clone()));
     }
 }

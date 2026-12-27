@@ -22,6 +22,8 @@ pub struct Sight {
     /// The share of the living that are sick, of 1.
     pub sick: f32,
     pub ended: bool,
+    /// Harmony is low, or a fall has begun.
+    pub brink: bool,
 }
 
 /// The call to act: the most pressing of what is going on. `price` is what a power costs now.
@@ -44,7 +46,8 @@ pub fn act(sight: &Sight, price: impl Fn(Power) -> u32) -> String {
     }
     match sight.stage {
         2 => format!("Остров в аду — исцели: {} ⭐", price(Power::Heal)),
-        1 => "Золотой век. Сохрани или сожги".to_owned(),
+        1 if !sight.brink => "Золотой век. Сохрани или сожги".to_owned(),
+        _ if sight.brink => format!("Остров на краю — спаси: {} ⭐", price(Power::Rain)),
         _ => "Сканируй: спаси остров".to_owned(),
     }
 }
@@ -67,7 +70,7 @@ mod tests {
     use super::*;
 
     fn calm() -> Sight {
-        Sight { counts: [40, 9, 7, 30, 20], stage: 0, burning: 0, sick: 0.0, ended: false }
+        Sight { counts: [40, 9, 7, 30, 20], stage: 0, burning: 0, sick: 0.0, ended: false, brink: false }
     }
 
     #[test]

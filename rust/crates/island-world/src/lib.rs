@@ -11,6 +11,7 @@ pub mod director;
 mod echo;
 pub mod fate;
 pub mod gift;
+pub mod glut;
 pub mod herald;
 mod legacy;
 pub mod lines;
@@ -310,6 +311,12 @@ pub struct World {
     /// empty deck, and never a world lost.
     #[serde(default, with = "deck::kept")]
     pub deck: deck::Deck,
+    /// How ripe a long golden age is for its fall, and the fall itself.
+    #[serde(default)]
+    pub glut: glut::Glut,
+    /// What is written over the world once it has died: that it did, and by whose hand.
+    #[serde(default)]
+    pub title: String,
     #[serde(skip)]
     pub events: Vec<Event>,
     #[serde(skip)]
@@ -356,6 +363,8 @@ impl World {
             lines: BTreeMap::new(),
             fate: fate::Fate::default(),
             deck: deck::Deck::default(),
+            glut: glut::Glut::default(),
+            title: String::new(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
@@ -1066,6 +1075,7 @@ impl World {
             self.places_step();
             self.strains_step();
             self.fate_step();
+            self.glut_step();
         }
         let rates = self.sky.rates(self.time);
         let mut animals = std::mem::take(&mut self.animals);
@@ -1438,7 +1448,7 @@ impl World {
         }
         let rates = self.sky.rates(self.time);
         let sick = self.animals.iter().filter(|a| a.sick_until > self.time).count() as f32 / self.animals.len().max(1) as f32;
-        let now = 100.0 * health / 5.0 - 35.0 * (self.fires.len() as f32 / 90.0).min(1.0) - 30.0 * sick - rates.gloom;
+        let now = 100.0 * health / 5.0 - 35.0 * (self.fires.len() as f32 / 90.0).min(1.0) - 30.0 * sick - rates.gloom - self.glut.depth;
         self.mood += (now.clamp(0.0, 100.0) - self.mood) * 0.04;
         let wanted = if self.mood >= 86.0 {
             Stage::Golden
@@ -1475,6 +1485,7 @@ impl World {
         }
         if self.animals.is_empty() {
             self.ended = true;
+            self.title = self.verdict();
             self.events.push(Event::End);
             self.epitaph();
         }

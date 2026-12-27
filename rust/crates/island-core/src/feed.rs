@@ -227,6 +227,9 @@ pub struct Beat {
     /// The hexes that are open; the rest lie under mist. None from a server from before them.
     #[serde(default)]
     pub hexes: Vec<Hex>,
+    /// Of a world that has died: that it did, and by whose hand. Empty while it lives.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 impl Beat {

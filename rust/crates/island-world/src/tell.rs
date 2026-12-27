@@ -166,7 +166,7 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
         Event::Risen { kind, gift } => (format!("Новая порода: {}", words::breed(*kind, *gift)), "evolve"),
         Event::Faded { kind, gift } => (format!("{} исчезли", capital(&words::breed(*kind, *gift))), "plain"),
         Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "loss"),
-        Event::End => ("Остров погиб. Рождается новый мир".to_owned(), "hell"),
+        Event::End => (if world.title.is_empty() { "Остров погиб".to_owned() } else { world.title.clone() }, "hell"),
         Event::Died { .. } | Event::Slept { .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
     })
 }

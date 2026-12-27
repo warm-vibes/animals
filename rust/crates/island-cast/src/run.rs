@@ -16,7 +16,7 @@ use island_world::herald::Herald;
 use island_world::places::PATH;
 use island_world::power::Refused;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{Bad, Event, Power, World, DT, TICKS};
+use island_world::{Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -29,7 +29,7 @@ use tokio::sync::oneshot;
 const LOOK_EVERY: u64 = 2;
 const LOOKS: usize = 10;
 /// How long a dead world is shown before the next begins, in seconds.
-const MOURNING: f32 = 25.0;
+const MOURNING: f32 = 45.0;
 
 fn save_path(data: &Path) -> PathBuf {
     data.join("world.bin")
@@ -241,6 +241,7 @@ impl Gathered {
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
             breeds: breeds_of(world),
             hexes: world.hexes.iter().copied().collect(),
+            title: world.title.clone(),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
@@ -276,7 +277,7 @@ fn choices_of(world: &World) -> Option<Vec<(String, usize)>> {
 /// What the video says to its viewers just now: what to do, and while a chat is read, how to vote from it.
 fn call_of(world: &World, hub: &Hub) -> Vec<String> {
     let sick = world.animals.iter().filter(|a| a.sick_until > world.time).count();
-    let sight = Sight { counts: world.counts(), stage: world.stage as u8, burning: world.fires.len(), sick: sick as f32 / world.animals.len().max(1) as f32, ended: world.ended };
+    let sight = Sight { counts: world.counts(), stage: world.stage as u8, burning: world.fires.len(), sick: sick as f32 / world.animals.len().max(1) as f32, ended: world.ended, brink: world.on_the_brink() };
     let mut call = vec![call::act(&sight, |power| hub.price(power))];
     if hub.chat_on.load(Ordering::Relaxed) {
         call.push(call::chat(choices_of(world).as_deref()));
@@ -305,6 +306,8 @@ fn now_of(world: &World, seq: u64, first: u64, hub: &Hub) -> Now {
         sectors: world.open.len(),
         breeds: breeds_of(world),
         ended: world.ended,
+        title: world.title.clone(),
+        brink: world.on_the_brink(),
     }
 }
 
@@ -425,13 +428,9 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         Ok(bytes) => match World::load(&bytes) {
             Ok(world) => world,
-            Err(Bad::ByPlace) => {
-                // No fault of the save: a world is in it, and to begin another would take it off the air.
-                eprintln!("world: {} is a save of version 1, which the server does not take up. It is left as it is and nothing is begun. `island-cast renew <this file> <a new one>` writes the world in it as a save of today; put that in its place, keep the old one, and start the server again.", save_path(data).display());
-                return;
-            }
             Err(bad) => {
-                // A save that makes no sense is set aside, never written over: its wards and paid-for land are in it.
+                // A save this server cannot read, damaged or of another version, is set aside, never written over, and a new
+                // world begins. Orders are in the book and not in it: one paid for and not done yet is done in the new world.
                 let aside = data.join(format!("world.bin.{}.bad", crate::hub::unix()));
                 if let Err(why) = std::fs::rename(save_path(data), &aside) {
                     eprintln!("world: the save is not readable ({bad:?}) and could not be set aside: {why}");
@@ -705,19 +704,6 @@ mod tests {
         hush(&mut told, false);
         hush(&mut hushed, true);
         assert_eq!((told, hushed), (all(), vec![Event::VoteOpen]));
-    }
-
-    #[test]
-    fn a_save_only_an_earlier_server_can_read_is_left_alone_and_no_world_is_begun() {
-        let data = folder("byplace");
-        std::fs::create_dir_all(&data).expect("a folder");
-        let old = b"ISLE\x01\x00a world of before";
-        std::fs::write(save_path(&data), old).expect("written");
-        let (asks, asked) = std::sync::mpsc::channel();
-        run(&Arc::new(Hub::new(asks)), &asked, &data);
-        assert_eq!(std::fs::read(save_path(&data)).expect("the save"), old);
-        assert_eq!(std::fs::read_dir(&data).expect("the folder").count(), 1, "nothing is set aside or written beside it");
-        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

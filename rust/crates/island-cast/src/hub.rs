@@ -117,6 +117,10 @@ pub struct Now {
     pub breeds: Vec<String>,
     /// The world has died and is shown a while before the next begins: nothing can be done to it.
     pub ended: bool,
+    /// What is written over it then: by whose hand it died.
+    pub title: String,
+    /// It stands on the brink: harmony is low, or a fall has begun.
+    pub brink: bool,
 }
 
 pub struct Hub {

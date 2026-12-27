@@ -617,6 +617,9 @@ mod tests {
         let card = Deed { price: 120, ..crate::pay::tests::card() };
         assert!(book.make_deed(&Order { id: "card".to_owned(), uid: 7, name: "Аня".to_owned(), power: card.id.clone(), kind: None, stars: card.price, gift: false, charge: None }, &card));
         assert_eq!((book.paid("card", 7, "c", 120), book.close("card", "done", "")), (Some(Paid::Fresh), Some(true)));
+        // The book tells time in whole seconds, and all of this is done within one.
+        watch.done -= 1.0;
+        assert!(book.with(|db| db.execute("UPDATE orders SET settled=settled-9 WHERE id<>'card'", [])).is_some());
         assert_eq!(watch.deeds(&book), [Moment::Deed { order: "card".to_owned(), by: "Аня".to_owned(), did: Did::Card { name: card.name, does: card.effect } }]);
         let _ = std::fs::remove_file(path);
     }
