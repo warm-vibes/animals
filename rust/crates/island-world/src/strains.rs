@@ -423,6 +423,7 @@ mod tests {
                     if world.time.rem_euclid(f64::from(SEASON)) < f64::from(SEASON) * 0.35 {
                         world.sky.bring(force, world.time + 1.0);
                     }
+                    world.glut.ripe = 0.0;
                     world.step();
                     world.events.clear();
                 }

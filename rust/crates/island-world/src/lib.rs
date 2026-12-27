@@ -1577,7 +1577,7 @@ mod tests {
             (a.past, a.tale, a.nurture, a.strain, a.charmed_until) = (lives::Past::default(), saga::Tale::default(), 1.0, 0, 0.0);
             (a.genes.mark, a.genes.nature, a.genes.gift) = (Mark::Plain, traits::Nature::default(), gift::Gift::Plain);
         }
-        bare.deck = deck::Deck::default();
+        (bare.deck, bare.glut) = (deck::Deck::default(), glut::Glut::default());
         (bare.fate, bare.sky.tide, bare.sky.bed) = (fate::Fate::default(), 0.0, 0.0);
         let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
         assert_eq!(old.save(), named.save());

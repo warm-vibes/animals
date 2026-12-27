@@ -199,6 +199,9 @@ mod tests {
     fn viewers_turn_it_back() {
         let mut world = World::new(5, 1);
         (0..600).for_each(|_| world.step());
+        for kind in Kind::ALL {
+            world.settle(kind, 8, None);
+        }
         (world.glut.ripe, world.stage, world.mood) = (1.0, Stage::Golden, 95.0);
         world.events.clear();
         (0..200).for_each(|_| world.step());

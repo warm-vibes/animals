@@ -925,7 +925,7 @@ mod tests {
             // The sky is held; the calendar goes on, so that there are springs to be born in.
             world.sky.spell = if snow { Spell::Snow } else { Spell::Clear };
             // Nor does a golden age open land, whose own animals, all plain, would thin the white ones out.
-            (world.stage, world.stage_for) = (Stage::Calm, 0.0);
+            (world.stage, world.stage_for, world.glut.ripe) = (Stage::Calm, 0.0, 0.0);
             world.step();
             for event in world.events.drain(..) {
                 if let Event::Died { id, kind: Kind::Deer | Kind::Hare, cause: Cause::Killed, .. } = event {

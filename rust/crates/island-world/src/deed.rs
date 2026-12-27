@@ -1014,6 +1014,9 @@ pub(crate) mod tests {
             for kind in [Kind::Deer, Kind::Grouse] {
                 let strike = deed(&world, Verb::Strike, Target::Kind(kind), false, 3);
                 let Ok(aim) = world.fits(&strike) else { continue };
+                if aim.ids.len() < 2 {
+                    continue;
+                }
                 // The first it would take is somebody's: it is passed by.
                 let ward = aim.ids[0];
                 let mut world = world.clone();

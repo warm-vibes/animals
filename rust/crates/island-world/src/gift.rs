@@ -414,7 +414,11 @@ mod tests {
         let (mut world, _) = with(3, &[(Kind::Deer, Gift::Healer, Vec2::ZERO), (Kind::Deer, Gift::Plain, Vec2::new(50.0, 0.0))]);
         world.animals[1].sick_until = world.time + 55.0;
         world.animals[0].immune_until = world.time + 400.0;
-        run(&mut world, 30.0);
+        // They are held side by side: how far a sick one strays is not what is asked.
+        for _ in 0..30 {
+            world.animals[1].at = world.animals[0].at + Vec2::new(50.0, 0.0);
+            run(&mut world, 1.0);
+        }
         assert!(world.animals.iter().all(|a| a.sick_until <= world.time));
     }
 

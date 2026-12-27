@@ -23,7 +23,7 @@ const SPELL: f64 = 300.0;
 const CALLS_STARS: [Power; 3] = [Power::Rain, Power::Frost, Power::Bloom];
 const CALLS_COMET: [Power; 3] = [Power::Drought, Power::Frost, Power::Drought];
 /// The golden years that open the glade, how long it stays, and after how long an animal may find it if no viewer has.
-const GOLDEN: f32 = 3.0;
+const GOLDEN: f32 = 2.4;
 const STAYS: f64 = 3.0 * YEAR as f64;
 const HIDDEN: f64 = 0.6 * YEAR as f64;
 /// How near its middle a viewer has to touch it; the same for the one that shines, and for how long after it is gone:
@@ -383,8 +383,8 @@ mod tests {
     fn a_long_golden_age_opens_a_glade_that_the_first_to_touch_it_is_named_for() {
         let mut world = World::new(7, 1);
         (world.stage, world.mood, world.time) = (Stage::Golden, 95.0, 5.0 * f64::from(YEAR));
-        world.fate.golden_since = Some(world.time - f64::from(YEAR));
-        assert!(!world.hide_glade(), "a year of gold is not enough");
+        world.fate.golden_since = Some(world.time - f64::from(YEAR / 2.0));
+        assert!(!world.hide_glade(), "half a year of gold is not enough");
         world.fate.golden_since = Some(1.0);
         assert!(world.hide_glade() && !world.hide_glade());
         let at = world.fate.secrets.glade.as_ref().expect("a glade").at;

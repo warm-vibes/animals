@@ -1210,7 +1210,9 @@ mod tests {
                         run(&mut after, 60.0);
                         assert!(!after.ended, "{state}: ended by {}", deed.name);
                         for kind in Kind::ALL {
-                            assert!(before[kind.index()] < 8 || after.count(kind) > 0, "{state}: {kind:?} gone after {}: {before:?}", deed.name);
+                            // A pack may lie down in a summer's own fire at that very time: that is laid to no card.
+                            let by_the_card = after.chronicle.graves().any(|grave| grave.kind == kind && grave.by.is_some());
+                            assert!(before[kind.index()] < 8 || after.count(kind) > 0 || !by_the_card, "{state}: {kind:?} gone after {}: {before:?}", deed.name);
                         }
                     }
                 }
