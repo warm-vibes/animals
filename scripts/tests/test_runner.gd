@@ -51,6 +51,7 @@ const SUITES := [
 	{"name": "IslandTests", "script": preload("res://scripts/tests/island_tests.gd")},
 	{"name": "WaterBodyTests", "script": preload("res://scripts/tests/water_body_tests.gd")},
 	{"name": "StreamChatTests", "script": preload("res://scripts/tests/stream_chat_tests.gd")},
+	{"name": "LodPresetTests", "script": preload("res://scripts/tests/lod_preset_tests.gd")},
 ]
 
 
