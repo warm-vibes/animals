@@ -1,7 +1,9 @@
 //! What viewers may do to the world, for good or ill. A good power mends and adds; an ill one burns, starves and
 //! sickens. Nothing guards the world from them: enough ill and it ends.
 
-use crate::animal::{Cause, Genes};
+use crate::animal::{Animal, Cause, Genes};
+use crate::deck::Element;
+use crate::lives::Moment;
 use crate::sky::Force;
 use crate::{Event, World};
 use island_core::{Kind, Vec2};
@@ -33,6 +35,20 @@ pub enum Refused {
     NoLand,
     /// The world has ended.
     Ended,
+    /// What it would do is so already.
+    Already,
+    /// There are as many as the land bears.
+    Full,
+    /// Too few are left for it.
+    Few,
+    /// It rains: nothing would catch.
+    Wet,
+    /// The card has left the table, or was one of a kind and is spent.
+    Gone,
+    /// Nobody hunts them now: there is nothing to shelter them from.
+    Needless,
+    /// As many shelters and revolts go on at once as may.
+    Busy,
 }
 
 impl Power {
@@ -118,29 +134,10 @@ impl World {
         let time = self.time;
         let mut place = at;
         match power {
-            Power::Rain => {
-                self.sky.bring(Force::Rain, time + 45.0);
-                self.sky.forces.retain(|(f, _)| *f != Force::Drought);
-                self.sky.level = (self.sky.level + 0.5).min(1.0);
-            }
-            Power::Bloom => {
-                self.sky.bring(Force::Bloom, time + 90.0);
-                for grass in self.grass.values_mut() {
-                    for sward in grass.iter_mut().filter(|s| **s > 0.03) {
-                        *sward = (*sward + 0.12).min(1.0);
-                    }
-                }
-            }
+            Power::Rain => self.force(Force::Rain, 45.0),
+            Power::Bloom => self.force(Force::Bloom, 90.0),
             Power::Heal => {
-                self.mended(by);
-                for a in &mut self.animals {
-                    // Those it came in time for remember who sent it.
-                    if by != crate::NATURE && by != crate::VOTE && (a.sick_until > time || a.health < 50.0 || a.hunger > 80.0 || a.thirst > 80.0) {
-                        a.past.mark(time, crate::lives::Moment::Healed { by: by.to_owned() });
-                    }
-                    (a.hunger, a.thirst, a.health, a.sick_until) = (a.hunger.min(15.0), a.thirst.min(15.0), 100.0, 0.0);
-                    a.immune_until = time + 300.0;
-                }
+                self.heal(by, |_| true);
             }
             Power::Litter => {
                 let kind = kind.ok_or(Refused::NoKind)?;
@@ -165,8 +162,8 @@ impl World {
                 // The world has all the land it can keep alive: refused, so that whoever paid has it back.
                 place = island_core::Land::hex_middle(self.grow_land(Some(by)).ok_or(Refused::NoLand)?);
             }
-            Power::Drought => self.sky.bring(Force::Drought, time + 120.0),
-            Power::Frost => self.sky.bring(Force::Frost, time + 60.0),
+            Power::Drought => self.force(Force::Drought, 120.0),
+            Power::Frost => self.force(Force::Frost, 60.0),
             Power::Plague => {
                 let kind = kind.ok_or(Refused::NoKind)?;
                 let mut any = false;
@@ -186,18 +183,7 @@ impl World {
             }
             Power::Wolves => {
                 let herd = self.scratch.groups.values().filter(|g| g.0 == Kind::Deer).max_by_key(|g| g.2).map(|g| g.1);
-                let wanted = herd.unwrap_or(at);
-                place = self.nearest_land(wanted, 600.0).unwrap_or_else(|| self.anywhere());
-                let group = self.next_group + 1;
-                self.next_group = group;
-                for n in 0..5 {
-                    let spot = self.land_near(place, 90.0);
-                    let genes = Genes::first(&mut self.rng);
-                    let id = self.spawn(Kind::Wolf, spot, 400.0, group, genes, n % 2 == 0);
-                    if let Some(wolf) = self.animals.iter_mut().find(|a| a.id == id) {
-                        wolf.hunger = 70.0;
-                    }
-                }
+                place = self.hungry_pack(Kind::Wolf, 5, herd.unwrap_or(at));
             }
             Power::Fire => {
                 if !self.ignite(at) {
@@ -207,8 +193,9 @@ impl World {
             Power::Meteor => {
                 // It must fall on something: open land within its reach.
                 self.nearest_land(at, 300.0).ok_or(Refused::NoLand)?;
+                let spared = self.last_pairs(at, 270.0);
                 for a in &mut self.animals {
-                    if a.at.distance(at) < 270.0 && a.health > 0.0 {
+                    if a.at.distance(at) < 270.0 && a.health > 0.0 && !spared.contains(&a.id) {
                         (a.health, a.cause) = (0.0, Cause::Meteor);
                     }
                 }
@@ -220,23 +207,104 @@ impl World {
                 self.crater(at);
             }
         }
+        self.note_cast(power, kind, by, place);
+        self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });
+        self.answered(power, kind, by, place);
+        self.stir(match power {
+            Power::Rain => Some(Element::Water),
+            Power::Fire => Some(Element::Fire),
+            Power::Frost => Some(Element::Cold),
+            Power::Plague => Some(Element::Sickness),
+            Power::Meteor => Some(Element::Stone),
+            Power::Bloom | Power::Litter => Some(Element::Life),
+            _ => None,
+        });
+        self.done(power.good(), by);
+        Ok(())
+    }
+
+    /// What a power or a deed leaves behind it, whichever it was: who did good or ill, and the world looked at anew.
+    pub(crate) fn done(&mut self, good: bool, by: &str) {
         if by == crate::NATURE || by == crate::VOTE {
             // No viewer's doing: not counted for or against them.
-        } else if power.good() {
+        } else if good {
             self.tally.good += 1;
         } else {
             self.tally.bad += 1;
+            self.deck.struck(self.stage);
             // Ill done to a world in hell keeps its storm up for a year more.
             if self.stage == crate::Stage::Hell {
                 self.storm_until = self.time + f64::from(crate::YEAR);
             }
         }
-        self.note_cast(power, kind, by, place);
-        self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });
-        self.answered(power, kind, by, place);
         // Who lives has changed: the counts and herds are taken again, for the next to ask.
         self.look();
-        Ok(())
+    }
+
+    /// Heals those it is for: fed, watered, well, and safe from sickness for a while. Those it came in time for
+    /// remember who sent it, and so do their herds.
+    pub(crate) fn heal(&mut self, by: &str, whom: impl Fn(&Animal) -> bool) {
+        self.mended(by, &whom);
+        let time = self.time;
+        for a in self.animals.iter_mut().filter(|a| a.health > 0.0 && whom(a)) {
+            if by != crate::NATURE && by != crate::VOTE && a.in_need(time) {
+                a.past.mark(time, Moment::Healed { by: by.to_owned() });
+            }
+            (a.hunger, a.thirst, a.health, a.sick_until) = (a.hunger.min(15.0), a.thirst.min(15.0), 100.0, 0.0);
+            a.immune_until = a.immune_until.max(time + 300.0);
+        }
+    }
+
+    /// Brings a force on the world for so many seconds, with what it does at once.
+    pub(crate) fn force(&mut self, force: Force, seconds: f64) {
+        self.sky.bring(force, self.time + seconds);
+        match force {
+            Force::Rain => {
+                self.sky.forces.retain(|(f, _)| *f != Force::Drought);
+                self.sky.level = (self.sky.level + 0.5).min(1.0);
+            }
+            Force::Bloom => {
+                for grass in self.grass.values_mut() {
+                    for sward in grass.iter_mut().filter(|s| **s > 0.03) {
+                        *sward = (*sward + 0.12).min(1.0);
+                    }
+                }
+            }
+            Force::Drought | Force::Frost => {}
+        }
+    }
+
+    /// So many hungry hunters of a kind put down together on the land nearest a place; where that is.
+    pub(crate) fn hungry_pack(&mut self, kind: Kind, count: u16, near: Vec2) -> Vec2 {
+        let place = self.nearest_land(near, 600.0).unwrap_or_else(|| self.anywhere());
+        let group = self.next_group + 1;
+        self.next_group = group;
+        for n in 0..count {
+            let spot = self.land_near(place, 90.0);
+            let genes = Genes::first(&mut self.rng);
+            let id = self.spawn(kind, spot, 400.0, group, genes, n % 2 == 0);
+            if let Some(hunter) = self.animals.iter_mut().find(|a| a.id == id) {
+                hunter.hunger = 70.0;
+            }
+        }
+        place
+    }
+
+    /// Of every kind all of which stand within `reach` of a place, the outermost female and the outermost male:
+    /// one stroke may bring a kind down to them and no further, so that none can end a world.
+    fn last_pairs(&self, at: Vec2, reach: f32) -> Vec<u32> {
+        let mut spared = Vec::new();
+        for kind in Kind::ALL {
+            let living = || self.animals.iter().filter(|a| a.kind == kind && a.health > 0.0);
+            if living().any(|a| a.at.distance(at) >= reach) {
+                continue;
+            }
+            for female in [true, false] {
+                let outermost = living().filter(|a| a.female == female).max_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at)).then(a.id.cmp(&b.id)));
+                spared.extend(outermost.map(|a| a.id));
+            }
+        }
+        spared
     }
 }
 
@@ -297,6 +365,26 @@ mod tests {
         world.cast(Power::Meteor, None, "Петя", at).expect("a meteor");
         world.step();
         assert!(near > 0 && world.animals.len() <= before - near);
+    }
+
+    #[test]
+    fn a_meteor_over_all_that_lives_leaves_a_pair_of_each_kind() {
+        let mut world = World::new(26, 1);
+        let at = middle(&world);
+        let mut kept = [0; 10];
+        world.animals.retain(|a| {
+            let n = &mut kept[a.kind.index() * 2 + usize::from(a.female)];
+            *n += 1;
+            *n <= 1
+        });
+        assert_eq!(world.animals.len(), 10);
+        for a in &mut world.animals {
+            a.at = at;
+        }
+        world.look();
+        world.cast(Power::Meteor, None, "Петя", at).expect("a meteor");
+        world.step();
+        assert!(!world.ended && Kind::ALL.iter().all(|kind| world.count(*kind) == 2), "{:?}", world.counts());
     }
 
     #[test]

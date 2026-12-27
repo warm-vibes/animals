@@ -318,10 +318,7 @@ impl World {
             push(&mut self.chronicle.notes, Note { at: time, what: Deed::Cast(power), place, kind, who: 0, name: String::new(), by: by.clone() }, NOTES);
         }
         match (power, by) {
-            (Power::Wolves, Some(by)) => {
-                self.chronicle.packs.retain(|(.., since)| time - since <= PACK_BLAME);
-                self.chronicle.packs.push((self.next_group, by, time));
-            }
+            (Power::Wolves, Some(by)) => self.note_pack(by),
             (Power::Meteor, by) => {
                 for a in self.animals.iter_mut().filter(|a| a.health > 0.0 && a.at.distance(place) < FELT) {
                     a.past.mark(time, Moment::Meteor { by: by.clone() });
@@ -329,6 +326,13 @@ impl World {
             }
             _ => {}
         }
+    }
+
+    /// The pack put down last is a viewer's: whom it takes is laid to them for a while.
+    pub(crate) fn note_pack(&mut self, by: String) {
+        let time = self.time;
+        self.chronicle.packs.retain(|(.., since)| time - since <= PACK_BLAME);
+        self.chronicle.packs.push((self.next_group, by, time));
     }
 
     /// The young born this tick, numbered from `first`, learn whose they are; and if a viewer keeps their mother or

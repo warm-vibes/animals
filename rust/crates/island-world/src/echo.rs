@@ -2,6 +2,7 @@
 //! kind that is cheered for has more young, one that ills are sent upon grows wary, and land burnt again and again has
 //! a wood come up on it that fire only feeds.
 
+use crate::animal::Animal;
 use crate::fate::{Omen, Turn};
 use crate::{Power, World, NATURE, VOTE, YEAR};
 use island_core::{Kind, Sort, Vec2};
@@ -79,15 +80,15 @@ impl World {
         self.fate.echo.hold(kind, CHEERED);
     }
 
-    /// Before a healing is carried out: the herds that need it will remember it.
-    pub(crate) fn mended(&mut self, by: &str) {
+    /// Before a healing is carried out: the herds that need it, by those of them it is for, will remember it.
+    pub(crate) fn mended(&mut self, by: &str, whom: impl Fn(&Animal) -> bool) {
         if by == NATURE || by == VOTE {
             return;
         }
         let mut needy: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for a in self.animals.iter().filter(|a| a.group != 0) {
             let (need, all) = needy.entry(a.group).or_default();
-            *need += u32::from(a.sick_until > self.time || a.health < 50.0 || a.hunger > 80.0 || a.thirst > 80.0);
+            *need += u32::from(whom(a) && a.in_need(self.time));
             *all += 1;
         }
         for (group, _) in needy.into_iter().filter(|(_, (need, all))| *all >= 3 && *need >= 2) {

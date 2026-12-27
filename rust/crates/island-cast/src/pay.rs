@@ -16,6 +16,7 @@ use crate::people::{self, Seen};
 use crate::{herald, outbox, push, ton};
 use crate::tg::{came_by, name_of, Bot};
 use island_core::Kind;
+use island_world::deed::{Deed, Verb};
 use island_world::Power;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -47,8 +48,17 @@ const RETAKE: Duration = Duration::from_secs(1);
 /// the answer, and this long to the whole of it; what is left covers the way here behind a payment not written.
 const JUDGED_IN: Duration = Duration::from_secs(2);
 const ANSWERED_IN: Duration = Duration::from_secs(6);
+/// How long the world is waited for with a payment's question: less than the question has.
+const WORLD_SAYS: Duration = Duration::from_millis(1500);
 const MINUTE: Duration = Duration::from_secs(60);
+const UPDATING: &str = "Остров как раз обновляется. Попробуй через минуту";
+const STALE: &str = "Этот счёт устарел. Открой остров и выбери силу ещё раз";
 const HOUR: Duration = Duration::from_secs(3600);
+/// How long the deed of an order that is over is kept, for whoever asks what they had paid for.
+const DEEDS_KEPT: u64 = 30 * 86_400;
+/// Said of a card that is no longer there, and of any card while the admins have put the deck away.
+pub const GONE: &str = "Эта карта уже ушла. На столе новые";
+pub const DECK_RESTS: &str = "Живые карты отдыхают. Обычные силы на месте";
 
 pub struct Order {
     pub id: String,
@@ -59,6 +69,13 @@ pub struct Order {
     pub stars: u32,
     pub gift: bool,
     pub charge: Option<String>,
+}
+
+/// Whether what an order is for is a card of the living deck, by its name: the deed itself is then kept beside the
+/// order, whole, as it was shown. A server from before the deck knows no such power, and gives its stars back.
+#[must_use]
+pub fn is_deed(power: &str) -> bool {
+    power.starts_with("deed-")
 }
 
 /// An invoice not paid yet: what it is for.
@@ -89,13 +106,19 @@ pub struct Book {
     read_only: bool,
 }
 
-/// Writes a new order into the book in this state; one already "paid" is paid now.
-pub(crate) fn insert(db: &Connection, order: &Order, state: &str, now: f64) -> rusqlite::Result<usize> {
+/// Writes a new order into the book in this state, whatever it is to be paid with; one already "paid" is paid now. For a
+/// card, its `deed` goes in beside it: to be done within a transaction then, so that both are written or neither.
+pub(crate) fn insert(db: &Connection, order: &Order, deed: Option<&Deed>, state: &str, now: f64) -> rusqlite::Result<()> {
     let kind = order.kind.map(|k| k.to_string()).unwrap_or_default();
     db.execute(
         "INSERT INTO orders (id, uid, name, power, species, stars, state, gift, made, paid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![order.id, order.uid, order.name, order.power, kind, order.stars, state, order.gift, now, (state == "paid").then_some(now)],
-    )
+    )?;
+    if let Some(deed) = deed {
+        let whole = serde_json::to_string(deed).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        db.execute("INSERT INTO deeds (order_id, deed) VALUES (?1, ?2)", params![order.id, whole])?;
+    }
+    Ok(())
 }
 
 impl Book {
@@ -122,6 +145,8 @@ impl Book {
              -- Asked for by their state every second: those paid, those to give back, the large ones done of late.
              CREATE INDEX IF NOT EXISTS orders_state ON orders (state, settled);
              CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+             -- A card's deed, as JSON, for an order whose power is a card's name.
+             CREATE TABLE IF NOT EXISTS deeds (order_id TEXT PRIMARY KEY, deed TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS payments (charge TEXT PRIMARY KEY, order_id TEXT, uid INTEGER, stars INTEGER, at REAL);
              -- Payments an earlier server wrote with their orders only: Telegram may yet tell of one again.
              INSERT OR IGNORE INTO payments (charge, order_id, uid, stars, at)
@@ -165,9 +190,34 @@ impl Book {
         })
     }
 
-    /// A new order; a gift is as good as paid.
+    /// A new order for a power, as the tests make many of them.
+    #[cfg(test)]
     pub fn make(&self, order: &Order) -> bool {
-        self.with(|db| insert(db, order, if order.gift { "paid" } else { "new" }, unix() as f64)).is_some()
+        self.write(order, None)
+    }
+
+    /// The same for a card.
+    #[cfg(test)]
+    pub fn make_deed(&self, order: &Order, deed: &Deed) -> bool {
+        self.write(order, Some(deed))
+    }
+
+    /// A new order, a gift as good as paid; for a card with the deed it is for, and then both are written or neither.
+    pub fn write(&self, order: &Order, deed: Option<&Deed>) -> bool {
+        self.with(|db| {
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            insert(&all, order, deed, if order.gift { "paid" } else { "new" }, unix() as f64)?;
+            all.commit()
+        })
+        .is_some()
+    }
+
+    /// The deed an order is for. None when the book could not be read, which is to be tried again; `Some(None)`
+    /// when there is none, or one of a later server's that this one cannot read.
+    #[must_use]
+    pub fn deed(&self, id: &str) -> Option<Option<Deed>> {
+        let whole: Option<String> = self.with(|db| db.query_row("SELECT deed FROM deeds WHERE order_id=?1", [id], |row| row.get(0)).optional())?;
+        Some(whole.and_then(|whole| serde_json::from_str(&whole).map_err(|e| eprintln!("order {id}: its deed cannot be read: {e}")).ok()))
     }
 
     /// An invoice not paid yet and still young enough to be paid, if there is one.
@@ -310,7 +360,27 @@ impl Book {
     /// Forgets invoices made long ago and never paid; how many.
     pub fn sweep(&self) -> usize {
         let before = unix().saturating_sub(UNPAID_KEPT) as f64;
-        self.with(|db| db.execute("DELETE FROM orders WHERE state='new' AND made < ?1", [before])).unwrap_or(0)
+        self.with(|db| {
+            let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+            // By the orders that go, and not by all the deeds there are: this is done each minute.
+            all.execute("DELETE FROM deeds WHERE order_id IN (SELECT id FROM orders WHERE state='new' AND made < ?1)", [before])?;
+            let gone = all.execute("DELETE FROM orders WHERE state='new' AND made < ?1", [before])?;
+            all.commit()?;
+            Ok(gone)
+        })
+        .unwrap_or(0)
+    }
+
+    /// Forgets the deeds of orders that were over long ago, and any left without an order. It looks at every deed
+    /// kept, so it is done seldom.
+    pub fn tidy_deeds(&self) -> usize {
+        let before = unix().saturating_sub(DEEDS_KEPT) as f64;
+        self.with(|db| db.execute("DELETE FROM deeds WHERE order_id NOT IN (SELECT id FROM orders WHERE state NOT IN ('done', 'refunded') OR settled >= ?1)", [before])).unwrap_or(0)
+    }
+
+    /// Whether the admins have put the living deck away: `deck` in the book is `off`.
+    pub fn deck_off(&self) -> bool {
+        self.get("deck").as_deref() == Some("off")
     }
 
     /// Stars paid for powers carried out, and how many such orders: what the world has earned. What was paid for
@@ -330,14 +400,51 @@ impl Book {
 }
 
 /// Why the world refused a power, by the word kept with its order.
-pub(crate) const fn why(refused: &str) -> &'static str {
+const fn why(refused: &str) -> &'static str {
     match refused.as_bytes() {
         b"NoneLeft" => "этого вида на острове уже нет",
         b"NoLand" => "для неё здесь нет земли",
-        b"ended" => "этот мир уже погиб",
+        b"ended" | b"Ended" => "этот мир уже погиб",
         b"twice" => "этот счёт уже был оплачен раньше",
         _ => "мир не смог её принять",
     }
+}
+
+/// The world's word for why a card cannot be carried out, in words for a viewer; None for a word that says
+/// nothing to one. What is so already is a comfort only of a rescue, so it is said by what the card does.
+const fn card_words(refused: &str, verb: Verb) -> Option<&'static str> {
+    Some(match (refused.as_bytes(), verb) {
+        (b"Gone", _) => GONE,
+        (b"Rests", _) => DECK_RESTS,
+        (b"Already", Verb::Heal | Verb::Quench) => "Остров уже справился сам",
+        (b"Already", Verb::Litter | Verb::Awaken) => "Таких уже полным-полно",
+        (b"Already", Verb::Plague) => "Почти все уже болеют или переболели",
+        (b"Already", _) => "Это уже происходит",
+        (b"Full", _) => "Их уже полный остров",
+        (b"Busy", _) => "Сейчас и так много защит. Попробуй через минуту",
+        (b"Needless", _) => "Им сейчас никто не угрожает",
+        (b"Few", _) => "Их слишком мало для такого",
+        (b"Wet", _) => "Идёт ливень, не загорится",
+        (b"NoneLeft", _) => "Этого вида на острове уже нет",
+        (b"NoLand", _) => "Там уже нет земли",
+        (b"Ended" | b"ended", _) => "Тот мир уже погиб. Новый рядом",
+        _ => return None,
+    })
+}
+
+/// Why a card cannot be bought just now, in words for the viewer, from the world's word for it.
+#[must_use]
+pub fn unfit_deed(refused: &str, verb: Verb) -> &'static str {
+    card_words(refused, verb).unwrap_or(UPDATING)
+}
+
+/// Why the order of this name was not carried out, for the word that goes with its stars back or its TON: a card's
+/// own words where they are known, as the end of a sentence.
+pub(crate) fn why_back(book: &Book, id: &str, reason: &str) -> String {
+    let deed = book.deed(id).flatten();
+    let Some(words) = deed.and_then(|deed| card_words(reason, deed.verb)) else { return why(reason).to_owned() };
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| first.to_lowercase().chain(letters).collect())
 }
 
 /// Why a power cannot be bought just now, in words for the viewer; None when it can. Asked before an invoice is
@@ -359,17 +466,53 @@ pub fn unfit(now: &Now, power: Power, kind: Option<Kind>) -> Option<&'static str
 }
 
 /// Why a payment asked about must not be let through, in words for the payer; None when it may be.
+/// Of a card this is all but whether it can still be carried out: that is asked of the world itself (`deed_refusal`).
 fn refusal(now: &Now, at: u64, order: Option<&Unpaid>, currency: &Value, amount: &Value) -> Option<&'static str> {
-    const STALE: &str = "Этот счёт устарел. Открой остров и выбери силу ещё раз";
     if at as f64 - now.at >= 20.0 {
-        return Some("Остров как раз обновляется. Попробуй через минуту");
+        return Some(UPDATING);
     }
     let Some(order) = order else { return Some(STALE) };
+    if is_deed(&order.power) {
+        return (currency != "XTR" || *amount != json!(order.stars)).then_some(STALE);
+    }
     let Some(power) = Power::of(&order.power) else { return Some(STALE) };
     if currency != "XTR" || *amount != json!(order.stars) {
         return Some(STALE);
     }
     unfit(now, power, order.kind.and_then(|k| Kind::of(usize::from(k))))
+}
+
+/// Why the card of an unpaid order can no longer be carried out; None when it can. The world is waited for no
+/// longer than the question allows: a world that says nothing is a "no", with which no stars are taken.
+fn deed_refusal(hub: &Hub, book: &Book, id: &str) -> Option<&'static str> {
+    let deed = match book.deed(id) {
+        None => return Some(UPDATING),
+        Some(None) => return Some(STALE),
+        Some(Some(deed)) => Box::new(deed),
+    };
+    let verb = deed.verb;
+    match world_says(hub, |reply| Ask::Fits { deed, reply }) {
+        Some(Ok(())) => None,
+        Some(Err(refused)) => Some(unfit_deed(&refused, verb)),
+        None => Some(UPDATING),
+    }
+}
+
+/// What the world answers to a question, waited for no longer than `WORLD_SAYS` and on a thread that may stand still;
+/// None when it says nothing by then.
+pub(crate) fn world_says<T>(hub: &Hub, ask: impl FnOnce(oneshot::Sender<T>) -> Ask) -> Option<T> {
+    let (reply, mut answer) = oneshot::channel();
+    if !hub.send(ask(reply)) {
+        return None;
+    }
+    let until = Instant::now() + WORLD_SAYS;
+    loop {
+        match answer.try_recv() {
+            Ok(said) => return Some(said),
+            Err(oneshot::error::TryRecvError::Empty) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Does a write of an order's state over until the book takes it. Nothing else is settled meanwhile, which is
@@ -396,7 +539,7 @@ async fn close(book: &Book, id: &str, state: &str, reason: &str) {
 }
 
 /// A power asked of the world and not answered yet.
-struct Asked {
+pub(crate) struct Asked {
     id: String,
     power: String,
     answer: oneshot::Receiver<Result<(), String>>,
@@ -458,8 +601,16 @@ async fn give_up(hub: &Hub, book: &Book, id: &str, why: &str) -> bool {
     }
 }
 
+/// What an order has the world do.
+enum Act {
+    Cast(Power, Option<Kind>),
+    /// A card, and whether its payment was let through by the world's own word, as one in stars is. One in TON comes
+    /// when it comes: whether the card may still be had for its price is asked with the carrying out.
+    Enact(Box<Deed>, bool),
+}
+
 /// What is paid goes to the world, one order at a time, each closed before the next is asked for.
-async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
+pub(crate) async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
     if let Some(asked) = waiting.take() {
         match hear(book, asked).await {
             Heard::Settled => {}
@@ -477,7 +628,21 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
         orders[..=at].rotate_right(1);
     }
     for order in orders {
-        let (Some(power), kind) = (Power::of(&order.power), order.kind.and_then(|k| Kind::of(usize::from(k)))) else {
+        let act = if is_deed(&order.power) {
+            // A book that cannot be read just now says nothing of the card: the order waits for the next pass.
+            let Some(deed) = book.deed(&order.id) else { return };
+            let vetted = !order.charge.as_ref().is_some_and(|charge| charge.starts_with(ton::CHARGE));
+            // The deck put away stops what comes in TON for a card as it stops the payments in stars; but not an order
+            // the world was asked for already, which it may have carried out.
+            if !vetted && deed.is_some() && begun.as_ref() != Some(&order.id) && book.deck_off() {
+                close(book, &order.id, "back", "Rests").await;
+                continue;
+            }
+            deed.map(|deed| Act::Enact(Box::new(deed), vetted))
+        } else {
+            Power::of(&order.power).map(|power| Act::Cast(power, order.kind.and_then(|k| Kind::of(usize::from(k)))))
+        };
+        let Some(act) = act else {
             // A server of a later version may have carried it out already, and then gone back to this one.
             if begun.as_ref() != Some(&order.id) {
                 close(book, &order.id, "back", "unknown").await;
@@ -516,7 +681,12 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
             Some(_) => {}
         }
         let (reply, answer) = oneshot::channel();
-        if !hub.send(Ask::Cast { order: order.id.clone(), power, kind, by: order.name.clone(), reply }) {
+        let (id, by) = (order.id.clone(), order.name.clone());
+        let ask = match act {
+            Act::Cast(power, kind) => Ask::Cast { order: id, power, kind, by, reply },
+            Act::Enact(deed, vetted) => Ask::Enact { order: id, deed, by, vetted, reply },
+        };
+        if !hub.send(ask) {
             return;
         }
         match hear(book, Asked { id: order.id, power: order.power, answer }).await {
@@ -603,7 +773,7 @@ async fn give_back(book: &Book, bot: &Bot, admins: &[i64], owed: &mut HashMap<St
         let reason = book.reason(&order.id);
         written(&order.id, "refunded", || book.given_back(&order.id)).await;
         println!("order given back {} {reason}", order.id);
-        let text = format!("Звёзды вернулись: {} ⭐. Сила не сработала: {}.", order.stars, why(&reason));
+        let text = format!("Звёзды вернулись: {} ⭐. Сила не сработала: {}.", order.stars, why_back(book, &order.id, &reason));
         let _ = bot.call("sendMessage", json!({"chat_id": order.uid, "text": text}), 20).await;
     }
 }
@@ -612,6 +782,7 @@ async fn give_back(book: &Book, bot: &Bot, admins: &[i64], owed: &mut HashMap<St
 async fn carry_out_all(hub: &Hub, book: &Book) {
     let mut waiting = None;
     let mut swept = Instant::now();
+    let mut tidied = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         carry_out(hub, book, &mut waiting).await;
@@ -620,6 +791,12 @@ async fn carry_out_all(hub: &Hub, book: &Book) {
             let gone = book.sweep();
             if gone > 0 {
                 println!("orders: {gone} invoices never paid are forgotten");
+            }
+            // Kept up with here too, for a stream that goes on with no page open to ask.
+            hub.deck_off.store(book.deck_off(), Ordering::Relaxed);
+            if tidied.elapsed() >= HOUR {
+                tidied = Instant::now();
+                book.tidy_deeds();
             }
         }
     }
@@ -676,13 +853,17 @@ fn payment(book: &Book, message: &Value, payment: &Value) -> bool {
     written.is_some()
 }
 
-const UPDATING: &str = "Остров как раз обновляется. Попробуй через минуту";
-
 /// Why a payment Telegram asks about must not be let through; None when it may be. Looks into the book, and so
 /// may wait for it.
 fn judge(hub: &Hub, book: &Book, query: &Value) -> Option<&'static str> {
     let wanted = book.unpaid(query["invoice_payload"].as_str().unwrap_or_default());
     let why_not = hub.now.read().map_or(Some(UPDATING), |now| refusal(&now, unix(), wanted.as_ref(), &query["currency"], &query["total_amount"]));
+    // The deck put away stops invoices made before it too, or a card that does harm would go on taking stars for
+    // as long as they live. What is paid for already is carried out all the same.
+    let why_not = why_not.or_else(|| {
+        wanted.filter(|order| is_deed(&order.power))?;
+        if book.deck_off() { Some(DECK_RESTS) } else { deed_refusal(hub, book, query["invoice_payload"].as_str().unwrap_or_default()) }
+    });
     // Stars are let through only into a book that takes writes just now: the payment has to be written into it.
     why_not.or_else(|| (!book.set("asked", &unix().to_string())).then_some(UPDATING))
 }
@@ -1085,7 +1266,7 @@ pub(crate) mod tests {
             let mut last = String::new();
             for ask in asked {
                 match ask {
-                    Ask::Cast { order, reply, .. } => {
+                    Ask::Cast { order, reply, .. } | Ask::Enact { order, reply, .. } => {
                         let _ = casts.send(order.clone());
                         if let Some(answer) = said(&order) {
                             if answer.is_ok() {
@@ -1552,6 +1733,157 @@ pub(crate) mod tests {
         assert_eq!(wait(answer), Ok(Ok(())));
         wait(carry_out(&hub, &book, &mut None));
         assert_eq!((state(&book, "a").as_str(), state(&book, "b").as_str(), book.reason("b").as_str()), ("done", "back", "unknown"));
+    }
+
+    /// A card as the world makes one.
+    pub(crate) fn card() -> Deed {
+        let mut world = island_world::World::new(7, 1);
+        (0..300).for_each(|_| world.step());
+        world.offers().next().cloned().expect("a card")
+    }
+
+    fn of_a_card(id: &str, card: &Deed, gift: bool) -> Order {
+        Order { power: card.id.clone(), stars: card.price, ..order(id, gift) }
+    }
+
+    #[test]
+    fn a_cards_order_and_its_deed_are_written_together_and_forgotten_together() {
+        let (book, card) = (book("deeds"), card());
+        assert!(book.make_deed(&of_a_card("a", &card, false), &card));
+        assert_eq!(book.deed("a"), Some(Some(card.clone())), "every number of it as it was");
+        assert_eq!(book.unpaid("a"), Some(Unpaid { stars: card.price, power: card.id.clone(), kind: None }));
+        assert_eq!(book.deed("b"), Some(None));
+        // Neither without the other, whichever of the two fails.
+        assert!(!book.make_deed(&of_a_card("a", &card, false), &card));
+        sql(&book, "INSERT INTO deeds VALUES ('c', '{}')");
+        assert!(!book.make_deed(&of_a_card("c", &card, false), &card));
+        assert_eq!((book.unpaid("c"), book.deed("c")), (None, Some(None)), "and one that makes no sense is none");
+        assert!(book.make(&order("p", false)));
+        sql(&book, &format!("UPDATE orders SET made={} WHERE id='a'", unix() - UNPAID_KEPT - 5));
+        let deeds = |book: &Book| book.with(|db| db.query_row("SELECT COUNT(*) FROM deeds", [], |row| row.get::<_, i64>(0)));
+        assert_eq!((book.sweep(), book.deed("a"), deeds(&book)), (1, Some(None), Some(1)), "a's went with it");
+        // One without an order goes in time, and so does one whose order was over long ago; no other.
+        for id in ["d", "e", "f"] {
+            assert!(book.make_deed(&of_a_card(id, &card, true), &card));
+        }
+        assert_eq!((book.close("d", "done", ""), book.close("e", "done", "")), (Some(true), Some(true)));
+        sql(&book, &format!("UPDATE orders SET settled={} WHERE id='d'", unix() - DEEDS_KEPT - 5));
+        assert_eq!((book.tidy_deeds(), deeds(&book)), (2, Some(2)));
+        assert!(book.deed("e").flatten().is_some() && book.deed("f").flatten().is_some());
+        assert!(book.unpaid("p").is_some());
+        sql(&book, "DROP TABLE deeds");
+        assert_eq!(book.deed("a"), None, "a book that cannot be read does not say there is none");
+    }
+
+    #[test]
+    fn a_payment_for_a_card_is_let_through_only_while_the_world_says_it_fits() {
+        let (book, card) = (book("cardasked"), card());
+        assert!(book.make_deed(&of_a_card("a", &card, false), &card));
+        let ask = |stars: u32| json!({"id": "q", "currency": "XTR", "total_amount": stars, "invoice_payload": "a"});
+        // What the world says, or None for a world that holds the question and never answers it.
+        let judged = |said: Option<Result<(), &'static str>>, stars: u32| {
+            let (asks, asked) = mpsc::channel();
+            let hub = awake(Hub::new(asks));
+            std::thread::spawn(move || {
+                let mut held = Vec::new();
+                for ask in asked {
+                    if let Ask::Fits { reply, .. } = ask {
+                        match said {
+                            Some(said) => drop(reply.send(said.map_err(str::to_owned))),
+                            None => held.push(reply),
+                        }
+                    }
+                }
+            });
+            judge(&hub, &book, &ask(stars))
+        };
+        assert_eq!(judged(Some(Ok(())), card.price), None);
+        assert_eq!(judged(Some(Ok(())), card.price + 5), Some(STALE), "another price");
+        for (refused, words) in [("Gone", GONE), ("Few", "Их слишком мало для такого"), ("Ended", "Тот мир уже погиб. Новый рядом"), ("NoKind", UPDATING)] {
+            assert_eq!(judged(Some(Err(refused)), card.price), Some(words));
+        }
+        // The deck put away: an invoice made before that takes no stars, whatever the world says.
+        assert!(book.set("deck", "off"));
+        assert_eq!(judged(Some(Ok(())), card.price), Some(DECK_RESTS));
+        assert!(book.set("deck", "on"));
+        assert_eq!(judged(Some(Ok(())), card.price), None);
+        let began = Instant::now();
+        assert_eq!(judged(None, card.price), Some(UPDATING));
+        assert!(began.elapsed() < JUDGED_IN, "{:?}", began.elapsed());
+        sql(&book, "UPDATE deeds SET deed='{\"verb\":\"Sing\"}'");
+        assert_eq!(judged(Some(Ok(())), card.price), Some(STALE));
+        sql(&book, "DROP TABLE deeds");
+        assert_eq!(judged(Some(Ok(())), card.price), Some(UPDATING));
+    }
+
+    #[test]
+    fn what_is_so_already_is_said_by_what_the_card_does() {
+        let said = |verb: Verb| unfit_deed("Already", verb);
+        assert_eq!([said(Verb::Heal), said(Verb::Quench)], ["Остров уже справился сам"; 2]);
+        assert_eq!([said(Verb::Sky), said(Verb::Burn), said(Verb::Shelter)], ["Это уже происходит"; 3]);
+        assert!(said(Verb::Plague) != said(Verb::Sky) && unfit_deed("Busy", Verb::Shelter) != unfit_deed("Full", Verb::Come));
+        // Every word the world has for it is known here, but the one that says nothing to a viewer.
+        use island_world::power::Refused;
+        for refused in [Refused::NoneLeft, Refused::NoLand, Refused::Ended, Refused::Already, Refused::Full, Refused::Few, Refused::Wet, Refused::Gone, Refused::Needless, Refused::Busy] {
+            assert!(card_words(&format!("{refused:?}"), Verb::Come).is_some(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_sold_is_what_is_carried_out_and_what_cannot_be_goes_back_once() {
+        let (book, card) = (book("cardpaid"), Deed { verb: Verb::Heal, ..card() });
+        for id in ["a", "b", "c", "d"] {
+            assert!(book.make_deed(&of_a_card(id, &card, false), &card));
+            assert_eq!(book.paid(id, 7, &format!("c-{id}"), i64::from(card.price)), Some(Paid::Fresh));
+        }
+        sql(&book, "UPDATE orders SET paid=1 WHERE id='a'; UPDATE orders SET paid=2 WHERE id='b'; UPDATE orders SET paid=3 WHERE id='c'; UPDATE orders SET paid=4 WHERE id='d';
+                    UPDATE deeds SET deed='{\"verb\":\"Sing\"}' WHERE order_id='c'; DELETE FROM deeds WHERE order_id='d'");
+        let (asks, asked) = mpsc::channel();
+        let (done, deeds) = mpsc::channel();
+        std::thread::spawn(move || {
+            for ask in asked {
+                if let Ask::Enact { order, deed, by, reply, .. } = ask {
+                    let _ = reply.send(if order == "a" { Ok(()) } else { Err("Already".to_owned()) });
+                    let _ = done.send((order, *deed, by));
+                }
+            }
+        });
+        let hub = Hub::new(asks);
+        wait(async {
+            let telegram = Telegram::new(|_, _| Ok(json!(true))).await;
+            carry_out(&hub, &book, &mut None).await;
+            let mut owed = HashMap::new();
+            give_back(&book, &telegram.bot, &[], &mut owed).await;
+            give_back(&book, &telegram.bot, &[], &mut owed).await;
+            assert_eq!(telegram.sent("refundStarPayment").len(), 3);
+            let told: Vec<String> = telegram.sent("sendMessage").iter().filter_map(|body| body["text"].as_str().map(str::to_owned)).collect();
+            assert!(told.len() == 3 && told[0].contains("остров уже справился сам"), "{told:?}");
+        });
+        assert_eq!(deeds.try_iter().collect::<Vec<_>>(), [("a".to_owned(), card.clone(), "Вася".to_owned()), ("b".to_owned(), card, "Вася".to_owned())]);
+        assert_eq!(["a", "b", "c", "d"].map(|id| (state(&book, id), book.reason(id))), [("done", ""), ("refunded", "Already"), ("refunded", "unknown"), ("refunded", "unknown")].map(|(state, reason)| (state.to_owned(), reason.to_owned())));
+        assert_eq!(book.earned(), (u64::from(of_a_card("a", &self::card(), false).stars), 1));
+    }
+
+    #[test]
+    fn a_card_this_server_cannot_read_is_done_if_the_world_did_it_and_a_shut_book_gives_nothing_back() {
+        let (book, card) = (book("cardlater"), card());
+        assert!(book.make_deed(&of_a_card("a", &card, true), &card));
+        assert_eq!(book.begin("a"), Some(1));
+        let (hub, cast) = world(|_| Some(Ok(())));
+        let (reply, answer) = oneshot::channel();
+        assert!(hub.send(Ask::Enact { order: "a".to_owned(), deed: Box::new(card.clone()), by: String::new(), vetted: true, reply }));
+        assert_eq!(wait(answer), Ok(Ok(())));
+        sql(&book, "UPDATE deeds SET deed='{}'");
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!((state(&book, "a").as_str(), cast.try_iter().count()), ("done", 1));
+        // The deeds cannot be read at all: the order waits, and is neither asked for nor given back.
+        assert!(book.make_deed(&of_a_card("b", &card, true), &card));
+        sql(&book, "ALTER TABLE deeds RENAME TO away");
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!((state(&book, "b").as_str(), cast.try_iter().count()), ("paid", 0));
+        sql(&book, "ALTER TABLE away RENAME TO deeds");
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!((state(&book, "b").as_str(), cast.try_iter().count()), ("done", 1));
     }
 
     #[test]

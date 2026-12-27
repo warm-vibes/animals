@@ -5,6 +5,7 @@ use crate::prices::{price, Prices};
 use crate::wards::Wards;
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector, Vec2};
+use island_world::deed::Deed;
 use island_world::lives::Story;
 use island_world::secrets::Found;
 use island_world::Power;
@@ -27,6 +28,9 @@ pub struct Stretch {
     pub patch_json: HashMap<Sector, Vec<u8>>,
 }
 
+/// A card found on the table, and whether it may be paid for now; why not, by the world's name for it.
+pub type OnTable = (Box<Deed>, Result<(), String>);
+
 /// What a viewer may ask of the world. Each is answered: done or not, and why not.
 pub enum Ask {
     /// A paid power, under its order's name. Answered only once the world that carried it out is on the disk, and
@@ -44,6 +48,13 @@ pub enum Ask {
     Life { id: u32, reply: oneshot::Sender<Option<Story>> },
     /// A viewer touches an animal (0 for none) or a place: whether something hidden is there.
     Find { viewer: String, shown: String, id: u32, at: Vec2, reply: oneshot::Sender<Option<Found>> },
+    /// A card of the living deck by its name, and whether it may be paid for now; None when it is gone.
+    Deal { id: String, reply: oneshot::Sender<Option<OnTable>> },
+    /// Whether a card an invoice was made for earlier may still be paid for.
+    Fits { deed: Box<Deed>, reply: oneshot::Sender<Result<(), String>> },
+    /// A paid card, under its order's name: answered and repeated as `Cast` is. One not `vetted` was paid for with no
+    /// question asked first, and is carried out only if it may still be paid for.
+    Enact { order: String, deed: Box<Deed>, by: String, vetted: bool, reply: oneshot::Sender<Result<(), String>> },
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -54,6 +65,32 @@ pub struct Item {
     pub stars: u32,
     pub good: bool,
     pub of_a_kind: bool,
+}
+
+/// A card of the living deck as a page shows it. It has all that an `Item` has and is bought in the same way.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Offer {
+    pub id: String,
+    pub label: String,
+    pub note: String,
+    /// Why the card is here.
+    pub reason: String,
+    pub stars: u32,
+    pub good: bool,
+    /// Never: whom it is for is chosen already.
+    pub of_a_kind: bool,
+    pub rarity: u8,
+    /// Seconds it stays on the table, if nothing changes.
+    pub expires_in: u32,
+    /// The picture to show on it, by a power's name where there is one like it.
+    pub icon: &'static str,
+    /// Whom it is for, by the kind's number, and the gift it is about; none and 0 for no one kind and no gift.
+    pub kind: Option<u8>,
+    pub gift: u8,
+    /// What comes with it, by name; empty for nothing.
+    pub twist: &'static str,
+    /// The viewer whose purchase bred it; empty for no one.
+    pub by: String,
 }
 
 /// The world for a page that has just opened or wants its numbers: made anew every second.
@@ -73,6 +110,8 @@ pub struct Now {
     pub vote: Option<(f32, Vec<(String, usize)>)>,
     pub next_vote: f32,
     pub menu: Vec<Item>,
+    /// The living cards, beside the menu: only those that can be carried out at this moment.
+    pub deck: Vec<Offer>,
     pub sectors: usize,
     /// The breeds alive with their numbers, the largest first.
     pub breeds: Vec<String>,
@@ -108,6 +147,9 @@ pub struct Hub {
     pub wards: Mutex<Wards>,
     /// The server has been told to stop: the world saves itself and ends its thread.
     pub stop: AtomicBool,
+    /// The admins have put the living deck away: no page shows it, so no card may be held to have been seen,
+    /// nor is any told of.
+    pub deck_off: AtomicBool,
 }
 
 #[must_use]
@@ -134,6 +176,7 @@ impl Hub {
             watching: Mutex::new(HashMap::new()),
             wards: Mutex::new(Wards::default()),
             stop: AtomicBool::new(false),
+            deck_off: AtomicBool::new(false),
         }
     }
 
@@ -175,6 +218,13 @@ impl Hub {
     #[must_use]
     pub fn call(&self) -> Vec<String> {
         self.calls.read().map(|calls| calls.clone()).unwrap_or_default()
+    }
+
+    /// How many pages are open and heard from of late.
+    #[must_use]
+    pub fn pages(&self) -> usize {
+        let now = unix();
+        self.watching.lock().map_or(0, |seen| seen.values().filter(|at| now.saturating_sub(**at) < 45).count())
     }
 
     /// Whether anyone wants video: a stream address is set, or someone watched it here in the last 90 seconds.

@@ -2,10 +2,12 @@
 //! world, and goes to a hunt or a birth when nothing weightier is on.
 
 use crate::animal::Doing;
+use crate::deed::Verb;
 use crate::fate::Turn;
+use crate::gift::Gift;
 use crate::saga::Told;
 use crate::tell::capital;
-use crate::{Event, Power, World, NATURE};
+use crate::{words, Event, Power, World, NATURE};
 use island_core::{Kind, Land, Rng, Vec2};
 use std::collections::VecDeque;
 
@@ -155,6 +157,20 @@ impl Director {
                         self.credit = time + f64::from(CREDIT);
                     }
                 }
+                // A card is a viewer's deed as a power is, and what it did is always somewhere.
+                Event::Deed { deed, by, at } => {
+                    let wide = if matches!(deed.verb, Verb::Burn | Verb::Strike) || (deed.verb == Verb::Come && !deed.good) { 0.72 } else { 0.9 };
+                    self.hold = Some((*at, wide, time + 16.0));
+                    self.follow = None;
+                    self.caption = Some((format!("{} · {by}", deed.name), CREDIT));
+                    self.credit = time + f64::from(CREDIT);
+                }
+                Event::Mutant { id, kind, gift, .. } => {
+                    if let Some(a) = world.animals.iter().find(|a| a.id == *id) {
+                        let caption = format!("Мутант! {} {} {}", capital(kind.life().one), a.name(), words::of_one(*gift));
+                        self.waiting.push_back(Scene { id: *id, place: None, wide: 1.35, seconds: 11.0, caption, from: time, waits: STALE, held: HELD });
+                    }
+                }
                 // What has come up is looked at once, unless something is on already.
                 Event::Arose { what, at, kind, .. } if self.hold.is_none() && self.weight < 3 && time >= self.credit => {
                     self.hold = Some((*at, 1.1, time + 9.0));
@@ -229,7 +245,11 @@ impl Director {
         }
         let known: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| world.noted(a)).collect();
         let wards: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| a.ward.is_some()).collect();
-        let pick = if !wards.is_empty() && self.rng.chance(0.3) {
+        // Mutants are few and worth a look: one in four scenes is of one, while there are any.
+        let mutants: Vec<&crate::animal::Animal> = world.animals.iter().filter(|a| a.genes.gift != Gift::Plain).collect();
+        let pick = if !mutants.is_empty() && self.rng.chance(0.25) {
+            mutants[self.rng.below(mutants.len())]
+        } else if !wards.is_empty() && self.rng.chance(0.3) {
             wards[self.rng.below(wards.len())]
         } else if !known.is_empty() && self.rng.chance(0.4) {
             known[self.rng.below(known.len())]

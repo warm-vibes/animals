@@ -72,7 +72,7 @@ pub struct Tale {
     pub champion_until: f64,
     /// Until when its name is written over it.
     #[serde(skip_serializing_if = "nothing")]
-    noted_until: f64,
+    pub(crate) noted_until: f64,
     #[serde(skip_serializing_if = "nothing")]
     pub led: Option<Led>,
 }
@@ -380,7 +380,8 @@ impl World {
         !self.riddle(a) && (!a.tale.title.is_empty() || a.tale.orphan || a.tale.noted_until > self.time)
     }
 
-    /// The light under an animal: gold for a legend, pale for an orphan, a mark's own while few of the kind bear it.
+    /// The light under an animal: gold for a legend, pale for an orphan, a mark's own while few of the kind bear it, and
+    /// a gift's while few carry it.
     #[must_use]
     pub fn aura(&self, a: &Animal) -> [u8; 3] {
         let mark = a.genes.mark;
@@ -392,6 +393,8 @@ impl World {
             [150, 176, 226]
         } else if mark == Mark::Glowing || (mark != Mark::Plain && self.scratch.marks[a.kind.index()][mark.index()] <= RARE) {
             mark.aura()
+        } else if self.carriers(a.kind, a.genes.gift) <= RARE {
+            a.genes.gift.aura()
         } else {
             [0; 3]
         }

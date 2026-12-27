@@ -19,15 +19,15 @@
 
 use crate::art;
 use crate::herald::linked;
-use crate::hub::unix;
-use crate::pay::{insert, unfit, why, Book, Order};
+use crate::hub::{unix, Ask};
+use crate::pay::{insert, is_deed, unfit, unfit_deed, why_back, world_says, Book, Order, DECK_RESTS, GONE};
 use crate::tg::plain;
 use crate::web::{aside, bytes, done, missing, power_of, say, App};
 use axum::extract::{Path as Route, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Json;
-use island_world::Power;
+use island_world::deed::Deed;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -283,6 +283,7 @@ enum Taken {
 
 /// An order as its donor asks after it.
 struct Standing {
+    id: String,
     state: String,
     reason: String,
     price: i64,
@@ -364,15 +365,15 @@ impl Book {
     }
 
     /// An order for so many nanotons: paid at once when the donor's credit covers it, else given a code. One asked
-    /// for before is not made again.
-    fn ton_order(&self, order: &Order, purse: &str, price: i64, now: u64) -> Option<Made> {
+    /// for before is not made again. A card's deed is written with it, as with an order in stars.
+    fn ton_order(&self, order: &Order, deed: Option<&Deed>, purse: &str, price: i64, now: u64) -> Option<Made> {
         self.with(|db| {
             let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             if let Some(made) = known(&all, &order.id, purse, now as f64)? {
                 all.commit()?;
                 return Ok(made);
             }
-            insert(&all, order, "new", now as f64)?;
+            insert(&all, order, deed, "new", now as f64)?;
             if pay(&all, &order.id, purse, price, now as f64)? {
                 all.commit()?;
                 return Ok(Made::Paid);
@@ -495,10 +496,10 @@ impl Book {
     fn ton_standing(&self, purse: &str, code: &str) -> Option<Option<Standing>> {
         self.with(|db| {
             db.query_row(
-                "SELECT COALESCE(o.state, ''), COALESCE(o.reason, ''), c.nano, c.made, (SELECT COALESCE(SUM(i.nano), 0) FROM ton_in i WHERE i.code=c.code)
+                "SELECT COALESCE(o.state, ''), COALESCE(o.reason, ''), c.nano, c.made, (SELECT COALESCE(SUM(i.nano), 0) FROM ton_in i WHERE i.code=c.code), c.order_id
                  FROM ton_codes c LEFT JOIN orders o ON o.id=c.order_id WHERE c.code=?1 AND c.purse=?2",
                 [code, purse],
-                |row| Ok(Standing { state: row.get(0)?, reason: row.get(1)?, price: row.get(2)?, made: row.get(3)?, got: row.get(4)? }),
+                |row| Ok(Standing { state: row.get(0)?, reason: row.get(1)?, price: row.get(2)?, made: row.get(3)?, got: row.get(4)?, id: row.get(5)? }),
             )
             .optional()
         })
@@ -669,10 +670,10 @@ impl Rail {
         true
     }
 
-    /// Each power's price in TON, for the page; null while the rail is off.
+    /// What each of these, by its name and its price in stars, costs in TON, for the page; null while the rail is off.
     #[must_use]
-    pub fn prices(&self, stars: impl Fn(Power) -> u32) -> Value {
-        self.rate().map_or(Value::Null, |rate| Value::Object(Power::ALL.iter().map(|power| (power.id().to_owned(), json!(shown(cost(stars(*power), rate))))).collect::<Map<_, _>>()))
+    pub fn prices(&self, all: impl Iterator<Item = (String, u32)>) -> Value {
+        self.rate().map_or(Value::Null, |rate| Value::Object(all.map(|(id, stars)| (id, json!(shown(cost(stars, rate))))).collect::<Map<_, _>>()))
     }
 
     /// What a wallet opens on: whom to pay, how much, and the comment.
@@ -858,9 +859,14 @@ fn sell(app: &App, headers: &HeaderMap, body: &Value) -> Response {
     if body["init"].as_str().is_some_and(|init| !init.is_empty()) {
         return say(StatusCode::FORBIDDEN, "В Telegram остров берёт звёзды");
     }
-    let (power, kind) = match power_of(body) {
-        Ok(found) => found,
-        Err(refusal) => return refusal,
+    // A card by its name, or a power and its kind.
+    let card = body["power"].as_str().filter(|power| is_deed(power));
+    let power = match card {
+        Some(_) => None,
+        None => match power_of(body) {
+            Ok(found) => Some(found),
+            Err(refusal) => return refusal,
+        },
     };
     let typed = body["name"].as_str().unwrap_or_default();
     if linked(typed) {
@@ -870,28 +876,31 @@ fn sell(app: &App, headers: &HeaderMap, body: &Value) -> Response {
     let given = body["key"].as_str().and_then(purse_of).or_else(|| purse_of(cookie_of(headers)?));
     // The page's own number for this one wish: with it the same wish asked for again is the same order.
     let once = body["once"].as_str().filter(|once| (8..=64).contains(&once.len()));
-    let answer = |key: &str, purse: &str, made: Option<Made>| match made {
+    let answer = |key: &str, purse: &str, id: &str, made: Option<Made>| match made {
         Some(Made::Paid) => kept(key, done(json!({"key": key, "paid": true}))),
         Some(Made::Waits(code, price)) => {
             let mut told = bill(rail, &code, price, app.book.ton_credit(purse).unwrap_or(0));
             told["key"] = json!(key);
             kept(key, done(told))
         }
-        Some(Made::Refused(reason)) => say(StatusCode::CONFLICT, &format!("Сила не сработала: {}. Её цена снова в запасе", why(&reason))),
+        Some(Made::Refused(reason)) => say(StatusCode::CONFLICT, &format!("Сила не сработала: {}. Её цена снова в запасе", why_back(&app.book, id, &reason))),
         Some(Made::Full) => say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через полчаса"),
         None => minute(),
     };
     let id_of = |purse: &str, once: &str| hex::encode(&Sha256::digest(format!("{purse}:{once}"))[..8]);
     // Looked for before anything can stand in its way: it may be paid already, and the world have changed since.
     if let (Some((key, purse)), Some(once)) = (&given, once) {
-        match app.book.ton_known(&id_of(purse, once), purse, now) {
+        let id = id_of(purse, once);
+        match app.book.ton_known(&id, purse, now) {
             Some(None) => {}
-            Some(known) => return answer(key, purse, known),
+            Some(known) => return answer(key, purse, &id, known),
             None => return minute(),
         }
     }
     // What the world is sure to refuse is not sold.
-    if let Some(why) = app.hub.now.read().ok().and_then(|now| unfit(&now, power, kind)) {
+    if let Some((power, kind)) = power
+        && let Some(why) = app.hub.now.read().ok().and_then(|now| unfit(&now, power, kind))
+    {
         return say(StatusCode::CONFLICT, why);
     }
     if !rail.room(now, from_of(headers)) {
@@ -899,14 +908,37 @@ fn sell(app: &App, headers: &HeaderMap, body: &Value) -> Response {
     }
     let Some((key, purse)) = given.or_else(|| purse_of(&app.book.ton_key()?)) else { return minute() };
     let id = id_of(&purse, &once.map_or_else(|| format!("{now}{:?}", Instant::now()), str::to_owned));
-    let stars = app.hub.price(power);
+    // What a card does, its words and its price are the world's at this moment, and are written down with the order: an
+    // admin's price for a power is no part of them. The world is asked last, when nothing else stands in the way.
+    let deed = match card.map(|card| dealt(app, card)).transpose() {
+        Ok(deed) => deed,
+        Err(refusal) => return refusal,
+    };
+    let (id_of_it, kind, stars) = match (&deed, power) {
+        (Some(deed), _) => (deed.id.clone(), None, deed.price),
+        (None, Some((power, kind))) => (power.id().to_owned(), kind.map(|k| k as u8), app.hub.price(power)),
+        (None, None) => return minute(),
+    };
     // The number 0 is nobody's in Telegram: the viewer is known by their key alone.
-    let order = Order { id, uid: 0, name: plain(typed).unwrap_or_else(|| "Зритель".to_owned()), power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars, gift: false, charge: None };
-    let made = app.book.ton_order(&order, &purse, cost(stars, rate), now);
+    let order = Order { id, uid: 0, name: plain(typed).unwrap_or_else(|| "Зритель".to_owned()), power: id_of_it, kind, stars, gift: false, charge: None };
+    let made = app.book.ton_order(&order, deed.as_deref(), &purse, cost(stars, rate), now);
     if made == Some(Made::Paid) {
         println!("ton: order {} is paid out of the donor's credit", order.id);
     }
-    answer(&key, &purse, made)
+    answer(&key, &purse, &order.id, made)
+}
+
+/// The card of this name as the world has it now, if it may be bought.
+fn dealt(app: &App, card: &str) -> Result<Box<Deed>, Response> {
+    if app.deck_off() {
+        return Err(say(StatusCode::CONFLICT, DECK_RESTS));
+    }
+    match world_says(&app.hub, |reply| Ask::Deal { id: card.to_owned(), reply }) {
+        Some(Some((deed, Ok(())))) => Ok(deed),
+        Some(Some((deed, Err(refused)))) => Err(say(StatusCode::CONFLICT, unfit_deed(&refused, deed.verb))),
+        Some(None) => Err(say(StatusCode::CONFLICT, GONE)),
+        None => Err(minute()),
+    }
 }
 
 /// What a donor has in credit, and how the order under a code of theirs stands: "wait"; "look", its time is over and
@@ -951,7 +983,7 @@ fn held(app: &App, headers: &HeaderMap, body: &Value) -> Response {
                 _ => "late",
             });
             told["got"] = json!(shown(order.got));
-            told["why"] = json!(if order.reason.is_empty() { "" } else { why(&order.reason) });
+            told["why"] = json!(if order.reason.is_empty() { String::new() } else { why_back(&app.book, &order.id, &order.reason) });
             told["bill"] = bill(rail, code, order.price, credit);
         }
     }
@@ -1027,7 +1059,9 @@ pub fn desk(app: &App, pair: Value) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::pay::tests::shared;
+    use crate::hub::Hub;
+    use crate::pay::tests::{card, shared, wait};
+    use crate::pay::{carry_out, Paid};
     use axum::extract::Query;
     use axum::response::IntoResponse;
     use std::sync::atomic::AtomicBool;
@@ -1094,7 +1128,7 @@ pub(crate) mod tests {
     /// An order made at `THEN` under this code, both by one name.
     fn waits(book: &Book, code: &str, purse: &str, price: i64) {
         book.with(|db| {
-            insert(db, &order(code), "new", THEN as f64)?;
+            insert(db, &order(code), None, "new", THEN as f64)?;
             db.execute("INSERT INTO ton_codes (code, order_id, purse, nano, made) VALUES (?1, ?1, ?2, ?3, ?4)", params![code, purse, price, THEN as f64])
         })
         .expect("an order");
@@ -1211,7 +1245,7 @@ pub(crate) mod tests {
     #[test]
     fn a_donors_credit_pays_for_what_it_covers_and_for_no_more() {
         let (book, path) = shared("ton-credit");
-        let ask = |id: &str, purse: &str, price: i64| book.ton_order(&order(id), purse, price, THEN).expect("written");
+        let ask = |id: &str, purse: &str, price: i64| book.ton_order(&order(id), None, purse, price, THEN).expect("written");
         let Made::Waits(code, 50) = ask("a", "anya", 50) else { panic!("no credit yet") };
         assert!(code.len() == 10 && code.starts_with("ISL-") && code[4..].bytes().all(|b| LETTERS.contains(&b)), "{code}");
         assert!(book.ton_waits(THEN + LIVES) && !book.ton_waits(THEN + LIVES * 3));
@@ -1261,7 +1295,7 @@ pub(crate) mod tests {
     #[test]
     fn an_order_asked_for_again_is_the_same_order() {
         let (book, path) = shared("ton-again");
-        let ask = |id: &str, price: i64| book.ton_order(&order(id), "anya", price, THEN).expect("written");
+        let ask = |id: &str, price: i64| book.ton_order(&order(id), None, "anya", price, THEN).expect("written");
         let Made::Waits(code, 50) = ask("a", 50) else { panic!("no credit yet") };
         assert_eq!(ask("a", 70), Made::Waits(code.clone(), 50), "with its own code and its own price");
         assert_eq!(book.ton_take(&came("1", THEN + 1, 150, &code), THEN), Some(Taken::Paid("a".to_owned())));
@@ -1270,6 +1304,69 @@ pub(crate) mod tests {
         // Refused since, it is told so and not bought again.
         assert_eq!((book.close("b", "back", "NoLand"), ask("b", 40), book.ton_back("b"), ask("b", 40)), (Some(true), Made::Refused("NoLand".to_owned()), Some(true), Made::Refused("NoLand".to_owned())));
         assert_eq!(book.ton_credit("anya"), Some(100));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Cards and powers, in stars and in TON, in one book: each goes the one way, is done once or goes back whole, and is
+    /// still so when the book is opened anew.
+    #[test]
+    fn cards_and_powers_in_stars_and_in_ton_go_one_way_and_each_once() {
+        let (book, path) = shared("ton-cards");
+        let card = card();
+        let of = |id: &str| Order { power: card.id.clone(), stars: card.price, ..order(id) };
+        let sent = |id: &str, order: &Order, deed: Option<&Deed>| {
+            let Some(Made::Waits(code, 50)) = book.ton_order(order, deed, id, 50, THEN) else { panic!("no credit yet") };
+            assert_eq!(book.ton_take(&came(id, THEN + 1, 50, &code), THEN), Some(Taken::Paid(id.to_owned())));
+        };
+        sent("card", &of("card"), Some(&card));
+        sent("late", &of("late"), Some(&card));
+        sent("rain", &order("rain"), None);
+        assert!(book.make_deed(&of("stars"), &card));
+        assert_eq!(book.paid("stars", 7, "c1", i64::from(card.price)), Some(Paid::Fresh));
+        assert_eq!((book.deed("card"), book.deed("stars"), book.deed("rain")), (Some(Some(card.clone())), Some(Some(card.clone())), Some(None)), "the card as it was sold, whichever way it was paid for");
+        // Asked for again after a lost answer, a card is the same order with the same deed, and no second one is written.
+        assert_eq!(book.ton_order(&of("card"), Some(&card), "card", 70, THEN), Some(Made::Paid));
+
+        let (asks, asked) = std::sync::mpsc::channel();
+        let hub = Hub::new(asks);
+        let (tells, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for ask in asked {
+                let (order, vetted, reply) = match ask {
+                    Ask::Enact { order, vetted, reply, .. } => (order, Some(vetted), reply),
+                    Ask::Cast { order, reply, .. } => (order, None, reply),
+                    _ => continue,
+                };
+                let _ = reply.send(if order == "late" { Err("Gone".to_owned()) } else { Ok(()) });
+                let _ = tells.send((order, vetted));
+            }
+        });
+        wait(async {
+            for _ in 0..2 {
+                carry_out(&hub, &book, &mut None).await;
+            }
+        });
+        let mut asked: Vec<(String, Option<bool>)> = told.try_iter().collect();
+        asked.sort();
+        let once = [("card", Some(false)), ("late", Some(false)), ("rain", None), ("stars", Some(true))].map(|(id, vetted)| (id.to_owned(), vetted));
+        assert_eq!(asked, once, "each once, and only the one in TON is judged by the world as it is carried out");
+        assert_eq!(why_back(&book, "late", &book.reason("late")), "эта карта уже ушла. На столе новые");
+        assert_eq!((book.ton_back("late"), book.ton_credit("late"), book.ton_credit("card")), (Some(true), Some(50), Some(0)), "its price is the donor's again");
+
+        // The deck put away: what comes for a card then is not carried out, and a power is as before.
+        assert!(book.set("deck", "off"));
+        sent("shut", &of("shut"), Some(&card));
+        sent("bloom", &order("bloom"), None);
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!(told.try_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["bloom"]);
+        assert_eq!(why_back(&book, "shut", &book.reason("shut")), "живые карты отдыхают. Обычные силы на месте");
+
+        assert_eq!(book.earned(), (u64::from(card.price), 1), "stars alone are earned");
+        drop(book);
+        let book = Book::open(&path).expect("a book");
+        assert_eq!(["card", "stars", "rain", "bloom", "late", "shut"].map(|id| state(&book, id)), ["done", "done", "done", "done", "refunded", "back"]);
+        let count = |table: &str| book.with(|db| db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get::<_, i64>(0)));
+        assert_eq!((count("payments"), count("deeds"), count("orders")), (Some(1), Some(4), Some(6)), "a payment of Telegram's is one, and no order is lost or doubled");
         let _ = std::fs::remove_file(path);
     }
 

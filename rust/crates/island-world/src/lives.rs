@@ -3,8 +3,9 @@
 //! a few words long however much happens in it: like things are counted together and the lightest let go.
 
 use crate::animal::{Animal, Cause};
+use crate::gift::Gift;
 use crate::lines::Kin;
-use crate::{tell, World, SEASON, YEAR};
+use crate::{tell, words, World, SEASON, YEAR};
 use island_core::feed::{ELDER, LAST, MOTHER, ORPHAN};
 use island_core::{Kind, Vec2};
 use serde::{Deserialize, Serialize};
@@ -340,6 +341,9 @@ impl World {
             let n = u64::from(past.winters);
             lines.push((if n > 2 { 6 } else { 4 }, format!("{} {n} {}", she("Пережила", "Пережил"), plural(n, ["зиму", "зимы", "зим"]))));
         }
+        if a.genes.gift != Gift::Plain {
+            lines.push((6, format!("Мутант: {}", words::of_one(a.genes.gift))));
+        }
         if past.young > 0 {
             let (n, alive) = (u64::from(past.young), self.children(a).count() as u64);
             let living = match alive {
@@ -377,7 +381,7 @@ impl World {
         let past = &a.past;
         let relative = |id: u32, name: &str| (id != 0).then(|| Relative { id, name: name.to_owned(), alive: self.animals.iter().any(|b| b.id == id) });
         let children: Vec<Relative> = self.children(a).map(|b| Relative { id: b.id, name: b.name().to_owned(), alive: true }).collect();
-        let state = self.state(a);
+        let (state, gift) = (self.state(a), a.genes.gift);
         let line = a.ward.as_ref().and_then(|(key, _)| self.lines.get(key));
         Some(Story {
             id,
@@ -408,8 +412,9 @@ impl World {
             before: line.map_or_else(Vec::new, |line| line.bearers.iter().map(|b| b.name.clone()).collect()),
             line: line.map_or_else(Vec::new, crate::lines::Line::told),
             free: self.may_take(a),
-            breed: self.strain(a).map(|s| s.name.clone()).unwrap_or_default(),
-            breed_why: self.strain(a).map_or("", crate::strains::Strain::why),
+            // Of a breed by descent and of one by gift the first is told here, the other in the lines above.
+            breed: self.strain(a).map_or_else(|| if gift == Gift::Plain { String::new() } else { words::breed(a.kind, gift) }, |s| s.name.clone()),
+            breed_why: self.strain(a).map_or(words::of_one(gift), crate::strains::Strain::why),
         })
     }
 }

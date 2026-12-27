@@ -104,13 +104,18 @@ impl Herald {
             // Care is free, and a hundred may take it up in a minute.
             Event::Adopted { .. } => Weight::Family,
             event if of_a_line(event) => Weight::Family,
-            Event::Cast { by, .. } if by == NATURE => Weight::News,
-            Event::Cast { by, .. } if by != VOTE => Weight::Deed,
+            Event::Cast { by, .. } | Event::Deed { by, .. } if by == NATURE => Weight::News,
+            Event::Cast { by, .. } | Event::Deed { by, .. } if by != VOTE => Weight::Deed,
             Event::NewLand { by: Some(_), .. } => Weight::Deed,
-            Event::Cast { .. } | Event::VoteWon(_) | Event::Stage(_) => Weight::Owed,
+            Event::Cast { .. } | Event::Deed { .. } | Event::VoteWon(_) | Event::Stage(_) => Weight::Owed,
             Event::Saga(Told::Mutant { .. } | Told::Breed { .. } | Told::Rules { .. } | Told::Legend { .. } | Told::LegendDied { .. } | Told::Last { .. } | Told::Returned { .. } | Told::Strain { .. } | Told::StrainRules { .. } | Told::StrainWon { .. } | Told::StrainGone { .. })
             | Event::Arose { .. }
-            | Event::Burnt { .. } => Weight::Great,
+            | Event::Burnt { .. }
+            | Event::Dealt { .. }
+            | Event::Bred { .. }
+            | Event::Mutant { .. }
+            | Event::Risen { .. }
+            | Event::Faded { .. } => Weight::Great,
             Event::Saga(_) => Weight::Story,
             _ => Weight::News,
         }

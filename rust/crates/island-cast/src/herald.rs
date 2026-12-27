@@ -14,8 +14,9 @@ use crate::pay::Book;
 use crate::push::last_of;
 use island_core::feed::Said;
 use island_core::Kind;
+use island_world::deed::Deed;
 use island_world::tell::capital;
-use island_world::Power;
+use island_world::{words, Power};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -187,8 +188,16 @@ pub enum Moment {
     Few(Kind, u32),
     /// A new breed, a legend: whatever the world itself tells of in gold, in its own words.
     Marvel(String),
-    /// A viewer's large deed: the order, the name they show, the power.
-    Deed { order: String, by: String, power: Power, kind: Option<Kind> },
+    /// A viewer's large deed: the order, the name they show, what was carried out.
+    Deed { order: String, by: String, did: Did },
+}
+
+/// What a viewer paid for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Did {
+    Power(Power, Option<Kind>),
+    /// A card of the living deck, by its name and what it does, as it was sold.
+    Card { name: String, does: String },
 }
 
 /// Whether Telegram could make a link of something in these words: a channel's post is read by all, and a place
@@ -207,7 +216,12 @@ fn fit(name: &str) -> String {
 }
 
 /// What a viewer did, and what comes of it, in the present, which fits a name of either sex.
-fn deed(power: Power, kind: Option<Kind>) -> (String, String) {
+fn deed(did: &Did) -> (String, String) {
+    let (power, kind) = match did {
+        Did::Power(power, kind) => (power, kind),
+        // Of what a card does its first sentence is told: the rest is what comes with it.
+        Did::Card { name, does } => return (format!("разыгрывает карту «{name}»"), format!("{}.", does.split(". ").next().unwrap_or_default().trim_end_matches('.'))),
+    };
     let of = kind.map_or("зверей", |kind| kind.life().of_many);
     let (did, then) = match power {
         Power::Rain => ("вызывает ливень", "Пожары гаснут, озёра полнеют."),
@@ -298,7 +312,8 @@ impl Moment {
             // «Новая порода: белые олени, их уже 5» is short enough whole; of a legend its deed is left to the text.
             Self::Marvel(text) if text.chars().count() <= 45 => text.clone(),
             Self::Marvel(text) => text.split(':').next().unwrap_or_default().chars().take(60).collect(),
-            Self::Deed { by, power, kind, .. } => format!("{} {}", fit(by), deed(*power, *kind).0),
+            Self::Deed { by, did: Did::Card { name, .. }, .. } => format!("{}: {name}", fit(by)),
+            Self::Deed { by, did, .. } => format!("{} {}", fit(by), deed(did).0),
         };
         title.to_uppercase()
     }
@@ -312,8 +327,8 @@ impl Moment {
             Self::Gone(kind) => format!("{} вымерли, и остров стал тише. Вернуть их может ковчег.", capital(kind.life().many)),
             Self::Few(kind, left) => format!("{}. {} ещё можно спасти.", last_of(*kind, *left), if *left == 1 { "Его" } else { "Их" }),
             Self::Marvel(text) => format!("{}. Остров живёт прямо сейчас.", text.trim_end_matches(['.', '!'])),
-            Self::Deed { by, power, kind, .. } => {
-                let (did, then) = deed(*power, *kind);
+            Self::Deed { by, did, .. } => {
+                let (did, then) = deed(did);
                 format!("{} {did}! {then}", fit(by))
             }
         }
@@ -389,8 +404,9 @@ impl Watch {
         let Some(read) = self.read.replace(last.n) else { return Vec::new() };
         let said = stretches.iter().filter(|stretch| stretch.n > read).flat_map(|stretch| &stretch.beat.said);
         said.filter_map(|said| match said {
-            // Words that Telegram could make a link of have someone's name in them.
-            Said::News { text, tone, .. } if tone == "gold" && !text.starts_with("Золотой век") && !linked(text) => Some(Moment::Marvel(text.clone())),
+            // Words that Telegram could make a link of have someone's name in them; and a legendary card that was played
+            // is its viewer's deed, told as one.
+            Said::News { text, tone, .. } if tone == "gold" && !text.starts_with("Золотой век") && !linked(text) && !words::played(text) => Some(Moment::Marvel(text.clone())),
             _ => None,
         })
         .collect()
@@ -399,16 +415,18 @@ impl Watch {
     /// Large deeds paid for and carried out since the last look; an admin's gift is no viewer's deed.
     fn deeds(&mut self, book: &Book) -> Vec<Moment> {
         let rows = book.with(|db| {
-            db.prepare("SELECT id, COALESCE(name, ''), power, COALESCE(species, ''), settled FROM orders WHERE state='done' AND gift=0 AND stars >= ?1 AND settled > ?2 ORDER BY settled")?
-                .query_map(params![LARGE, self.done], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, f64>(4)?)))?
-                .collect::<rusqlite::Result<Vec<(String, String, String, String, f64)>>>()
+            db.prepare("SELECT o.id, COALESCE(o.name, ''), o.power, COALESCE(o.species, ''), o.settled, COALESCE(d.deed, '') FROM orders o LEFT JOIN deeds d ON d.order_id=o.id WHERE o.state='done' AND o.gift=0 AND o.stars >= ?1 AND o.settled > ?2 ORDER BY o.settled")?
+                .query_map(params![LARGE, self.done], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String, String, String, f64, String)>>>()
         });
         let mut deeds = Vec::new();
-        for (order, by, power, kind, settled) in rows.unwrap_or_default() {
+        for (order, by, power, kind, settled, card) in rows.unwrap_or_default() {
             self.done = settled;
-            if let Some(power) = Power::of(&power) {
-                deeds.push(Moment::Deed { order, by, power, kind: kind.parse().ok().and_then(Kind::of) });
-            }
+            let did = match Power::of(&power) {
+                Some(power) => Some(Did::Power(power, kind.parse().ok().and_then(Kind::of))),
+                None => serde_json::from_str::<Deed>(&card).ok().map(|deed| Did::Card { name: deed.name, does: deed.effect }),
+            };
+            deeds.extend(did.map(|did| Moment::Deed { order, by, did }));
         }
         deeds
     }
@@ -534,7 +552,7 @@ mod tests {
     }
 
     fn deed_of(order: &str) -> Moment {
-        Moment::Deed { order: order.to_owned(), by: "Аня".to_owned(), power: Power::Ark, kind: Some(Kind::Wolf) }
+        Moment::Deed { order: order.to_owned(), by: "Аня".to_owned(), did: Did::Power(Power::Ark, Some(Kind::Wolf)) }
     }
 
     #[test]
@@ -571,7 +589,7 @@ mod tests {
         let mut watch = Watch::default();
         let breed = "Новая порода: белые олени, их уже 5";
         assert!(watch.read(&[stretch(4, &[(breed, "gold")])]).is_empty(), "told before the server watched");
-        let told = [stretch(4, &[(breed, "gold")]), stretch(5, &[(breed, "gold"), (&golden, tone), ("Волки вымерли", "bad"), ("Новая порода у @ad", "gold")])];
+        let told = [stretch(4, &[(breed, "gold")]), stretch(5, &[(breed, "gold"), (&golden, tone), ("Волки вымерли", "bad"), ("Новая порода у @ad", "gold"), ("Аня: Ковчег предков", "gold")])];
         assert_eq!(watch.read(&told), [Moment::Marvel(breed.to_owned())]);
         assert!(watch.read(&told).is_empty() && watch.read(&[]).is_empty());
     }
@@ -595,6 +613,11 @@ mod tests {
         assert_eq!(book.close("back", "back", "NoLand"), Some(true));
         assert_eq!(watch.deeds(&book), [deed_of("large")]);
         assert!(watch.deeds(&book).is_empty());
+        // A card is told of by the name and the words it was sold with.
+        let card = Deed { price: 120, ..crate::pay::tests::card() };
+        assert!(book.make_deed(&Order { id: "card".to_owned(), uid: 7, name: "Аня".to_owned(), power: card.id.clone(), kind: None, stars: card.price, gift: false, charge: None }, &card));
+        assert_eq!((book.paid("card", 7, "c", 120), book.close("card", "done", "")), (Some(Paid::Fresh), Some(true)));
+        assert_eq!(watch.deeds(&book), [Moment::Deed { order: "card".to_owned(), by: "Аня".to_owned(), did: Did::Card { name: card.name, does: card.effect } }]);
         let _ = std::fs::remove_file(path);
     }
 
@@ -629,10 +652,12 @@ mod tests {
             moments.extend([Moment::Gone(kind), Moment::Few(kind, 1), Moment::Few(kind, 5)]);
             for power in Power::ALL {
                 for by in ["Аня", "t.me/ad @ad", "Константин Константинопольский-Заречный"] {
-                    moments.push(Moment::Deed { order: "a".to_owned(), by: by.to_owned(), power, kind: power.of_a_kind().then_some(kind) });
+                    moments.push(Moment::Deed { order: "a".to_owned(), by: by.to_owned(), did: Did::Power(power, power.of_a_kind().then_some(kind)) });
                 }
             }
         }
+        let card = Did::Card { name: "Большой выводок III".to_owned(), does: "Призрачные тетерева: детёныши прямо сейчас, выводков до 10. Дар часто переходит детям".to_owned() };
+        moments.push(Moment::Deed { order: "a".to_owned(), by: "Константин Константинопольский-Заречный".to_owned(), did: card });
         let keys: std::collections::HashSet<String> = moments.iter().map(|moment| moment.key(1)).collect();
         assert_eq!(keys.len(), 5 + 5 * 2 + 1);
         for moment in &moments {
@@ -641,6 +666,7 @@ mod tests {
             assert!((20..200).contains(&text.chars().count()) && text.ends_with('.') && !text.contains(['@', '/', '{']) && !text.contains(".."), "{text}");
         }
         assert_eq!(deed_of("a").text(), "Аня спасает волков! Ковчег уже у берега.");
+        assert!(moments.iter().any(|moment| moment.text().ends_with("разыгрывает карту «Большой выводок III»! Призрачные тетерева: детёныши прямо сейчас, выводков до 10.")));
         assert_eq!(fit("🔥 Вася 🔥"), "Вася");
         assert_eq!([fit("t.me/x"), fit("12345"), fit("@vasya"), fit("ставки.рф")], ["Зритель"; 4]);
         assert_eq!([fit("vasya_p"), fit("O'Neil Jr.")], ["vasya_p", "O'Neil Jr"]);

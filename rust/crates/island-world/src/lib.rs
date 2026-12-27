@@ -5,9 +5,12 @@
 pub mod animal;
 pub mod chronicle;
 pub mod crowd;
+pub mod deck;
+pub mod deed;
 pub mod director;
 mod echo;
 pub mod fate;
+pub mod gift;
 pub mod herald;
 mod legacy;
 pub mod lines;
@@ -20,6 +23,7 @@ pub mod sky;
 pub mod strains;
 pub mod tell;
 pub mod traits;
+pub mod words;
 
 use animal::{Animal, Body, Cause, Doing, Genes};
 use island_core::land::{Cell, HEX_WAYS};
@@ -86,6 +90,15 @@ pub enum Event {
     VoteWon(Power),
     Gift(Kind),
     Adopted { id: u32, by: String },
+    /// A card of the living deck carried out.
+    Deed { deed: Box<deed::Deed>, by: String, at: Vec2 },
+    /// A card worth telling of came to the table; a card a viewer bought bore a new one.
+    Dealt { name: String, reason: String, good: bool },
+    Bred { name: String, by: String },
+    /// A mutant born of itself; a breed grown large; a breed that was large and is gone.
+    Mutant { id: u32, kind: Kind, gift: gift::Gift, at: Vec2 },
+    Risen { kind: Kind, gift: gift::Gift },
+    Faded { kind: Kind, gift: gift::Gift },
     End,
     /// Young were born to one that a viewer keeps.
     LineBorn { parent: u32, name: String, shown: String, young: Vec<String> },
@@ -134,6 +147,9 @@ pub(crate) struct Seen {
     /// How easily a strike brings it down for what it is itself, and how close it keeps to its own.
     pub brittle: f32,
     pub kin: f32,
+    pub gift: gift::Gift,
+    /// Under a card's shelter: no hunter chooses it or strikes it.
+    pub guarded: bool,
 }
 
 /// A hash for the small whole-number keys of the world's own maps, which are asked for every animal every tick.
@@ -196,6 +212,8 @@ pub(crate) struct Scratch {
     pub marks: [[u32; MARKS]; 5],
     /// Whether snow lies, and whether it is night: what a coat is seen against.
     pub shade: (bool, bool),
+    /// Of each kind, how many carry each gift.
+    pub gifts: [[u32; 8]; 5],
     pub strikes: Vec<(u32, u32)>,
     pub survey: places::Survey,
     /// Prey whose hunter gave up this tick.
@@ -212,8 +230,9 @@ pub(crate) struct Scratch {
 /// must keep its length too: `[u8; 5]` in a save is not read as `[u8; 6]`, so a sixth kind needs more than its name.
 const SAVE_MARK: [u8; 4] = *b"ISLE";
 const SAVE_VERSION: u16 = 2;
-/// Version 1 was bare postcard, which knows a field only by its place: `legacy` keeps the shapes it had, and reads
-/// it whatever has been added since.
+/// Version 1 was bare postcard, which knows a field only by its place. A server does not take one up, and never writes
+/// over it: that is left to whoever runs it (`of_version_one`). `legacy` keeps the shapes it had, and reads it whatever
+/// has been added since.
 const SAVE_BY_PLACE: u16 = 1;
 
 /// Why a save was not taken.
@@ -223,6 +242,8 @@ pub enum Bad {
     Version,
     /// Cut short, or not holding together.
     Broken,
+    /// A whole world, most likely, of version 1: never to be given up for a new one, nor written over.
+    ByPlace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +306,10 @@ pub struct World {
     /// Omens, what viewers' deeds come back as, and what is hidden.
     #[serde(default)]
     pub fate: fate::Fate,
+    /// The cards that live and change with the world. Kept as bytes of its own: one that cannot be read is an
+    /// empty deck, and never a world lost.
+    #[serde(default, with = "deck::kept")]
+    pub deck: deck::Deck,
     #[serde(skip)]
     pub events: Vec<Event>,
     #[serde(skip)]
@@ -330,6 +355,7 @@ impl World {
             chronicle: chronicle::Chronicle::default(),
             lines: BTreeMap::new(),
             fate: fate::Fate::default(),
+            deck: deck::Deck::default(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
@@ -358,15 +384,36 @@ impl World {
     /// whoever keeps it must set it aside, never write over it.
     ///
     /// # Errors
-    /// `Bad::Version` for a save of another layout, `Bad::Broken` for one that cannot be read or is not whole.
+    /// `Bad::Version` for a save of another layout, `Bad::Broken` for one that cannot be read or is not whole,
+    /// `Bad::ByPlace` for one of version 1, which must first be made one of today.
     pub fn load(bytes: &[u8]) -> Result<Self, Bad> {
+        match Self::unwrapped(bytes)? {
+            (SAVE_VERSION, body) => rmp_serde::from_slice(body).map_err(|_| Bad::Broken).and_then(Self::taken_up),
+            (SAVE_BY_PLACE, _) => Err(Bad::ByPlace),
+            _ => Err(Bad::Version),
+        }
+    }
+
+    /// The world in a save of version 1, for whoever makes a save of today out of one.
+    ///
+    /// # Errors
+    /// `Bad::Version` for a save of any other version, `Bad::Broken` for one that cannot be read or is not whole.
+    pub fn of_version_one(bytes: &[u8]) -> Result<Self, Bad> {
+        match Self::unwrapped(bytes)? {
+            (SAVE_BY_PLACE, body) => legacy::read(body).ok_or(Bad::Broken).and_then(Self::taken_up),
+            _ => Err(Bad::Version),
+        }
+    }
+
+    /// A save's version, and what follows it.
+    fn unwrapped(bytes: &[u8]) -> Result<(u16, &[u8]), Bad> {
         let body = bytes.strip_prefix(&SAVE_MARK).ok_or(Bad::Version)?;
         let (version, body) = body.split_first_chunk::<2>().ok_or(Bad::Broken)?;
-        let mut world: Self = match u16::from_le_bytes(*version) {
-            SAVE_VERSION => rmp_serde::from_slice(body).map_err(|_| Bad::Broken)?,
-            SAVE_BY_PLACE => legacy::read(body).ok_or(Bad::Broken)?,
-            _ => return Err(Bad::Version),
-        };
+        Ok((u16::from_le_bytes(*version), body))
+    }
+
+    /// A world just read, if it is whole, with what is not saved learnt anew.
+    fn taken_up(mut world: Self) -> Result<Self, Bad> {
         let whole = world.grass.len() == world.open.len() && world.grass.iter().all(|(sector, grass)| world.open.contains(sector) && grass.len() == CELLS);
         if !whole || world.open.is_empty() || world.animals.iter().any(|a| !a.at.is_finite()) {
             return Err(Bad::Broken);
@@ -864,6 +911,7 @@ impl World {
         // Under a full moon's hunt all is seen as by day.
         s.shade = (snow, night && !self.fate.moonlit());
         let (night, guest) = (s.shade.1, self.fate.secrets.guest());
+        s.gifts = [[0; 8]; 5];
         for list in s.buckets.values_mut() {
             list.clear();
         }
@@ -882,10 +930,13 @@ impl World {
                 shows: if a.id == guest { 0.01 } else { a.genes.mark.seen(snow, night) * self.places.cover(&s.survey, a.at, !a.grown()) },
                 brittle: a.brittle(),
                 kin: a.genes.nature.kin,
+                gift: a.genes.gift,
+                guarded: self.deck.guards(a.kind, a.genes.gift, self.time),
             });
             s.marks[a.kind.index()][a.genes.mark.index()] += 1;
             s.by_id.insert(a.id, index as u32);
             s.counts[a.kind.index()] += 1;
+            s.gifts[a.kind.index()][a.genes.gift as usize] += 1;
             let bucket = ((a.at.x / BUCKET).floor() as i32, (a.at.y / BUCKET).floor() as i32);
             s.buckets.entry(bucket).or_default().push(index as u32);
             if a.group != 0 {
@@ -1000,6 +1051,7 @@ impl World {
         if second {
             self.grow();
             self.crowd_step();
+            self.deck.calm(self.time);
         }
         if self.tick.is_multiple_of(5) {
             self.burn();
@@ -1034,6 +1086,9 @@ impl World {
         }
         // Who lives has changed: the counts and herds are taken again, for whoever asks between ticks.
         self.look();
+        if self.tick % deck::DEAL_EVERY == deck::DEAL_AT {
+            self.deal();
+        }
     }
 
     /// What the land does to itself as a season turns: fire and drought in a summer, a hard frost in a winter,
@@ -1202,7 +1257,7 @@ impl World {
                 victim.cause = Cause::Killed;
                 victim.past.slain_by = hunter;
                 self.tally.kills += 1;
-                let at = victim.at;
+                let (at, venom) = (victim.at, victim.genes.gift == gift::Gift::Venom);
                 if let Some(&h) = self.scratch.by_id.get(&hunter) {
                     let hunter = &mut self.animals[h as usize];
                     hunter.tale.kills = hunter.tale.kills.saturating_add(1);
@@ -1210,6 +1265,10 @@ impl World {
                     hunter.goal = at;
                     hunter.prey = None;
                     self.fate.struck(hunter.group);
+                    // Ill for less than would kill one that is well.
+                    if venom && hunter.immune_until < self.time {
+                        (hunter.sick_until, hunter.immune_until) = (self.time + 40.0, self.time + 400.0);
+                    }
                 }
             }
         }
@@ -1262,11 +1321,23 @@ impl World {
                 let new = self.mutates(&mut genes, m.kind, [m.genes.mark, father.mark], m.charmed_until > self.time);
                 let female = self.rng.chance(0.5);
                 let strain = self.bred(&genes, [m.strain, of]);
+                genes.gift = self.handed(m.kind, m.genes.gift, father.gift);
+                // One wonder at a time: a newborn with a mark that is new to its kind is given no new gift as well.
+                let changed = if new || genes.gift != gift::Gift::Plain { gift::Gift::Plain } else { self.mutate(m.kind, m.at) };
+                if changed != gift::Gift::Plain {
+                    genes.gift = changed;
+                }
                 let id = self.spawn(m.kind, at, 0.0, m.group, genes, female);
                 if let Some(child) = self.animals.last_mut() {
                     (child.nurture, child.strain) = (nurture, strain);
+                    if changed != gift::Gift::Plain {
+                        child.tale.noted_until = self.time + 40.0;
+                    }
                 }
                 self.born(id, &m, new);
+                if changed != gift::Gift::Plain {
+                    self.events.push(Event::Mutant { id, kind: m.kind, gift: changed, at });
+                }
                 self.bless(id);
             }
             self.welcome(mother, sire, first);
@@ -1322,6 +1393,22 @@ impl World {
                         caught.push(seen.id);
                     }
                 });
+            }
+        }
+        // Beside a healer the sick of its kind get well.
+        let mut mended = Vec::new();
+        for a in self.animals.iter().filter(|a| a.genes.gift == gift::Gift::Healer) {
+            self.near(a.at, 140.0, |seen| {
+                if seen.kind == a.kind && seen.sick {
+                    mended.push(seen.id);
+                }
+            });
+        }
+        for id in mended {
+            if let Some(&index) = self.scratch.by_id.get(&id)
+                && self.rng.chance(0.2)
+            {
+                self.animals[index as usize].sick_until = 0.0;
             }
         }
         for id in caught {
@@ -1465,9 +1552,11 @@ mod tests {
     }
 
     #[test]
-    fn a_save_from_before_the_names_is_read_and_is_saved_with_them() {
+    fn a_save_from_before_the_names_is_known_for_one_and_a_named_one_lives_on() {
         let mut world = a_full_world();
-        let mut old = World::load(&saved_by_place(&world, false)).expect("a save of version 1");
+        let first = saved_by_place(&world, false);
+        assert_eq!(World::load(&first).err(), Some(Bad::ByPlace), "known for what it is: not broken, and not to be set aside");
+        let mut old = World::of_version_one(&first).expect("a save of version 1");
         assert_eq!(old.save()[..6], *b"ISLE\x02\x00");
         // The same world kept by names, with nothing in it that version 1 did not know.
         let mut bare = world.clone();
@@ -1475,8 +1564,9 @@ mod tests {
         (bare.saga, bare.places, bare.strains) = (saga::Saga::default(), places::Places::default(), strains::Strains::default());
         for a in &mut bare.animals {
             (a.past, a.tale, a.nurture, a.strain, a.charmed_until) = (lives::Past::default(), saga::Tale::default(), 1.0, 0, 0.0);
-            (a.genes.mark, a.genes.nature) = (Mark::Plain, traits::Nature::default());
+            (a.genes.mark, a.genes.nature, a.genes.gift) = (Mark::Plain, traits::Nature::default(), gift::Gift::Plain);
         }
+        bare.deck = deck::Deck::default();
         (bare.fate, bare.sky.tide, bare.sky.bed) = (fate::Fate::default(), 0.0, 0.0);
         let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
         assert_eq!(old.save(), named.save());
@@ -1495,7 +1585,7 @@ mod tests {
     fn a_save_from_before_the_lives_is_read_and_each_ward_begins_a_line() {
         let world = a_full_world();
         for first in [true, false] {
-            let mut old = World::load(&saved_by_place(&world, first)).expect("a save of version 1");
+            let mut old = World::of_version_one(&saved_by_place(&world, first)).expect("a save of version 1");
             assert_eq!((old.animals.len(), old.time, old.counts()), (world.animals.len(), world.time, world.counts()), "first shape: {first}");
             let keeper = world.animals.iter().find(|a| a.ward.is_some()).expect("a ward");
             let line = &old.lines["tg:1"];
@@ -1507,15 +1597,16 @@ mod tests {
         }
         // Cut short it is neither of the two shapes.
         let whole = saved_by_place(&world, false);
-        assert_eq!(World::load(&whole[..whole.len() - 1]).err(), Some(Bad::Broken));
-        assert_eq!(World::load(&[&whole[..], &[0]].concat()).err(), Some(Bad::Broken));
+        assert_eq!(World::of_version_one(&whole[..whole.len() - 1]).err(), Some(Bad::Broken));
+        assert_eq!(World::of_version_one(&[&whole[..], &[0]].concat()).err(), Some(Bad::Broken));
+        assert_eq!(World::of_version_one(&world.save()).err(), Some(Bad::Version), "nor is a save of today one of then");
     }
 
     #[test]
     fn a_save_from_the_first_server_is_read_to_the_letter() {
         // Written by hand, byte by byte, from the structs of the last server that saved by place: were it written by
         // this one, a change to anything in it would be made to both sides and never seen.
-        let world = World::load(include_bytes!("../tests/version1.bin")).expect("a save of version 1");
+        let world = World::of_version_one(include_bytes!("../tests/version1.bin")).expect("a save of version 1");
         assert_eq!((world.number, world.tick, world.time, world.mood, world.stage), (3, 777, 1234.5, 61.5, Stage::Golden));
         let [deer, wolf] = &world.animals[..] else { panic!("{} animals", world.animals.len()) };
         assert_eq!((deer.id, deer.kind, deer.female, deer.age, deer.genes.size), (7, Kind::Deer, true, 300.0, 1.125));
@@ -1689,6 +1780,72 @@ mod tests {
         years(&mut back, 0.2);
         assert!(back.animals.len() > 50);
         assert!(back.animals.iter().any(|a| a.genes.nature != traits::Nature::default()), "the young born since differ");
+    }
+
+    #[test]
+    fn a_save_from_before_the_deck_and_the_gifts_is_read_and_a_spoiled_deck_is_an_empty_one() {
+        let mut world = a_full_world();
+        world.animals[1].genes.gift = gift::Gift::Ember;
+        assert!(!world.deck.cards.is_empty());
+        let saved = world.save();
+        let as_kept = |all: &Any| {
+            let mut out = saved[..6].to_vec();
+            rmp_serde::encode::write_named(&mut out, all).expect("written");
+            out
+        };
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        // Of every animal its gift, and of the world its deck; and the last of two viewers' gifts that may meet, which is
+        // kept under the same name and may be missing too.
+        assert_eq!(take_out(&mut all, &["gift", "deck"]), world.animals.len() + 2);
+        let mut back = World::load(&as_kept(&all)).expect("an older save");
+        assert_eq!((back.counts(), back.time, back.animals[0].ward.clone()), (world.counts(), world.time, world.animals[0].ward.clone()));
+        assert!(back.animals.iter().all(|a| a.genes.gift == gift::Gift::Plain) && back.deck == deck::Deck::default());
+        seconds(&mut back, 30.0);
+        assert!(back.offers().count() > 0, "a card within half a minute");
+        // A deck that makes no sense, and gifts of a later server: the world is whole all the same.
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        if let Any::Fields(Fields(pairs)) = &mut all {
+            for (name, value) in pairs.iter_mut() {
+                match name {
+                    Any::Text(name) if name == "deck" => *value = Any::List((0..40).map(Any::Whole).collect()),
+                    Any::Text(name) if name == "animals" => strange_gifts(value),
+                    _ => {}
+                }
+            }
+        }
+        let back = World::load(&as_kept(&all)).expect("a save with a spoiled deck");
+        assert!(back.deck == deck::Deck::default() && back.animals.iter().all(|a| a.genes.gift == gift::Gift::Plain));
+        assert_eq!((back.counts(), back.animals[0].ward.clone()), (world.counts(), world.animals[0].ward.clone()));
+        // And a server from before both reads what this one saves.
+        #[derive(Deserialize)]
+        struct Genes {
+            coat: [f32; 3],
+        }
+        #[derive(Deserialize)]
+        struct Beast {
+            id: u32,
+            genes: Genes,
+        }
+        #[derive(Deserialize)]
+        struct Earlier {
+            number: u32,
+            animals: Vec<Beast>,
+        }
+        let earlier: Earlier = rmp_serde::from_slice(&saved[6..]).expect("read by an earlier server");
+        assert_eq!((earlier.number, earlier.animals.len()), (world.number, world.animals.len()));
+        assert!(earlier.animals.iter().zip(&world.animals).all(|(was, is)| was.id == is.id && was.genes.coat == is.genes.coat));
+    }
+
+    fn strange_gifts(from: &mut Any) {
+        match from {
+            Any::Fields(Fields(pairs)) => {
+                for (name, value) in pairs {
+                    if matches!(name, Any::Text(name) if name == "gift") { *value = Any::Whole(77) } else { strange_gifts(value) }
+                }
+            }
+            Any::List(list) => list.iter_mut().for_each(strange_gifts),
+            _ => {}
+        }
     }
 
     #[test]
@@ -1921,7 +2078,7 @@ mod tests {
         let old = a_world_of_sectors();
         let by_place = saved_by_place(&old, false);
         let by_name = without_hexes(&old);
-        let mut world = World::load(&by_place).expect("version 1");
+        let mut world = World::of_version_one(&by_place).expect("version 1");
         let named = World::load(&by_name).expect("version 2");
         assert_eq!((saved_by_place(&named, false), &named.hexes), (saved_by_place(&world, false), &world.hexes));
 

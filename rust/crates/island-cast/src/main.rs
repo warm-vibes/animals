@@ -2,6 +2,7 @@
 //!
 //!     island-cast                 the server: the world, its feed, the page, the bot, video
 //!     island-cast poster <dir>    a preview picture and a bot's face
+//!     island-cast renew <a> <b>   a save of version 1, which the server does not take up, written anew as `b`
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
 //! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`;
@@ -123,9 +124,21 @@ fn poster(game: &std::path::Path, out: &std::path::Path) -> Result<(), Box<dyn E
     Ok(())
 }
 
+/// Makes a save of today out of one of version 1. The old file is only read, and no file that is there is written over:
+/// which of the two the server is to go on with is for a person to say.
+fn renew(old: &std::path::Path, new: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let world = island_world::World::of_version_one(&std::fs::read(old)?).map_err(|bad| format!("{}: {bad:?}", old.display()))?;
+    std::io::Write::write_all(&mut std::fs::File::create_new(new)?, &world.save())?;
+    println!("world №{} with {} animals is in {}", world.number, world.animals.len(), new.display());
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let game = PathBuf::from(var("GAME_DIR", "/game"));
+    if let [command, old, new] = args.as_slice() {
+        return if command == "renew" { renew(&PathBuf::from(old), &PathBuf::from(new)) } else { Err(format!("no such command: {command}").into()) };
+    }
     if let [command, out] = args.as_slice() {
         return if command == "poster" { poster(&game, &PathBuf::from(out)) } else { Err(format!("no such command: {command}").into()) };
     }
@@ -146,6 +159,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let (Some(saved), Ok(mut targets)) = (book.get("targets"), hub.targets.write()) {
         *targets = serde_json::from_str(&saved).unwrap_or_default();
     }
+    // Known before the world begins, or it would tell of cards that nobody can see until the first page asks.
+    hub.deck_off.store(book.deck_off(), Ordering::Relaxed);
     if let (Some(saved), Ok(mut prices)) = (book.get("prices"), hub.prices.write()) {
         *prices = prices::read(&saved);
     }
@@ -286,6 +301,21 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_of_version_1_is_written_anew_beside_and_is_not_touched() {
+        let folder = std::env::temp_dir().join(format!("island-renew-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let (old, new) = (folder.join("world.bin"), folder.join("new.bin"));
+        let bytes = include_bytes!("../../island-world/tests/version1.bin");
+        std::fs::write(&old, bytes).expect("written");
+        renew(&old, &new).expect("read");
+        let world = island_world::World::load(&std::fs::read(&new).expect("the new save")).expect("a save of today");
+        assert_eq!((world.number, world.animals.len()), (3, 2));
+        assert_eq!(std::fs::read(&old).expect("the old save"), bytes);
+        assert!(renew(&old, &new).is_err() && renew(&new, &folder.join("b")).is_err(), "nothing is written over, and a save of today is not one of then");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn a_server_that_follows_is_given_nothing_to_deal_with_money_by() {
