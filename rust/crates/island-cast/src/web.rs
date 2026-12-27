@@ -64,7 +64,11 @@ const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 const MANY_BILLS: &str = "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут";
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 8] = ["assets/app.js", "assets/door.js", "assets/desk.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/island_web.js", "assets/island_web_bg.wasm"];
+const PAGE: [&str; 27] = [
+    "assets/app.js", "assets/core.js", "assets/stage.js", "assets/pixel.js", "assets/view.js", "assets/feed.js", "assets/sound.js", "assets/tg.js", "assets/door.js", "assets/sheet.js",
+    "assets/hud.js", "assets/animal.js", "assets/camera.js", "assets/deck.js", "assets/impact.js", "assets/offers.js", "assets/auction.js", "assets/patrons.js", "assets/admin.js",
+    "assets/arrive.js", "assets/desk.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
+];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
 const ASKS: [&str; 11] = ["me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
@@ -123,6 +127,7 @@ fn kind_of(path: &Path) -> &'static str {
         Some("wasm") => "application/wasm",
         Some("png") => "image/png",
         Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
         Some("json") => "application/json",
         _ => "application/octet-stream",
     }
@@ -436,7 +441,7 @@ async fn now(State(app): State<Arc<App>>) -> Response {
     body["tv"] = json!(app.tv_live());
     // For a server that follows this one to make the video: whether a player here has asked for it of late.
     body["tv_want"] = json!(unix().saturating_sub(app.hub.tv_wanted.load(Ordering::Relaxed)) < 90);
-    body["kinds"] = json!(Kind::ALL.map(|k| json!({"art": k.life().art, "one": k.life().one, "many": k.life().many})));
+    body["kinds"] = json!(Kind::ALL.map(|k| json!({"art": k.life().art, "one": k.life().one, "many": k.life().many, "of_many": k.life().of_many})));
     ([(header::CACHE_CONTROL, "public, max-age=1")], Json(body)).into_response()
 }
 

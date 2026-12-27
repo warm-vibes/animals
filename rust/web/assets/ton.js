@@ -3,6 +3,8 @@
 // browsers that forget what a script wrote), and the key opens what they sent and have not spent. The server names an
 // order's code, the wallet sends it as the transfer's comment.
 
+import { openSheet, shutSheet } from './sheet.js'
+
 const kept = { get(k) { try { return localStorage.getItem(k) || '' } catch (_) { return '' } }, set(k, v) { try { localStorage.setItem(k, v) } catch (_) {} } }
 let key = kept.get('purse'), watched = 0
 const number = () => [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('')
@@ -26,7 +28,6 @@ async function post(what, body) {
   } catch (_) { return { error: 'Нет связи, попробуй ещё раз', lost: true } }
 }
 
-function open(sheet, box) { sheet.replaceChildren(box); sheet.hidden = false; sheet.onclick = e => { if (e.target === sheet) sheet.hidden = true } }
 async function copy(text, toast) {
   try { await navigator.clipboard.writeText(text); toast('Скопировано') } catch (_) { toast('Не скопировалось. Выдели и скопируй сам') }
 }
@@ -56,7 +57,7 @@ const wishes = new Map()
 
 // The first sheet: the price, what is in credit, and the name the island will say. `item` is one of the menu's,
 // `kind` a kind's number or -1.
-export async function openTon(sheet, state, item, kind, toast) {
+export async function openTon(state, item, kind, toast) {
   const price = state.ton[item.id], box = make('div'), has = make('p'), name = make('input'), go = make('button', 'Дальше', 'go'), wish = `${item.id}:${kind}`
   const holds = purse => {
     const some = +purse.credit > 0
@@ -75,10 +76,10 @@ export async function openTon(sheet, state, item, kind, toast) {
     go.disabled = false
     if (!r.lost) wishes.delete(wish)
     if (r.error || !(r.paid || r.code)) return toast(r.error || 'Сейчас крипту не принимаем')
-    if (r.paid) { sheet.hidden = true; return toast('Принято. Смотри на остров') }
-    transfer(sheet, item.label, r, toast)
+    if (r.paid) { shutSheet(); return toast('Принято. Смотри на остров') }
+    transfer(item.label, r, toast)
   }
-  open(sheet, box)
+  openSheet(box, 'Крипта')
   // Asked also with no key here: the cookie may have it still.
   const had = key, purse = await post('purse', {})
   if (key !== had) mine.show()
@@ -87,7 +88,7 @@ export async function openTon(sheet, state, item, kind, toast) {
 
 // The second: whom to send to, how much, and the comment, with the state of the transfer below. `now` is how the
 // order stands, when that is known already.
-function transfer(sheet, label, bill, toast, now) {
+function transfer(label, bill, toast, now) {
   const box = make('div'), title = make('h2'), note = make('p'), figure = make('figure', '', 'qr'), code = make('img'), wallet = make('a', 'Открыть кошелёк', 'go'), rows = make('div', '', 'copies'), how = make('p', '', 'how'), safe = make('div', '', 'copies')
   code.alt = 'QR-код перевода'; figure.append(code, make('figcaption', 'Наведи камеру кошелька'))
   let shows = ''
@@ -104,7 +105,7 @@ function transfer(sheet, label, bill, toast, now) {
   box.append(title, note, figure, wallet, rows, how, make('p', RULE, 'rule'), safe)
   // A wallet takes the donor away, and the phone may close the page behind it: opened again, it goes on from here.
   kept.set('bill', JSON.stringify({ code: bill.code, label }))
-  show(bill); open(sheet, box)
+  show(bill); openSheet(box, 'Крипта')
   const tell = r => {
     if (r.order === 'wait') {
       if (+r.got) show(r.bill)
@@ -113,7 +114,7 @@ function transfer(sheet, label, bill, toast, now) {
     else if (r.order === 'paid') how.textContent = 'Перевод пришёл. Остров отвечает…'
     else if (r.order === 'late') how.textContent = +r.got ? 'Счёт закрыт. Всё, что пришло, ждёт тебя в запасе.' : 'Счёт закрыт. Открой силу ещё раз, и будет новый.'
     else {
-      if (box.isConnected) sheet.hidden = true
+      if (box.isConnected) shutSheet()
       settled(r, toast)
     }
   }
@@ -139,14 +140,14 @@ async function follow(code, tell) {
 }
 
 // The page opens anew with a transfer under way: its sheet is there again, and what came of it is told.
-export async function resumeTon(sheet, toast) {
+export async function resumeTon(toast) {
   let bill = null
   try { bill = JSON.parse(kept.get('bill') || 'null') } catch (_) { /* not ours */ }
   if (!bill || !bill.code || inTelegram()) return
   const r = await post('purse', { code: bill.code })
   if (r.error) return
   if (!going(r)) { kept.set('bill', ''); if (r.order && r.order !== 'late') settled(r, toast); return }
-  if (r.order !== 'paid') return transfer(sheet, bill.label, r.bill, toast, r)
+  if (r.order !== 'paid') return transfer(bill.label, r.bill, toast, r)
   toast('Перевод пришёл. Остров отвечает…')
   follow(bill.code, r => { if (!going(r)) settled(r, toast) })
 }

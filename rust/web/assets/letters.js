@@ -15,7 +15,7 @@ export function startLetters(tg, post, toast, ask) {
   function offer(moment) {
     open = true; later()
     const card = document.createElement('div'), text = document.createElement('div'), small = document.createElement('small'), yes = document.createElement('button'), no = document.createElement('button')
-    card.className = 'card letters'; text.textContent = moment; small.textContent = 'Написать тебе вечером, что было дальше?'
+    card.className = 'asks'; text.textContent = moment; small.textContent = 'Написать тебе вечером, что было дальше?'
     yes.textContent = 'Да'; no.textContent = 'Потом'; no.className = 'no'
     const shut = () => { card.remove(); open = false }
     no.onclick = shut
