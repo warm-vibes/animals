@@ -5,7 +5,7 @@ use island_core::Rng;
 use serde::{Deserialize, Serialize};
 
 const SPELL: f64 = 40.0;
-const DAY: f64 = 120.0;
+pub const DAY: f64 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Spell {
@@ -37,6 +37,8 @@ pub struct Rates {
     pub births: f32,
     /// Harmony the weather itself takes away.
     pub gloom: f32,
+    /// How cold it is: 0 but in a winter and a frost.
+    pub cold: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,11 +48,16 @@ pub struct Sky {
     /// The lakes: -1 dry, 0 as usual, 1 full.
     pub level: f32,
     pub forces: Vec<(Force, f64)>,
+    /// How far the lakes stray in a year of high water or of low, and how far such years have shifted them for good.
+    #[serde(default)]
+    pub tide: f32,
+    #[serde(default)]
+    pub bed: f32,
 }
 
 impl Default for Sky {
     fn default() -> Self {
-        Self { spell: Spell::Clear, spell_until: 0.0, level: 0.1, forces: Vec::new() }
+        Self { spell: Spell::Clear, spell_until: 0.0, level: 0.1, forces: Vec::new(), tide: 0.0, bed: 0.0 }
     }
 }
 
@@ -112,6 +119,9 @@ impl Sky {
                 Spell::Heat => -0.3,
                 _ => 0.0,
             };
+        if self.tide != 0.0 || self.bed != 0.0 {
+            towards = (towards + self.tide + self.bed).clamp(-0.8, 0.85);
+        }
         if self.has(Force::Drought) {
             towards = -1.0;
         } else if self.has(Force::Rain) {
@@ -146,6 +156,7 @@ impl Sky {
             fire: [0.9, 1.25, 1.0, 0.35][season as usize],
             births: [1.3, 1.0, 0.5, 0.0][season as usize],
             gloom: 0.0,
+            cold: if season == 3 { 0.15 } else { 0.0 },
         };
         match self.spell {
             Spell::Rain => (r.growth, r.fire) = (r.growth * 1.3, r.fire * 0.25),
@@ -153,12 +164,16 @@ impl Sky {
             Spell::Snow => r.fire *= 0.5,
             Spell::Clear | Spell::Fog => {}
         }
+        if self.tide != 0.0 {
+            // High water keeps the grass green and fire down; low water the other way.
+            (r.growth, r.fire) = (r.growth * (1.0 + 0.3 * self.tide), r.fire * (1.0 - 0.6 * self.tide));
+        }
         for (force, _) in &self.forces {
             match force {
                 Force::Rain => (r.growth, r.fire) = (r.growth * 1.5, 0.02),
                 Force::Bloom => r.growth *= 4.5,
                 Force::Drought => (r.growth, r.wilt, r.thirst, r.fire, r.gloom) = (r.growth * 0.15, 0.0022, 1.8, r.fire * 2.2, r.gloom + 12.0),
-                Force::Frost => (r.metabolism, r.growth, r.births, r.gloom) = (r.metabolism * 2.6, r.growth * 0.2, 0.0, r.gloom + 12.0),
+                Force::Frost => (r.metabolism, r.growth, r.births, r.gloom, r.cold) = (r.metabolism * 2.6, r.growth * 0.2, 0.0, r.gloom + 12.0, 1.0),
             }
         }
         r

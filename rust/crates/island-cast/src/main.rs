@@ -4,7 +4,8 @@
 //!     island-cast poster <dir>    a preview picture and a bot's face
 //!
 //! From the environment: `DATA_DIR` (where the world, the orders and the video's pieces are kept), `GAME_DIR`
-//! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`.
+//! (the game's folder: its pictures and `rust/web`), `PORT`, `BOT_TOKEN`, `ADMIN_IDS`, `PUBLIC_ORIGIN`;
+//! and `OMENS_OFF`, the world's rare events that are not to happen, by name with commas between (`fate::Omen`).
 //!
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`

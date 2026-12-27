@@ -29,7 +29,7 @@
 
 use crate::art;
 use crate::hub::Hub;
-use island_core::feed::Said;
+use island_core::feed::{Said, HEARD};
 use island_draw::hud::{self, Words};
 use island_draw::scene::Art;
 use island_draw::text::Pen;
@@ -650,14 +650,16 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &str, private: 
                     }
                     words.caption = Some((text, seconds));
                 }
-                Said::News { text, tone, .. } => {
-                    music.sting(match tone.as_str() {
-                        "good" => Sting::Good,
-                        "gold" => Sting::Gold,
-                        "hell" => Sting::Hell,
-                        "bad" => Sting::Ill,
-                        _ => Sting::Born,
-                    });
+                Said::News { text, tone, ring, .. } => {
+                    if ring >= HEARD {
+                        music.sting(match tone.as_str() {
+                            "good" => Sting::Good,
+                            "gold" => Sting::Gold,
+                            "hell" => Sting::Hell,
+                            "bad" => Sting::Ill,
+                            _ => Sting::Born,
+                        });
+                    }
                     words.news = Some((text, tone, 6.0));
                 }
             }
@@ -902,7 +904,7 @@ mod tests {
             seed: 5,
             number,
             shots: vec![shot(0.0), shot(1.0)],
-            said: vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into() }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }],
+            said: vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2 }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }],
             flashes: vec![(0.7, 0.0, 0.0)],
             ..Beat::default()
         };

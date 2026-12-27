@@ -71,7 +71,14 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
         _ => "гармония",
     };
     let season = SEASONS[usize::from(line.sky.season.min(3))];
-    let about = format!("{state} {:.0}%  ·  {season}, год {}  ·  мир №{}", line.mood, line.sky.year, line.number);
+    let mut about = format!("{state} {:.0}%  ·  {season}, год {}  ·  мир №{}", line.mood, line.sky.year, line.number);
+    if let Some(breed) = line.breeds.first() {
+        // The largest breed stands beside the counts where there is room for it.
+        let longer = format!("{about}  ·  {breed}");
+        if (pen.width(&longer, size(20.0)) as i32) < w - px(24.0) {
+            about = longer;
+        }
+    }
     pen.middle(frame, &about, w as f32 / 2.0, top as f32 + 40.0 * s, size(20.0), [255; 4], 2);
     if let Some((text, tone, _)) = &words.news {
         let (back, ink) = match tone.as_str() {

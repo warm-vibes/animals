@@ -2,8 +2,8 @@
 //! page fetches the feed and hands it here; this draws each frame into its own memory, which the page puts on a
 //! canvas, and makes the sound the page plays. A viewer may follow the world's camera or go where they like.
 
-use island_core::feed::{Beat, Patch, Said};
-use island_core::{Kind, Land, Sector, Vec2, SECTOR};
+use island_core::feed::{Beat, Patch, Said, FELT, HEARD};
+use island_core::{Kind, Land, Mark, Sector, Sort, Vec2, HEX, HEX_INNER, SECTOR};
 use island_draw::ground::Paint;
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
@@ -30,7 +30,8 @@ struct Told {
     /// Seconds of the feed ahead of the picture.
     ahead: f32,
     labels: Vec<serde_json::Value>,
-    /// What is due to be said: `["cap", text, seconds]` or `["news", text, tone]`.
+    /// What is due to be said: `["cap", text, seconds]`, `["news", text, tone]`, or `["line", text, tone]` for news
+    /// no phone is shaken for.
     said: Vec<(String, String, String)>,
     /// The camera is the viewer's own.
     free: bool,
@@ -140,7 +141,7 @@ impl Viewer {
         if !self.placed || self.scene.ground.seed() != self.line.seed {
             return 0;
         }
-        let paint = Paint::new(&self.line.fields, &self.line.open, &self.line.sky);
+        let paint = Paint::new(&self.line.fields, &self.line.hexes, &self.line.sky, self.head);
         self.scene.ground.prepare((self.frame.w, self.frame.h), self.view, &paint, tiles.clamp(1, TILES))
     }
 
@@ -242,15 +243,17 @@ impl Viewer {
         for one in caption.into_iter().chain(said) {
             match one {
                 Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
-                Said::News { text, tone, .. } => {
-                    self.music.sting(match tone.as_str() {
-                        "good" => Sting::Good,
-                        "gold" => Sting::Gold,
-                        "hell" => Sting::Hell,
-                        "bad" => Sting::Ill,
-                        _ => Sting::Born,
-                    });
-                    told.said.push(("news".to_owned(), text, tone));
+                Said::News { text, tone, ring, .. } => {
+                    if ring >= HEARD {
+                        self.music.sting(match tone.as_str() {
+                            "good" => Sting::Good,
+                            "gold" => Sting::Gold,
+                            "hell" => Sting::Hell,
+                            "bad" => Sting::Ill,
+                            _ => Sting::Born,
+                        });
+                    }
+                    told.said.push((if ring >= FELT { "news" } else { "line" }.to_owned(), text, tone));
                 }
             }
         }
@@ -301,7 +304,8 @@ impl Viewer {
         self.frame.bytes().len()
     }
 
-    /// The animal under a tap, as JSON: its number, name, kind and who cares for it; nothing when none is near.
+    /// The animal under a tap, as JSON: its number, name, kind, who cares for it, which generation of their line it
+    /// is and its state; nothing when none is near. The rest of its life is at `/api/life/<id>`.
     #[must_use]
     pub fn tap(&self, x: f32, y: f32) -> String {
         let reach = (self.frame.w.min(self.frame.h) as f32 * 0.06).max(24.0);
@@ -312,7 +316,25 @@ impl Viewer {
         let Some((id, _)) = near else { return String::new() };
         let Some(card) = self.line.who.get(&id) else { return String::new() };
         let kind = Kind::of(usize::from(card.kind)).map_or("", |k| k.life().one);
-        serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward}).to_string()
+        serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward, "line": card.line, "state": card.state}).to_string()
+    }
+
+    /// What hidden thing a place on the screen may be, as the body of the page's `find`: the one that shines on a
+    /// winter's night by its number, or the place of the glade. Empty for all the rest: the server is asked only then.
+    /// Others may shine too, and nothing here tells them from it: the server knows.
+    pub fn secret(&self, x: f32, y: f32) -> String {
+        if self.view.k < FAR {
+            return String::new();
+        }
+        let tapped = Vec2::new(x, y);
+        let shines = |id: &u32| self.line.who.get(id).is_some_and(|card| card.mark == Mark::Glowing as u8);
+        if let Some((id, ..)) = self.drawn.animals.iter().find(|(id, at, half)| at.distance(tapped) < half.max(24.0) && shines(id)) {
+            return serde_json::json!({"id": id}).to_string();
+        }
+        let place = self.view.world(tapped);
+        let sites = self.line.fields.values().flat_map(island_draw::sites::told);
+        let glade = sites.into_iter().find(|site| site.what == Sort::Glade && site.at.distance(place) < Sort::Glade.reach());
+        glade.map_or_else(String::new, |_| serde_json::json!({"x": place.x.round(), "y": place.y.round()}).to_string())
     }
 
     /// The viewer drags the world by so many pixels, or draws it nearer by `nearer` (1 for neither) about the
@@ -329,10 +351,10 @@ impl Viewer {
         self.free = Some((if self.in_reach(to) { to } else { at }, to_zoom));
     }
 
-    /// Not far into the mist: a sector open, or one beside an open one.
+    /// Not far into the mist: a hex open, or one beside an open one.
     fn in_reach(&self, at: Vec2) -> bool {
-        let (open, (sx, sy)) = (&self.line.open, Land::sector_of(at));
-        open.is_empty() || (-1..=1).any(|a| (-1..=1).any(|b| open.contains(&(sx + a, sy + b))))
+        let (open, hex) = (&self.line.hexes, Land::hex_of(at));
+        open.is_empty() || open.contains_key(&hex) || Land::hexes_beside(hex).iter().any(|next| open.contains_key(next))
     }
 
     /// Where the viewer's own camera will be, first of all, and where it is: the end of its flight, or a little
@@ -380,17 +402,17 @@ impl Viewer {
     fn widest(&self) -> f32 {
         let (w, h) = (self.frame.w as f32, self.frame.h as f32);
         let across = if w > h { 1600.0 } else { 780.0 };
-        let (_, sectors) = self.spread();
-        let fit = (across / (sectors.x * SECTOR * 1.12)).min(across * h / (w * sectors.y * SECTOR * 1.12));
+        let (_, size) = self.spread();
+        let fit = (across / (size.x * 1.12)).min(across * h / (w * size.y * 1.12));
         fit.clamp(0.012, 0.2)
     }
 
-    /// The middle of the open land, and how many sectors it is across and down.
+    /// The middle of the open land, and how far it is across and down, in world units.
     fn spread(&self) -> (Vec2, Vec2) {
-        let open = &self.line.open;
-        let ends = |f: fn(&Sector) -> i32| (open.iter().map(f).min().unwrap_or(0), open.iter().map(f).max().unwrap_or(0));
-        let ((left, right), (top, bottom)) = (ends(|s| s.0), ends(|s| s.1));
-        (Vec2::new((left + right + 1) as f32, (top + bottom + 1) as f32) * SECTOR / 2.0, Vec2::new((right - left + 1) as f32, (bottom - top + 1) as f32))
+        let mut middles = self.line.hexes.keys().map(|hex| Land::hex_middle(*hex));
+        let first = middles.next().unwrap_or_default();
+        let (least, most) = middles.fold((first, first), |(least, most), middle| (least.min(middle), most.max(middle)));
+        ((least + most) / 2.0, most - least + 2.0 * Vec2::new(HEX_INNER, HEX))
     }
 
     fn fly(&mut self, to: Vec2, zoom: f32) {
@@ -518,7 +540,7 @@ mod tests {
 
     fn stretch(n: u64) -> String {
         let shot = |at: f32| Shot { at, x: 1500.0, y: 1500.0, zoom: 1.0, cut: false };
-        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into() }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
+        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2 }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
         serde_json::to_string(&Beat { n, long: 2.0, seed: 5, number: 1, shots: vec![shot(0.0), shot(1.0)], said, ..Beat::default() }).expect("a beat")
     }
 

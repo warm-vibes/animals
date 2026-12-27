@@ -138,7 +138,8 @@ function say(kind, text, extra) {
   if (kind === 'cap') { const c = $('caption'); c.textContent = text; c.hidden = !text || !$('card').hidden; clearTimeout(capTimer); capTimer = setTimeout(() => c.hidden = true, 1000 * Math.max(4, +extra)); return }
   const b = $('banner'); b.hidden = true; void b.offsetWidth; b.textContent = text; b.className = 'banner ' + extra; b.hidden = false
   clearTimeout(banTimer); banTimer = setTimeout(() => b.hidden = true, 6000)
-  if (tg && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
+  // 'line' is the island's own story: it is shown, and no phone shakes for it every half a minute.
+  if (tg && kind !== 'line' && extra !== 'plain') tg.HapticFeedback.notificationOccurred(extra === 'good' || extra === 'gold' ? 'success' : 'warning')
 }
 function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, Math.max(3400, text.length * 70)) }
 
@@ -153,7 +154,7 @@ function showState() {
   ;[...$('counts').children].forEach((b, n) => { const c = state.counts[n]; b.children[1].textContent = c; b.classList.toggle('low', c < 6); b.classList.toggle('mine', team === n) })
   const mood = $('mood'); mood.className = 'mood' + (state.stage === 1 ? ' gold' : state.stage === 2 ? ' hell' : '')
   mood.children[0].style.width = `${state.mood}%`; mood.children[1].textContent = state.stage === 1 ? 'ЗОЛОТОЙ ВЕК' : state.stage === 2 ? 'АД' : `гармония ${state.mood}%`
-  $('sky').textContent = `${SEASON[state.season]}, год ${state.year} · мир №${state.number}` + (state.watching > 1 ? ` · смотрят ${state.watching}` : '')
+  $('sky').textContent = `${SEASON[state.season]}, год ${state.year} · ${state.breeds && state.breeds.length && Date.now() % 16000 < 8000 ? state.breeds[0] : `мир №${state.number}`}` + (state.watching > 1 ? ` · смотрят ${state.watching}` : '')
   const box = $('vote'), v = state.vote, key = v ? v[1].map(c => c[0]).join() : ''
   if (key !== voteKey) { voteKey = key; voted = -1; box.replaceChildren(...(v ? v[1] : []).map(([name], n) => { const b = document.createElement('button')
     b.append(name, document.createElement('b')); b.onclick = async () => { if (await ask('vote', { choice: n })) { voted = n; showState() } }; return b })) }
@@ -272,6 +273,9 @@ function tap(e) {
   // From far off a tap flies down to a herd; twice in one place draws the world nearer.
   if (viewer.descend(e.clientX * scale, e.clientY * scale)) return fill()
   if (twice) { $('card').hidden = true; viewer.nearer(e.clientX * scale, e.clientY * scale); return fill() }
+  // Something hidden may be there: the server says what, and whether this viewer is the first to find it.
+  const secret = viewer.secret?.(e.clientX * scale, e.clientY * scale)
+  if (secret) post('find', JSON.parse(secret)).then(r => { if (r.ok) toast(r.text) }).catch(() => {})
   const found = viewer.tap(e.clientX * scale, e.clientY * scale), card = $('card'); card.hidden = !found; if (!found) return
   const a = JSON.parse(found), box = document.createElement('div'), small = document.createElement('small'), b = document.createElement('button')
   $('caption').hidden = true; box.textContent = a.name; small.textContent = a.kind + (a.ward ? `, опекает ${a.ward}` : ''); box.append(small); card.replaceChildren(box)
@@ -284,6 +288,6 @@ if (tg) {
   post('me', {}).then(r => { me = r; if (r.error && !real) toast(r.error); if (r.admin) { const b = document.createElement('button'); b.textContent = '📡'; b.setAttribute('aria-label', 'Эфир'); b.onclick = openStreams; document.querySelector('.side').append(b) } })
 }
 const myId = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24)
-const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId }) }).catch(() => {}) }
+const beat = () => { if (!document.hidden) fetch('/api/here', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: myId, init: tg ? tg.initData : '' }) }).catch(() => {}) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { next = 0; last = performance.now(); readNow(); beat() } })
 readNow(); setInterval(() => document.hidden || readNow(), 2000); beat(); setInterval(beat, 25000); feed(); requestAnimationFrame(draw)

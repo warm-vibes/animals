@@ -2,13 +2,14 @@
 //! in the order of their feet, the sky over them.
 
 use crate::frame::{Frame, Picture};
-use crate::ground::{Ground, Paint};
+use crate::ground::{Ground, Paint, LIFT};
+use crate::sites;
 use crate::timeline::{curve, Herd, Spot, Timeline};
-use crate::weather;
-use island_core::feed::{EATING, HURRYING, RESTING};
+use crate::{omens, weather};
+use island_core::feed::{Dress, EATING, HURRYING, RESTING};
 use island_core::land::Prop;
 use island_core::rng::{mix, unit};
-use island_core::{Kind, Land, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
+use island_core::{Kind, Land, Mark, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use std::collections::HashMap;
 
 /// World units in a pixel of the game's art, and the side of an animal's frame in its sheet.
@@ -47,6 +48,9 @@ const FIGURES: [&[[u8; 4]]; 5] = [
 const EDGE: [u8; 3] = [24, 18, 12];
 /// A picture of the scenery sheet: its size, and how many stand in a row.
 const PROP: (usize, usize, usize) = (52, 66, 8);
+/// The first so many pictures are trees, and so many rows of one are its crown.
+const TREES: usize = 8;
+const CROWN: usize = 48;
 
 /// The game's own pictures: each kind's sheet and its body's, the shadow, the scenery.
 pub struct Art {
@@ -83,6 +87,20 @@ impl View {
     pub fn world(&self, screen: Vec2) -> Vec2 {
         Vec2::new(screen.x / self.k + self.left, screen.y / self.k + self.top)
     }
+}
+
+/// A picture of the scenery with its foot where it stands, each of its colours multiplied by `tint` over 256, and
+/// `alpha` of it to be seen, of 255.
+fn stand(frame: &mut Frame, view: View, art: &Art, prop: Prop, tint: [u32; 3], alpha: u32) {
+    let (w, h) = (PROP.0 as f32 * prop.scale * ART * view.k, PROP.1 as f32 * prop.scale * ART * view.k);
+    let foot = view.place(prop.at);
+    let picture = usize::from(prop.picture);
+    let (left, top) = (picture % PROP.2 * PROP.0, picture / PROP.2 * PROP.1);
+    // Of a tree in another colour only the crown is so: its trunk and the earth at its foot are as they are.
+    let crown = if picture < TREES && tint != [256; 3] { CROWN } else { PROP.1 };
+    let part = h * crown as f32 / PROP.1 as f32;
+    frame.draw_tinted(&art.props, [left, top, PROP.0, crown], [foot.x - w / 2.0, foot.y - h, w, part], alpha, tint);
+    frame.draw(&art.props, [left, top + crown, PROP.0, PROP.1 - crown], [foot.x - w / 2.0, foot.y - h + part, w, h - part], alpha);
 }
 
 /// A name to write over an animal, and where; `ward` is who cares for it.
@@ -148,8 +166,10 @@ enum Moving {
 }
 
 enum Thing {
-    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3] },
+    Animal { id: u32, at: Vec2, row: usize, column: usize, kind: usize, size: f32, tint: [u32; 3], aura: [u8; 3], fresh: bool, trail: usize, dress: Dress, shape: [f32; 2] },
     Prop(Prop),
+    /// A picture of the scenery in another colour: what has come up since the world began.
+    Grown(Prop, [u32; 3]),
     Fire(Vec2, u64),
 }
 
@@ -184,14 +204,19 @@ impl Scene {
         self.clock += f64::from(seconds);
         self.flash = (self.flash - seconds * 1.6).max(0.0);
         let far = view.k < FAR;
-        let paint = Paint::new(&line.fields, &line.open, &line.sky);
+        let paint = Paint::new(&line.fields, &line.hexes, &line.sky, head);
         let mut drawn = Drawn { painted: self.ground.draw(frame, view, &paint, tiles), ..Drawn::default() };
         // How far the animals themselves have come in, of 1, and the trees: neither leaps into sight.
         let come = ((view.k / FAR - 1.0) / (MEET - 1.0)).clamp(0.0, 1.0);
         let wooded = alpha((view.k / BARE - 1.0) * 2.0);
         let (right, bottom) = (view.left + frame.w as f32 / view.k, view.top + frame.h as f32 / view.k);
         let inside = |p: Vec2, by: f32| p.x > view.left - by && p.x < right + by && p.y > view.top - by && p.y < bottom + by;
+        // Trees stand out of the mist as it lifts.
+        let clear = |p: Vec2| line.hexes.get(&Land::hex_of(p)).is_some_and(|opened| head >= opened + LIFT * 0.4);
         let mut things: Vec<(f32, Thing)> = Vec::new();
+        if !far {
+            sites::paths(frame, view, &line.fields);
+        }
         let land = Land { seed: line.seed };
         for sx in (view.left / SECTOR).floor() as i32..=(right / SECTOR).floor() as i32 {
             for sy in (view.top / SECTOR).floor() as i32..=((bottom + 400.0) / SECTOR).floor() as i32 {
@@ -200,11 +225,15 @@ impl Scene {
                     continue;
                 }
                 if view.k >= BARE {
-                    for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0)) {
+                    for prop in self.props.entry(sector).or_insert_with(|| land.props(sector)).iter().filter(|p| inside(p.at, 260.0) && clear(p.at)) {
                         things.push((prop.at.y, Thing::Prop(*prop)));
                     }
                 }
                 let Some(field) = line.fields.get(&sector) else { continue };
+                for site in sites::told(field).filter(|site| view.k >= BARE && inside(site.at, sites::WIDE) && clear(site.at)) {
+                    sites::lying(frame, view, site);
+                    things.extend(sites::standing(site).into_iter().map(|(prop, tint)| (prop.at.y, Thing::Grown(prop, tint))));
+                }
                 for body in field.bodies.as_chunks::<4>().0 {
                     let (Some(kind), Ok(stage)) = (Kind::of(body[2] as usize), usize::try_from(body[3])) else { continue };
                     let side = SIDE as f32 * kind.life().scale * ART * view.k;
@@ -237,10 +266,17 @@ impl Scene {
                 Moving::Eat => (12, gait.phase as usize % 4),
                 Moving::Stand => (0, gait.phase as usize % 4),
             };
-            let tint = if card.sick { [150, 256, 150] } else { card.coat.map(|c| u32::from(c) * 256 / 100) };
+            let tint = if card.sick { [150, 256, 150] } else { Mark::of(card.mark).tint(kind).unwrap_or_else(|| card.coat.map(|c| u32::from(c) * 256 / 100)) };
+            // The swift leave their own likeness behind them as they go, two of it at a run.
+            let trail = match moving {
+                _ if card.mark != Mark::Swift as u8 => 0,
+                Moving::Run => 2,
+                Moving::Walk => 1,
+                Moving::Eat | Moving::Stand => 0,
+            };
             let size = f32::from(card.size) / 100.0;
-            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint }));
-            if !card.ward.is_empty() || line.follow == Some(id) {
+            things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint, aura: card.aura, fresh: card.fresh, trail, dress: card.dress, shape: Mark::of(card.mark).shape() }));
+            if !card.ward.is_empty() || card.noted || line.follow == Some(id) {
                 let above = SIDE as f32 * life.scale * ART * size * 0.5;
                 drawn.labels.push(Label { id, at: view.place(at - Vec2::new(0.0, above)), name: card.name.clone(), ward: card.ward.clone() });
             }
@@ -248,20 +284,27 @@ impl Scene {
         things.sort_by(|a, b| a.0.total_cmp(&b.0));
         // How much of an animal's own picture is seen, and how much of the figure that stands for it from afar.
         let pictured = |side: f32| ((side - FIGURE.0) / (FIGURE.1 - FIGURE.0)).clamp(0.0, 1.0);
+        let mut shining = Vec::new();
         for (_, thing) in &things {
-            if let Thing::Animal { at, kind, size, .. } = thing {
+            if let Thing::Animal { id, at, kind, size, aura, .. } = thing {
                 let scale = Kind::ALL[*kind].life().scale * ART * size * view.k;
-                let seen = pictured(SIDE as f32 * scale);
-                if seen <= 0.0 {
-                    continue;
+                let foot = view.place(*at + Vec2::new(0.0, 9.0 * ART * Kind::ALL[*kind].life().scale * size));
+                // The light of a rare one is seen under its figure too: from afar nothing else tells it from the rest.
+                if *aura == Mark::Glowing.aura() {
+                    shining.push((foot, scale, *id));
                 }
-                let foot = view.place(*at + Vec2::new(0.0, 9.0 * ART * Kind::ALL[*kind].life().scale));
-                frame.draw(&art.shadow, [0, 0, art.shadow.w, art.shadow.h], [foot.x - 9.6 * scale, foot.y - 4.8 * scale, 19.2 * scale, 9.6 * scale], alpha(seen) / 2);
+                if *aura != [0; 3] {
+                    self.halo(frame, foot, scale, *aura, *id, come);
+                }
+                let seen = pictured(SIDE as f32 * scale);
+                if seen > 0.0 {
+                    frame.draw(&art.shadow, [0, 0, art.shadow.w, art.shadow.h], [foot.x - 9.6 * scale, foot.y - 4.8 * scale, 19.2 * scale, 9.6 * scale], alpha(seen) / 2);
+                }
             }
         }
         for (_, thing) in things {
             match thing {
-                Thing::Animal { id, at, row, column, kind, size, tint } => {
+                Thing::Animal { id, at, row, column, kind, size, tint, fresh, trail, dress, shape, .. } => {
                     let side = SIDE as f32 * Kind::ALL[kind].life().scale * ART * size * view.k;
                     let middle = view.place(at);
                     let seen = pictured(side);
@@ -272,16 +315,31 @@ impl Scene {
                         figure(frame, middle - Vec2::new(0.0, step), small, kind, matches!(row % 4, 0 | 3), tint, come * (2.0 - 2.0 * seen));
                     }
                     if seen > 0.0 {
-                        frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [middle.x - side / 2.0, middle.y - side / 2.0, side, side], alpha(seen), tint);
+                        let share = |most: u32| most * alpha(seen) / 255;
+                        // Long legs lift it off its feet: they stay where they are.
+                        let (wide, tall) = (side * shape[0], side * shape[1]);
+                        let (left, top) = (middle.x - wide / 2.0, middle.y + side * 0.4 - tall * 0.9);
+                        for back in (1..=trail).rev() {
+                            // The sheet's rows go by fours, one a way: down, up, left, right.
+                            let ahead = [Vec2::Y, Vec2::NEG_Y, Vec2::NEG_X, Vec2::X][row % 4];
+                            let behind = ahead * (side * 0.16 * back as f32);
+                            frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [left - behind.x, top - behind.y, wide, tall], share(130) / back as u32, tint);
+                        }
+                        frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE, SIDE, SIDE], [left, top, wide, tall], share(255), tint);
+                        // The marking of its breed, over the same picture.
+                        if let Some((from, rows, dye)) = sites::marking(dress, Kind::ALL[kind]) {
+                            let row_tall = tall / SIDE as f32;
+                            let at = [left, top + from as f32 * row_tall, wide, rows as f32 * row_tall];
+                            frame.draw_tinted(&art.animals[kind], [column * SIDE, row * SIDE + from, SIDE, rows], at, share(200), dye);
+                        }
                     }
                     drawn.animals.push((id, middle, side / 2.0));
+                    if fresh {
+                        self.sparkle(frame, middle - Vec2::new(0.0, side * 0.45), side, id);
+                    }
                 }
-                Thing::Prop(prop) => {
-                    let (w, h) = (PROP.0 as f32 * prop.scale * ART * view.k, PROP.1 as f32 * prop.scale * ART * view.k);
-                    let foot = view.place(prop.at);
-                    let picture = usize::from(prop.picture);
-                    frame.draw(&art.props, [picture % PROP.2 * PROP.0, picture / PROP.2 * PROP.1, PROP.0, PROP.1], [foot.x - w / 2.0, foot.y - h, w, h], wooded);
-                }
+                Thing::Prop(prop) => stand(frame, view, art, prop, [256; 3], wooded),
+                Thing::Grown(prop, tint) => stand(frame, view, art, prop, tint, wooded),
                 Thing::Fire(at, seed) => self.flame(frame, view.place(at), view.k, seed),
             }
         }
@@ -289,6 +347,13 @@ impl Scene {
             self.herds(frame, line.herds(head), view, art, 1.0 - come, &mut drawn);
         }
         weather::over(frame, &line.sky, line.stage, self.clock, self.flash);
+        omens::over(frame, &line.sky, self.clock);
+        // A coat that shines shines the more the darker it is: its light is laid over the night, not under it.
+        if line.sky.light[1] < 0.7 {
+            for (foot, scale, id) in shining {
+                self.halo(frame, foot, scale, Mark::Glowing.aura(), id, come);
+            }
+        }
         drawn
     }
 
@@ -328,6 +393,40 @@ impl Scene {
                 frame.draw(&art.animals[herd.kind], [0, 0, SIDE, SIDE], [on.x - side / 2.0, on.y - spread * view.k - side - 2.0, side, side], large);
             }
             drawn.herds.push((on, middle));
+        }
+    }
+
+    /// A soft light on the ground under an animal, in blocks as large as the art's own pixels, breathing slowly;
+    /// `share` of it to be seen.
+    fn halo(&self, frame: &mut Frame, foot: Vec2, scale: f32, colour: [u8; 3], id: u32, share: f32) {
+        let block = (scale.round() as i32).max(1);
+        let breath = 0.5 + 0.5 * (self.clock * 2.2 + f64::from(id)).sin() as f32;
+        let (wide, tall) = (13.0 + 1.5 * breath, 6.5 + 0.8 * breath);
+        for row in -8..=8_i32 {
+            for column in -15..=15_i32 {
+                let from_middle = (column as f32 / wide).powi(2) + (row as f32 / tall).powi(2);
+                if from_middle < 1.0 {
+                    let alpha = (1.0 - from_middle) * (120.0 + 70.0 * breath) * share;
+                    frame.rect(foot.x as i32 + column * block - block / 2, foot.y as i32 + row * block - block / 2, block, block, [colour[0], colour[1], colour[2], alpha as u8]);
+                }
+            }
+        }
+    }
+
+    /// Stars over one just born with a rare mark: small crosses that come and go, each in its own time.
+    fn sparkle(&self, frame: &mut Frame, over: Vec2, side: f32, id: u32) {
+        let block = ((side / SIDE as f32).round() as i32).max(1);
+        for star in 0..5_u64 {
+            let turn = self.clock * 1.3 + star as f64 * 0.2;
+            let along = turn.fract() as f32;
+            let seed = mix(u64::from(id) ^ (star << 40) ^ ((turn as u64) << 48));
+            let bright = (along * std::f32::consts::PI).sin();
+            let x = (over.x + (unit(seed) - 0.5) * side * 0.9) as i32;
+            let y = (over.y + (unit(seed.rotate_left(21)) - 0.5) * side * 0.5 - along * side * 0.15) as i32;
+            let arm = if bright > 0.6 { block } else { 0 };
+            let ink = [255, 246, 196, (255.0 * bright) as u8];
+            frame.rect(x - arm, y, block + 2 * arm, block, ink);
+            frame.rect(x, y - arm, block, block + 2 * arm, ink);
         }
     }
 
@@ -408,7 +507,7 @@ mod tests {
         let at = Vec2::new(home.0 as f32 + 0.5, home.1 as f32 + 0.5) * SECTOR;
         let (x, y) = (at.x as i32, at.y as i32);
         let looks = vec![(0..deer).flat_map(|id| [id, x, y, 0]).collect(); 2];
-        let card = Card { kind: 0, size: 100, name: "Шалун".into(), ward: String::new(), coat: [100; 3], sick: false };
+        let card = Card { kind: 0, size: 100, name: "Шалун".into(), coat: [100; 3], ..Card::default() };
         let patch = Patch { looks, who: [(0, card)].into(), ..Patch::default() };
         let shot = |when: f32| Shot { at: when, x: at.x, y: at.y, zoom: 1.0, cut: false };
         let herds = (deer > 0).then_some([x, y, 0, deer]).into_iter().collect();
@@ -459,5 +558,73 @@ mod tests {
         let turned: Vec<[u8; 4]> = right.chunks(20).flat_map(|row| row.iter().rev().copied()).collect();
         assert_eq!(turned, left);
         assert!(right.contains(&[EDGE[0], EDGE[1], EDGE[2], 255]));
+    }
+
+    /// One deer in the middle of the picture, as its card says, drawn over plain art of one colour; `gone` is how
+    /// far it runs to the right between the two looks.
+    fn a_picture(card: Card, gone: i32) -> Frame {
+        let flat = |w: usize, h: usize, p: [u8; 4]| Picture::new(w, h, &p.repeat(w * h)).expect("a picture");
+        let art = Art {
+            animals: (0..5).map(|_| flat(224, 640, [100, 63, 52, 255])).collect(),
+            bodies: (0..5).map(|_| flat(96, 32, [90, 20, 20, 255])).collect(),
+            shadow: flat(4, 2, [0, 0, 0, 0]),
+            props: flat(416, 132, [0, 0, 0, 0]),
+        };
+        let seed = 7;
+        let at = Vec2::new(500.0, 500.0);
+        let shot = |s: f32| Shot { at: s, x: at.x, y: at.y, zoom: 1.0, cut: false };
+        let look = |x: i32| vec![9, at.x as i32 + x, at.y as i32, 0];
+        let mut patch = Patch { looks: vec![look(-gone / 2), look(gone / 2)], grass: "8".repeat((SECTOR_CELLS * SECTOR_CELLS) as usize), ..Patch::default() };
+        patch.who.insert(9, card);
+        let beat = Beat { long: 2.0, seed, number: 1, shots: vec![shot(0.0), shot(1.0)], open: vec![(0, 0)], alive: vec![(0, 0)], ..Beat::default() };
+        let mut line = Timeline::default();
+        line.lay(&beat, &[((0, 0), &patch)]);
+        let mut frame = Frame::new(200, 200);
+        let view = View::of(at, 1.0, 200, 200);
+        Scene::new(seed).draw(&mut frame, &line, 0.5, 0.1, view, &art, 1000);
+        frame
+    }
+
+    #[test]
+    fn a_mark_is_seen_at_a_glance() {
+        let card = |mark: Mark, aura: [u8; 3], fresh: bool| Card { kind: 0, size: (100.0 * mark.size()) as u16, coat: [100; 3], mark: mark as u8, aura, fresh, ..Card::default() };
+        let plain = a_picture(card(Mark::Plain, [0; 3], false), 0);
+        let middle = 94 * 200 + 100;
+        let light = |frame: &Frame| frame.px[middle][..3].iter().map(|c| u32::from(*c)).sum::<u32>();
+        assert!(light(&a_picture(card(Mark::White, [0; 3], false), 0)) > 2 * light(&plain));
+        assert!(light(&a_picture(card(Mark::Black, [0; 3], false), 0)) < light(&plain) * 3 / 4);
+        let changed = |frame: &Frame, from: &Frame| frame.px.iter().zip(&from.px).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12)).count();
+        // With no light under it, as when a breed is large, every mark still differs from the plain and from the rest.
+        let marks = Mark::RARE.map(|mark| a_picture(card(mark, [0; 3], false), 0));
+        for (n, one) in marks.iter().enumerate() {
+            assert!(changed(one, &plain) > 100, "{:?} looks plain", Mark::RARE[n]);
+            for (other, two) in marks.iter().enumerate().skip(n + 1) {
+                assert!(changed(one, two) > 100, "{:?} looks like {:?}", Mark::RARE[n], Mark::RARE[other]);
+            }
+        }
+        // Blue leads in the swift, and running it leaves its likeness behind it.
+        let [red, _, blue, _] = marks[5].px[middle];
+        assert!(blue > red + 30, "{:?}", marks[5].px[middle]);
+        let wide = |mark: Mark| {
+            let deer = a_picture(card(mark, [0; 3], false), 120);
+            let still = a_picture(card(mark, [0; 3], false), 4000);
+            deer.px[94 * 200..95 * 200].iter().zip(&still.px[94 * 200..95 * 200]).filter(|(a, b)| a != b).count()
+        };
+        assert!(wide(Mark::Swift) > wide(Mark::White) + 4, "{} and {}", wide(Mark::Swift), wide(Mark::White));
+        assert!(changed(&a_picture(card(Mark::Plain, [255, 206, 74], false), 0), &plain) > 20, "a light under it");
+        assert!(a_picture(card(Mark::Plain, [0; 3], true), 0).px != plain.px, "stars over it");
+    }
+
+    #[test]
+    fn a_breed_is_known_by_its_marking_and_long_legs_lift_a_deer() {
+        let card = |mark: Mark, dress: Dress| Card { kind: 0, size: 100, coat: [100; 3], mark: mark as u8, dress, ..Card::default() };
+        let plain = a_picture(card(Mark::Plain, Dress::default()), 0);
+        let changed = |frame: &Frame| frame.px.iter().zip(&plain.px).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12)).count();
+        for pattern in 1..=3 {
+            let marked = a_picture(card(Mark::Plain, Dress { colour: [50, 160, 170], pattern }), 0);
+            assert!(changed(&marked) > 40, "pattern {pattern} changes {} places", changed(&marked));
+        }
+        let top = |frame: &Frame| frame.px.iter().position(|p| p[0] == 100 && p[1] == 63 && p[2] == 52).map(|index| index / frame.w).expect("the deer");
+        assert!(top(&a_picture(card(Mark::Leggy, Dress::default()), 0)) + 3 < top(&plain));
     }
 }

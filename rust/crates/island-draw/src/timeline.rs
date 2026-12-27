@@ -4,7 +4,7 @@
 
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky};
 use island_core::rng::mix;
-use island_core::{Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
+use island_core::{Hex, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy)]
@@ -95,6 +95,9 @@ pub struct Field {
     pub scorched: HashSet<(u8, u8)>,
     /// `[x, y, kind, how eaten]` of each body.
     pub bodies: Vec<i32>,
+    /// Each cell of path and how trodden it is; `[x, y, sort, how much, whose]` of each thing that stands on it.
+    pub paths: Vec<(u8, u8, u8)>,
+    pub sites: Vec<i32>,
     /// The timeline's count when the grass or the scorched earth here last changed: what is painted of a sector.
     pub revision: u64,
 }
@@ -110,6 +113,9 @@ impl Field {
         (self.grass, self.scorched) = (grass, scorched);
         self.fire = patch.fire.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
         self.bodies.clone_from(&patch.bodies);
+        // Drawn over the ground at every frame, so a change in them paints nothing anew.
+        self.paths = patch.paths.as_chunks::<3>().0.iter().map(|c| (c[0], c[1], c[2])).collect();
+        self.sites.clone_from(&patch.sites);
         changed
     }
 }
@@ -124,9 +130,13 @@ pub struct Timeline {
     pub stage: u8,
     pub counts: [u32; 5],
     pub open: HashSet<Sector>,
+    /// The open hexes, and when on this clock the mist begins to lift off each; long ago for the first told of.
+    pub hexes: HashMap<Hex, f64>,
     pub seed: u64,
     pub number: u32,
     pub follow: Option<u32>,
+    /// The breeds alive, in words, the largest first.
+    pub breeds: Vec<String>,
     /// The herds as last told: `[x, y, kind, how many]`, and their ways from telling to telling.
     told: Vec<[i32; 4]>,
     ways: VecDeque<Way>,
@@ -165,11 +175,16 @@ impl Timeline {
         let from = self.laid;
         (self.seed, self.number, self.mood, self.stage, self.counts, self.follow) = (beat.seed, beat.number, beat.mood, beat.stage, beat.counts, beat.follow);
         self.sky = beat.sky.clone();
+        self.breeds.clone_from(&beat.breeds);
         self.open = beat.open.iter().copied().collect();
         // A stretch that does not follow the last one, for the feed was away in between, begins with a cut: the
         // camera does not fly to it over the land.
         let gap = self.stretches.back().is_some_and(|last| beat.n > last.n + 1);
         self.herds_cut |= gap;
+        // A hex opens somewhere within the stretch. Its mist lifts from the stretch's end, when a camera sent to it
+        // is there and the ground under it has been painted.
+        let opened = if self.hexes.is_empty() { f64::NEG_INFINITY } else { from + f64::from(beat.long) };
+        self.hexes = beat.open_hexes().into_iter().map(|hex| (hex, self.hexes.get(&hex).copied().unwrap_or(opened))).collect();
         for (index, shot) in beat.shots.iter().enumerate() {
             let shot = Shot { cut: shot.cut || (gap && index == 0), ..*shot };
             let mut animals = HashMap::new();
@@ -348,7 +363,7 @@ mod tests {
             seed,
             number: 1,
             shots: vec![shot(0.0, 0.0), shot(1.0, 100.0)],
-            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into() }],
+            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into(), ring: 2 }],
             flashes: vec![(0.5, 7.0, 8.0)],
             ..Beat::default()
         }
@@ -357,7 +372,7 @@ mod tests {
     #[test]
     fn stretches_lie_end_to_end_and_news_comes_in_its_time() {
         let mut patch = Patch { looks: vec![vec![7, 10, 20, 2], vec![7, 30, 20, 2]], grass: "f0a".into(), fire: vec![1, 2], ..Patch::default() };
-        patch.who.insert(7, Card { kind: 1, size: 98, name: "Шалун".into(), ward: String::new(), coat: [100; 3], sick: false });
+        patch.who.insert(7, Card { kind: 1, size: 98, name: "Шалун".into(), coat: [100; 3], ..Card::default() });
         let mut line = Timeline::default();
         assert!(!line.lay(&beat(5, false), &[((0, 0), &patch)]));
         assert!(!line.lay(&beat(5, false), &[((0, 0), &patch)]));
@@ -370,6 +385,7 @@ mod tests {
         let (at, _) = line.camera(0.5).expect("a camera");
         assert!((at.x - 50.0).abs() < 12.0, "{at}");
         assert!(line.lay(&beat(6, false), &[]), "another world begins anew");
+        assert!(line.hexes.is_empty());
         assert_eq!((line.laid, line.looks.len()), (2.0, 2));
     }
 
@@ -492,6 +508,16 @@ mod tests {
         assert_eq!(line.advance(year + 0.4).1.len(), 0, "a blow is not due before its time");
         let (said, blows) = line.advance(year + 1.0);
         assert_eq!((said.len(), blows.len()), (1, 1), "news and a blow in their time");
+    }
+
+    #[test]
+    fn the_mist_lifts_off_a_new_hex_and_off_none_known_before() {
+        let mut line = Timeline::default();
+        let told = |hexes: &[Hex]| Beat { hexes: hexes.to_vec(), ..beat(5, false) };
+        line.lay(&told(&[(0, 0), (1, 0)]), &[]);
+        line.lay(&told(&[(0, 0), (1, 0), (0, 1)]), &[]);
+        line.lay(&told(&[(0, 0), (1, 0), (0, 1)]), &[]);
+        assert_eq!(line.hexes, HashMap::from([((0, 0), f64::NEG_INFINITY), ((1, 0), f64::NEG_INFINITY), ((0, 1), 4.0)]));
     }
 
     #[test]

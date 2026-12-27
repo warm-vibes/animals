@@ -97,7 +97,7 @@ impl Power {
             Self::Heal => ("Исцеление", "Все сыты, напоены и здоровы. Мор уходит"),
             Self::Litter => ("Выводок", "У десяти самок вида прямо сейчас рождаются детёныши"),
             Self::Ark => ("Ковчег", "Шесть зверей вида приходят на остров, даже если вид вымер"),
-            Self::NewLand => ("Новые земли", "Туман отступает: мир становится больше"),
+            Self::NewLand => ("Новые земли", "Туман отступает: новая земля и звери на ней"),
             Self::Drought => ("Сушь", "Две минуты озёра мелеют, трава сохнет, пожары злее"),
             Self::Frost => ("Стужа", "Минуту все голодают втрое быстрее"),
             Self::Plague => ("Мор", "Болезнь у вида: слабеют, заражают своих"),
@@ -132,7 +132,12 @@ impl World {
                 }
             }
             Power::Heal => {
+                self.mended(by);
                 for a in &mut self.animals {
+                    // Those it came in time for remember who sent it.
+                    if by != crate::NATURE && by != crate::VOTE && (a.sick_until > time || a.health < 50.0 || a.hunger > 80.0 || a.thirst > 80.0) {
+                        a.past.mark(time, crate::lives::Moment::Healed { by: by.to_owned() });
+                    }
                     (a.hunger, a.thirst, a.health, a.sick_until) = (a.hunger.min(15.0), a.thirst.min(15.0), 100.0, 0.0);
                     a.immune_until = time + 300.0;
                 }
@@ -158,13 +163,7 @@ impl World {
             }
             Power::NewLand => {
                 // The world has all the land it can keep alive: refused, so that whoever paid has it back.
-                if !self.can_grow() {
-                    return Err(Refused::NoLand);
-                }
-                let sector = self.frontier().ok_or(Refused::NoLand)?;
-                self.open_sector(sector);
-                place = Vec2::new(sector.0 as f32 + 0.5, sector.1 as f32 + 0.5) * island_core::SECTOR;
-                self.events.push(Event::NewLand { sector, by: Some(by.to_owned()) });
+                place = island_core::Land::hex_middle(self.grow_land(Some(by)).ok_or(Refused::NoLand)?);
             }
             Power::Drought => self.sky.bring(Force::Drought, time + 120.0),
             Power::Frost => self.sky.bring(Force::Frost, time + 60.0),
@@ -218,6 +217,7 @@ impl World {
                     self.ignite(at + around);
                 }
                 self.ignite(at);
+                self.crater(at);
             }
         }
         if by == crate::NATURE || by == crate::VOTE {
@@ -231,7 +231,9 @@ impl World {
                 self.storm_until = self.time + f64::from(crate::YEAR);
             }
         }
+        self.note_cast(power, kind, by, place);
         self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });
+        self.answered(power, kind, by, place);
         // Who lives has changed: the counts and herds are taken again, for the next to ask.
         self.look();
         Ok(())
@@ -262,9 +264,9 @@ mod tests {
         world.step();
         assert!(world.animals.iter().filter(|a| a.kind == Kind::Deer).count() >= deer + 10);
         assert_eq!(world.cast(Power::Litter, None, "Вася", at), Err(Refused::NoKind));
-        let open = world.open.len();
+        let open = world.hexes.len();
         world.cast(Power::NewLand, None, "Вася", at).expect("land beside");
-        assert_eq!(world.open.len(), open + 1);
+        assert_eq!(world.hexes.len(), open + 1);
         world.animals.retain(|a| a.kind != Kind::Wolf);
         assert_eq!(world.cast(Power::Litter, Some(Kind::Wolf), "Вася", at), Err(Refused::NoneLeft));
         world.cast(Power::Ark, Some(Kind::Wolf), "Вася", at).expect("an ark");
@@ -279,8 +281,12 @@ mod tests {
         let mut world = World::new(22, 1);
         world.time = f64::from(crate::SEASON) * 1.2;
         let at = middle(&world);
-        world.cast(Power::Fire, None, "Петя", at).expect("land to burn");
-        run(&mut world, 25.0);
+        // The summer is on already: nature adds nothing of its own. A single spark may die where it fell.
+        world.season = 1;
+        for _ in 0..3 {
+            world.cast(Power::Fire, None, "Петя", at).expect("land to burn");
+            run(&mut world, 9.0);
+        }
         assert!(world.fires.len() + world.scorched.len() > 4, "{} {}", world.fires.len(), world.scorched.len());
         world.cast(Power::Rain, None, "Маша", at).expect("rain");
         run(&mut world, 12.0);

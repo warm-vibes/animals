@@ -1,4 +1,4 @@
-//! What every viewer may do for nothing: vote on the weather, cheer a kind on, take an animal under their care.
+//! What every viewer may do for nothing: vote on the weather, cheer a kind on; an animal of their own is in `lines`.
 
 use crate::{Event, Power, World};
 use island_core::{Kind, Vec2};
@@ -38,6 +38,7 @@ pub struct Crowd {
 impl World {
     /// A viewer's vote for the `choice`-th of what is on offer, from 0; false when no vote is open or no such.
     pub fn vote(&mut self, viewer: &str, choice: usize) -> bool {
+        self.greet(viewer);
         match &mut self.crowd.vote {
             Some(vote) if choice < vote.choices.len() => {
                 vote.ballots.insert(viewer.to_owned(), choice);
@@ -48,18 +49,8 @@ impl World {
     }
 
     pub fn cheer(&mut self, viewer: &str, kind: Kind) {
+        self.greet(viewer);
         self.crowd.cheers.insert(viewer.to_owned(), kind);
-    }
-
-    /// Takes the animal under a viewer's care; false when it is gone, is someone's already, or they have one.
-    pub fn adopt(&mut self, viewer: &str, shown: &str, id: u32) -> bool {
-        if self.animals.iter().any(|a| a.ward.as_ref().is_some_and(|w| w.0 == viewer)) {
-            return false;
-        }
-        let Some(animal) = self.animals.iter_mut().find(|a| a.id == id && a.ward.is_none()) else { return false };
-        animal.ward = Some((viewer.to_owned(), shown.to_owned()));
-        self.events.push(Event::Adopted { id, by: shown.to_owned() });
-        true
     }
 
     /// Once a second: a vote opens or closes, and the most cheered kind has its gift.
@@ -77,6 +68,7 @@ impl World {
                 self.events.push(Event::VoteWon(won));
                 let at = self.animals.first().map_or(Vec2::ZERO, |a| a.at);
                 let _ = self.cast(won, None, crate::VOTE, at);
+                self.vote_won(won);
             }
             self.crowd.next_vote = time + VOTE_EVERY;
         } else if self.crowd.vote.is_none() && time >= self.crowd.next_vote {
@@ -95,6 +87,7 @@ impl World {
             self.crowd.cheers.clear();
             let most = backers.iter().copied().max().unwrap_or(0);
             if let Some(kind) = Kind::of(backers.iter().position(|n| *n == most).unwrap_or(0)).filter(|_| most > 0) {
+                self.cheered(kind);
                 let mothers: Vec<u32> = self.animals.iter().filter(|a| a.kind == kind && a.female && a.grown()).map(|a| a.id).take(4).collect();
                 if !mothers.is_empty() {
                     self.births.extend(mothers.into_iter().map(|id| (id, 1)));

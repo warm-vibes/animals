@@ -1,6 +1,7 @@
 //! The land. It has no edge: any place has ground, the same from the seed on every machine. Sea and lakes are
-//! where the noise runs low, so the land comes as shores, islands and inland water of its own accord. Life is
-//! kept by sectors, squares of `SECTOR_CELLS` cells of grass a side.
+//! where the noise runs low, so the land comes as shores, islands and inland water of its own accord. What is
+//! kept and sent is kept by sectors, squares of `SECTOR_CELLS` cells of grass a side; no viewer sees those. What
+//! the mist draws back from is a hex, a cell of a honeycomb laid over the same land.
 
 use crate::noise::fbm;
 use crate::rng::{at, unit};
@@ -13,6 +14,25 @@ pub const SECTOR_CELLS: i32 = 32;
 pub const SECTOR: f32 = CELL * SECTOR_CELLS as f32;
 
 pub type Sector = (i32, i32);
+
+/// From a hex's middle to its corners, in world units: a hex is two fifths of a sector.
+pub const HEX: f32 = 1200.0;
+/// From its middle to the middle of a side: half the root of three of that.
+pub const HEX_INNER: f32 = HEX * HALF_ROOT_3;
+const HALF_ROOT_3: f32 = 0.866_025_4;
+
+/// A hex by its axial place: along its row, and its row. Its corners point up and down.
+pub type Hex = (i32, i32);
+
+/// The way out through each side of a hex, in the order of `Land::hexes_beside`.
+pub const HEX_WAYS: [Vec2; 6] = [
+    Vec2::new(1.0, 0.0),
+    Vec2::new(0.5, HALF_ROOT_3),
+    Vec2::new(-0.5, HALF_ROOT_3),
+    Vec2::new(-1.0, 0.0),
+    Vec2::new(-0.5, -HALF_ROOT_3),
+    Vec2::new(0.5, -HALF_ROOT_3),
+];
 /// A cell by its column and row in the whole world.
 pub type Cell = (i32, i32);
 
@@ -184,6 +204,100 @@ impl Land {
         (cell.0.div_euclid(SECTOR_CELLS), cell.1.div_euclid(SECTOR_CELLS))
     }
 
+    /// The hex a place lies in. A place on a side belongs to one of the two, always the same one.
+    #[must_use]
+    pub fn hex_of(p: Vec2) -> Hex {
+        let row = p.y / (1.5 * HEX);
+        let along = p.x / (2.0 * HEX_INNER) - row / 2.0;
+        // The three places of a hex's cube add up to nought. Each is rounded, and the one rounded farthest gives
+        // way to the other two.
+        let round = |v: f32| (v + 0.5).floor();
+        let third = -along - row;
+        let (q, r, s) = (round(along), round(row), round(third));
+        let (dq, dr, ds) = ((q - along).abs(), (r - row).abs(), (s - third).abs());
+        if dq > dr && dq > ds {
+            ((-r - s) as i32, r as i32)
+        } else if dr > ds {
+            (q as i32, (-q - s) as i32)
+        } else {
+            (q as i32, r as i32)
+        }
+    }
+
+    #[must_use]
+    pub fn hex_middle(hex: Hex) -> Vec2 {
+        Vec2::new((hex.0 as f32 + hex.1 as f32 / 2.0) * 2.0 * HEX_INNER, hex.1 as f32 * 1.5 * HEX)
+    }
+
+    /// The six hexes about a hex, each through the side `HEX_WAYS` leads out of.
+    #[must_use]
+    pub const fn hexes_beside(hex: Hex) -> [Hex; 6] {
+        let (q, r) = hex;
+        [(q + 1, r), (q, r + 1), (q - 1, r + 1), (q - 1, r), (q, r - 1), (q + 1, r - 1)]
+    }
+
+    /// How far a place in a hex lies from each of its sides.
+    #[must_use]
+    pub fn from_sides(p: Vec2, hex: Hex) -> [f32; 6] {
+        let out = p - Self::hex_middle(hex);
+        HEX_WAYS.map(|way| HEX_INNER - out.dot(way))
+    }
+
+    /// The cells whose middles lie in a hex, row by row.
+    #[must_use]
+    pub fn hex_cells(hex: Hex) -> Vec<Cell> {
+        let middle = Self::hex_middle(hex);
+        let (from, to) = (Self::cell_of(middle - Vec2::new(HEX_INNER, HEX)), Self::cell_of(middle + Vec2::new(HEX_INNER, HEX)));
+        (from.1..=to.1).flat_map(|row| (from.0..=to.0).map(move |column| (column, row))).filter(|cell| Self::hex_of(Self::middle_of(*cell)) == hex).collect()
+    }
+
+    /// The hexes whose middles lie in a sector: one to four of them, and each hex in one sector only.
+    #[must_use]
+    pub fn hexes_in(sector: Sector) -> Vec<Hex> {
+        let corner = Vec2::new(sector.0 as f32, sector.1 as f32) * SECTOR;
+        let (down, across) = (1.5 * HEX, 2.0 * HEX_INNER);
+        let mut out = Vec::new();
+        for r in (corner.y / down).floor() as i32..=((corner.y + SECTOR) / down).ceil() as i32 {
+            let shift = r as f32 / 2.0;
+            for q in (corner.x / across - shift).floor() as i32..=((corner.x + SECTOR) / across - shift).ceil() as i32 {
+                if Self::sector_of(Self::hex_middle((q, r))) == sector {
+                    out.push((q, r));
+                }
+            }
+        }
+        out
+    }
+
+    /// How much of a hex is land with the lakes as usual, of 1.
+    #[must_use]
+    pub fn hex_land_share(&self, hex: Hex) -> f32 {
+        let cells = Self::hex_cells(hex);
+        cells.iter().filter(|cell| !self.is_water(Self::middle_of(**cell), 0.0)).count() as f32 / cells.len() as f32
+    }
+
+    /// The hex where life begins, in or beside the home sector: the most land in it and in the six about it, and
+    /// a lake of its own.
+    #[must_use]
+    pub fn home_hex(&self) -> Hex {
+        let near = Self::hexes_in(self.home());
+        let mut choice = near.clone();
+        choice.extend(near.into_iter().flat_map(Self::hexes_beside));
+        choice.sort_unstable();
+        choice.dedup();
+        let mut shares = std::collections::BTreeMap::new();
+        let mut share = |hex: Hex| *shares.entry(hex).or_insert_with(|| self.hex_land_share(hex));
+        let mut best = ((0, 0), f32::MIN);
+        for hex in choice {
+            let about = Self::hexes_beside(hex).into_iter().map(&mut share).sum::<f32>() / 6.0;
+            let lakes = Self::hex_cells(hex).into_iter().filter(|cell| self.is_lake(Self::middle_of(*cell), 0.0)).count();
+            let worth = share(hex) + about + if lakes >= 4 { 0.6 } else { 0.0 };
+            if worth > best.1 {
+                best = (hex, worth);
+            }
+        }
+        best.0
+    }
+
     /// The ground of each cell of a sector at its middle, row by row, with the lakes as usual.
     #[must_use]
     pub fn cells(&self, sector: Sector) -> Vec<Ground> {
@@ -285,6 +399,66 @@ mod tests {
             assert!(share(counts[0]) > 0.05, "seed {seed}: no sea");
             assert!((0.01..0.2).contains(&share(counts[1])), "seed {seed}: lakes {}", share(counts[1]));
         }
+    }
+
+    #[test]
+    fn every_place_has_one_hex_and_each_hex_six_about_it() {
+        for q in -9..9 {
+            for r in -9..9 {
+                let (hex, middle) = ((q, r), Land::hex_middle((q, r)));
+                assert_eq!(Land::hex_of(middle), hex, "there and back");
+                let beside = Land::hexes_beside(hex);
+                assert_eq!(beside.iter().collect::<std::collections::BTreeSet<_>>().len(), 6);
+                for (way, next) in HEX_WAYS.into_iter().zip(beside) {
+                    assert!(Land::hexes_beside(next).contains(&hex), "{next:?} is beside {hex:?} and not the other way");
+                    assert!((Land::hex_middle(next) - middle - way * 2.0 * HEX_INNER).length() < 0.1, "{hex:?} to {next:?}");
+                    // One step inside the side is this hex, one step past it the next.
+                    assert_eq!((Land::hex_of(middle + way * (HEX_INNER - 1.0)), Land::hex_of(middle + way * (HEX_INNER + 1.0))), (hex, next));
+                }
+            }
+        }
+        // The hex of a place is the one whose middle is nearest, and the place lies inside all its sides.
+        for i in 0..9000 {
+            let p = Vec2::new((i % 90) as f32 * 97.3 - 4300.0, (i / 90) as f32 * 83.9 - 4100.0);
+            let hex = Land::hex_of(p);
+            let far = Land::hex_middle(hex).distance(p);
+            assert!(Land::hexes_beside(hex).iter().all(|next| Land::hex_middle(*next).distance(p) >= far - 0.01), "{p}");
+            assert!(Land::from_sides(p, hex).iter().all(|side| *side >= -0.01), "{p}");
+        }
+    }
+
+    #[test]
+    fn each_cell_and_each_middle_is_counted_once() {
+        let mut cells = std::collections::BTreeSet::new();
+        let mut all = 0;
+        for hex in [(0, 0)].into_iter().chain(Land::hexes_beside((0, 0))) {
+            let own = Land::hex_cells(hex);
+            let share = own.len() as f32 / (SECTOR_CELLS * SECTOR_CELLS) as f32;
+            assert!((0.37..0.42).contains(&share), "a hex is {share} of a sector");
+            all += own.len();
+            cells.extend(own);
+        }
+        assert_eq!(cells.len(), all, "no cell is in two hexes");
+        // No cell between seven hexes that touch is in none of them.
+        assert!(cells.contains(&Land::cell_of(Vec2::new(HEX_INNER, 0.0))) && cells.contains(&Land::cell_of(Vec2::new(0.0, HEX))));
+        let mut hexes = std::collections::BTreeSet::new();
+        let mut told = 0;
+        for x in -4..4 {
+            for y in -4..4 {
+                let within = Land::hexes_in((x, y));
+                assert!((1..=4).contains(&within.len()), "{within:?}");
+                told += within.len();
+                hexes.extend(within);
+            }
+        }
+        assert_eq!(hexes.len(), told, "no hex is in two sectors");
+        for q in -3..3 {
+            for r in -3..3 {
+                assert!(hexes.contains(&(q, r)));
+            }
+        }
+        let land = Land { seed: 5 };
+        assert!(land.hex_land_share(land.home_hex()) > 0.7);
     }
 
     #[test]

@@ -1,17 +1,30 @@
 //! The living world: grass, water, weather, and animals that graze, drink, flee, hunt, breed and die on a land
 //! without an edge. Every animal is stepped every tick, wherever it is; nothing sleeps. The world is opened a
-//! sector at a time, and what viewers do to it (`power`) can raise it to a golden age or burn it to its end.
+//! hex at a time, and what viewers do to it (`power`) can raise it to a golden age or burn it to its end.
 
 pub mod animal;
+pub mod chronicle;
 pub mod crowd;
 pub mod director;
+mod echo;
+pub mod fate;
+pub mod herald;
+mod legacy;
+pub mod lines;
+pub mod lives;
+pub mod places;
 pub mod power;
+pub mod saga;
+pub mod secrets;
 pub mod sky;
+pub mod strains;
 pub mod tell;
+pub mod traits;
 
 use animal::{Animal, Body, Cause, Doing, Genes};
-use island_core::land::Cell;
-use island_core::{Ground, Kind, Land, Rng, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
+use island_core::land::{Cell, HEX_WAYS};
+use island_core::mark::{Mark, MARKS};
+use island_core::{Ground, Hex, Kind, Land, Rng, Sector, Sort, Vec2, CELL, HEX, HEX_INNER, SECTOR_CELLS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -27,14 +40,26 @@ pub const YEAR: f32 = SEASON * 4.0;
 pub const STUBBLE: f32 = 0.25;
 const BUCKET: f32 = 300.0;
 const FIRES_AT_MOST: usize = 420;
-/// The most sectors a world opens, by a good year or for a viewer. A full sector carries about 70 animals and
-/// every one is stepped every tick, so this is what keeps a tick, a save and a stretch of the feed their size
-/// however long the world lives: about 2,000 animals at a millisecond or two a tick.
-pub const SECTORS_AT_MOST: usize = 24;
+/// The most hexes a world opens, by a golden age or for a viewer: as much land as 24 sectors. A full hex carries
+/// about 28 animals and every one is stepped every tick, so this is what keeps a tick, a save and a stretch of
+/// the feed their size however long the world lives: about 2,000 animals at a millisecond or two a tick.
+pub const HEXES_AT_MOST: usize = 60;
+/// How many a world begins with: the home hex and as many as there are about it.
+const HEXES_AT_FIRST: usize = 7;
+/// A golden age opens a hex of itself every so many seconds.
+const GROWS_EVERY: f32 = YEAR / 2.0;
+/// The cells of a sector, whose grass is kept together.
+const CELLS: usize = (SECTOR_CELLS * SECTOR_CELLS) as usize;
 /// The season turns a kind must have been without a pair before strays of it come out of the mist, and how
 /// many come. Long enough that an Ark is still the way to have them back today.
 const STRAYS_AFTER: u8 = 12;
 const STRAYS: usize = 4;
+/// The same for a kind that has died out: a year, and a pair of it comes back.
+const RETURN_AFTER: u8 = 4;
+/// A wolf pack larger than this parts, and the two are at feud.
+const PACK_AT_MOST: usize = 9;
+/// How far about him the winner of a rut has the herd's young.
+const WON_GROUND: f32 = 1100.0;
 /// Who does what no viewer did.
 pub const NATURE: &str = "Природа";
 pub const VOTE: &str = "Голосование";
@@ -56,12 +81,29 @@ pub enum Event {
     Stage(Stage),
     Gone(Kind),
     Back(Kind),
-    NewLand { sector: Sector, by: Option<String> },
+    NewLand { hex: Hex, by: Option<String> },
     VoteOpen,
     VoteWon(Power),
     Gift(Kind),
     Adopted { id: u32, by: String },
     End,
+    /// Young were born to one that a viewer keeps.
+    LineBorn { parent: u32, name: String, shown: String, young: Vec<String> },
+    /// One that a viewer keeps is dead, or the oldest or the last of a kind.
+    Obituary(chronicle::Grave),
+    /// A viewer's line, under their key and the name they show, passes to an heir.
+    Heir { from: u32, to: u32, key: String, shown: String, kin: lines::Kin, name: String, female: bool, generation: u16 },
+    /// It sleeps, its keeper being away; it wakes with them; it waits, no one of its kind being left.
+    Slept { key: String, shown: String },
+    Woke { to: u32, key: String, shown: String, name: String, generation: u16 },
+    LineWaits { key: String, shown: String, kind: Kind },
+    Saga(saga::Told),
+    /// An omen: a rare turn of the whole world, or something hidden that is found.
+    Turn(fate::Turn),
+    /// Something the world did not have stands on it: the first of its sort in this world, or one more of a rare one.
+    Arose { what: Sort, at: Vec2, kind: Option<Kind>, first: bool },
+    /// One of them is lost to a fire.
+    Burnt { what: Sort, at: Vec2 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +129,11 @@ pub(crate) struct Seen {
     pub resting: bool,
     pub grown_male: bool,
     pub sick: bool,
+    /// How easily it is seen and caught against a plain one of its kind: its mark, the snow and the hour.
+    pub shows: f32,
+    /// How easily a strike brings it down for what it is itself, and how close it keeps to its own.
+    pub brittle: f32,
+    pub kin: f32,
 }
 
 /// A hash for the small whole-number keys of the world's own maps, which are asked for every animal every tick.
@@ -115,7 +162,7 @@ impl Hasher for Plain {
     }
 }
 
-type Map<K, V> = HashMap<K, V, BuildHasherDefault<Plain>>;
+pub(crate) type Map<K, V> = HashMap<K, V, BuildHasherDefault<Plain>>;
 
 /// A place to drink at.
 #[derive(Debug, Clone, Copy)]
@@ -136,7 +183,8 @@ pub(crate) struct Scratch {
     pub groups: BTreeMap<u32, (Kind, Vec2, u32)>,
     /// What each pack is after.
     pub hunts: BTreeMap<u32, u32>,
-    ground: Map<Sector, Vec<Ground>>,
+    /// The ground of each cell of the sectors with open land in them; none where the mist still lies.
+    ground: Map<Sector, Vec<Option<Ground>>>,
     water: Map<Sector, Vec<Water>>,
     /// For each cell of the open land, the piece of land it is part of: cells with one number can be walked
     /// between without crossing sea or mist. 0 is sea.
@@ -144,7 +192,15 @@ pub(crate) struct Scratch {
     /// Whether each piece of land, by its number, has water to drink in a usual year.
     watered: Vec<bool>,
     pub counts: [u32; 5],
+    /// How many of each kind bear each mark.
+    pub marks: [[u32; MARKS]; 5],
+    /// Whether snow lies, and whether it is night: what a coat is seen against.
+    pub shade: (bool, bool),
     pub strikes: Vec<(u32, u32)>,
+    pub survey: places::Survey,
+    /// Prey whose hunter gave up this tick.
+    pub escaped: Vec<u32>,
+    /// How much dry land is open, in sectors of it.
     pub land: f32,
 }
 
@@ -156,9 +212,8 @@ pub(crate) struct Scratch {
 /// must keep its length too: `[u8; 5]` in a save is not read as `[u8; 6]`, so a sixth kind needs more than its name.
 const SAVE_MARK: [u8; 4] = *b"ISLE";
 const SAVE_VERSION: u16 = 2;
-/// Version 1 was bare postcard, which knows a field only by its place. It is read with the world's present
-/// structs, so only until the first field is added to anything saved: a world still kept in it must have been
-/// loaded and saved once by a server from before that.
+/// Version 1 was bare postcard, which knows a field only by its place: `legacy` keeps the shapes it had, and reads
+/// it whatever has been added since.
 const SAVE_BY_PLACE: u16 = 1;
 
 /// Why a save was not taken.
@@ -179,6 +234,8 @@ pub struct World {
     pub tick: u64,
     /// Seconds since the world began: wide enough to count them for centuries.
     pub time: f64,
+    /// The sectors with open land in them, and the grass of each: bare where the mist still lies. How the land is
+    /// kept, not where it is open: that is `hexes`.
     pub open: BTreeSet<Sector>,
     pub grass: BTreeMap<Sector, Vec<f32>>,
     /// Cells on fire and the seconds each has left; cells scorched and the seconds until each is green again.
@@ -208,6 +265,26 @@ pub struct World {
     pub last_order: String,
     /// Mothers about to bear, and how many young each: kept with the world, so that what was promised is born.
     pub(crate) births: Vec<(u32, usize)>,
+    /// Breeds, legends and dramas under way.
+    #[serde(default)]
+    pub saga: saga::Saga,
+    /// What has come to stand on the land, and the breeds that live.
+    #[serde(default)]
+    pub places: places::Places,
+    #[serde(default)]
+    pub strains: strains::Strains,
+    /// The open hexes: a place is open when its hex is, a cell when the hex its middle lies in is. None in a save
+    /// from before them, whose open sectors are turned into them as it is loaded.
+    #[serde(default)]
+    pub hexes: BTreeSet<Hex>,
+    /// What the world remembers of late, and each viewer's line by their key.
+    #[serde(default)]
+    pub chronicle: chronicle::Chronicle,
+    #[serde(default)]
+    pub lines: BTreeMap<String, lines::Line>,
+    /// Omens, what viewers' deeds come back as, and what is hidden.
+    #[serde(default)]
+    pub fate: fate::Fate,
     #[serde(skip)]
     pub events: Vec<Event>,
     #[serde(skip)]
@@ -215,7 +292,7 @@ pub struct World {
 }
 
 impl World {
-    /// A new world from a seed: the home sector and the land about it open, grass half grown, its founders.
+    /// A new world from a seed: the home hex and the six about it open, grass half grown, its founders.
     #[must_use]
     pub fn new(seed: u64, number: u32) -> Self {
         let land = Land { seed };
@@ -246,19 +323,28 @@ impl World {
             tally: Tally::default(),
             last_order: String::new(),
             births: Vec::new(),
+            saga: saga::Saga::default(),
+            places: places::Places::default(),
+            strains: strains::Strains::default(),
+            hexes: BTreeSet::new(),
+            chronicle: chronicle::Chronicle::default(),
+            lines: BTreeMap::new(),
+            fate: fate::Fate::default(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
-        let home = land.home();
-        world.open_sector(home);
-        // Nearest first, and only beside what is open already: a sector alone in the mist is land its founders
-        // could never leave.
-        for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1), (2, 0), (0, 2), (-2, 0), (0, -2)] {
-            let next = (home.0 + dx, home.1 + dy);
-            let beside = [(1, 0), (0, 1), (-1, 0), (0, -1)].iter().any(|(x, y)| world.open.contains(&(next.0 + x, next.1 + y)));
-            if beside && land.land_share(next) > 0.45 {
-                world.open_sector(next);
+        let home = land.home_hex();
+        world.open_hex(home);
+        for next in Land::hexes_beside(home) {
+            if land.hex_land_share(next) > 0.45 {
+                world.open_hex(next);
             }
+        }
+        // Where the sea is close the ring is short of land: the world begins as large on another side of it.
+        while world.hexes.len() < HEXES_AT_FIRST
+            && let Some(next) = world.frontier()
+        {
+            world.open_hex(next);
         }
         for kind in Kind::ALL {
             let count = (kind.life().founders * world.scratch.land).round().max(4.0) as usize;
@@ -278,21 +364,114 @@ impl World {
         let (version, body) = body.split_first_chunk::<2>().ok_or(Bad::Broken)?;
         let mut world: Self = match u16::from_le_bytes(*version) {
             SAVE_VERSION => rmp_serde::from_slice(body).map_err(|_| Bad::Broken)?,
-            SAVE_BY_PLACE => postcard::from_bytes(body).map_err(|_| Bad::Broken)?,
+            SAVE_BY_PLACE => legacy::read(body).ok_or(Bad::Broken)?,
             _ => return Err(Bad::Version),
         };
-        let cells = (SECTOR_CELLS * SECTOR_CELLS) as usize;
-        let whole = world.grass.len() == world.open.len() && world.grass.iter().all(|(sector, grass)| world.open.contains(sector) && grass.len() == cells);
-        if !whole || world.animals.iter().any(|a| !a.at.is_finite()) {
+        let whole = world.grass.len() == world.open.len() && world.grass.iter().all(|(sector, grass)| world.open.contains(sector) && grass.len() == CELLS);
+        if !whole || world.open.is_empty() || world.animals.iter().any(|a| !a.at.is_finite()) {
             return Err(Bad::Broken);
         }
-        let open: Vec<Sector> = world.open.iter().copied().collect();
-        for sector in open {
-            world.know(sector);
+        if world.hexes.is_empty() {
+            world.sectors_to_hexes();
+        } else {
+            for hex in world.hexes.clone() {
+                world.keep(hex);
+            }
+            for sector in world.open.clone() {
+                world.know(sector);
+            }
+            world.chart();
         }
-        world.chart();
+        world.mend_lives();
+        world.survey();
         world.look();
         Ok(world)
+    }
+
+    /// A world from before the hexes, open by whole sectors: every hex whose middle lies in one of them is open.
+    /// Along the rim some old land goes back under the mist and some new comes out of it, about as much of the one
+    /// as of the other. What grows on the rest stays as it was, and whoever the mist has taken the land or the water
+    /// from is put on the nearest that has both: no animal is lost, least of all one that someone cares for.
+    fn sectors_to_hexes(&mut self) {
+        let before = self.open.clone();
+        self.hexes = before.iter().flat_map(|sector| Land::hexes_in(*sector)).collect();
+        for hex in self.hexes.clone() {
+            self.keep(hex);
+        }
+        for sector in self.open.clone() {
+            self.know(sector);
+            for index in 0..CELLS {
+                let ground = self.scratch.ground[&sector][index];
+                match ground {
+                    None => self.bare(sector, index),
+                    Some(ground) if !before.contains(&sector) => self.sow(sector, index, ground),
+                    Some(_) => {}
+                }
+            }
+        }
+        self.chart();
+        let hexes = &self.hexes;
+        let open = |cell: &Cell| hexes.contains(&Land::hex_of(Land::middle_of(*cell)));
+        self.fires.retain(|cell, _| open(cell));
+        self.scorched.retain(|cell, _| open(cell));
+        self.bodies.retain(|body| hexes.contains(&Land::hex_of(body.at)));
+        self.bring_to_water();
+    }
+
+    /// Whoever stands under the mist, or on a piece of land the mist has cut off from every lake, is put on the
+    /// nearest land that has water: where they stood they would be dead of thirst in minutes.
+    fn bring_to_water(&mut self) {
+        let lost: Vec<usize> = (0..self.animals.len()).filter(|&index| !self.is_open(self.animals[index].at) || !self.watered(self.animals[index].at)).collect();
+        if lost.is_empty() {
+            return;
+        }
+        let mut good = Vec::new();
+        for sector in &self.open {
+            for index in 0..CELLS as i32 {
+                let at = Land::middle_of((sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS));
+                if self.watered(at) && self.walkable(at) {
+                    good.push(at);
+                }
+            }
+        }
+        for index in lost {
+            let at = self.animals[index].at;
+            let near = match good.iter().min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at))) {
+                Some(near) => *near,
+                // No lake anywhere: whoever has land under them is as well off there.
+                None if self.is_open(at) => continue,
+                None => self.anywhere(),
+            };
+            let to = self.beside(near, 90.0);
+            let a = &mut self.animals[index];
+            (a.at, a.goal, a.velocity) = (to, to, Vec2::ZERO);
+        }
+    }
+
+    /// Room for the grass of the sectors a hex reaches into; gives them back.
+    fn keep(&mut self, hex: Hex) -> BTreeSet<Sector> {
+        let sectors: BTreeSet<Sector> = Land::hex_cells(hex).into_iter().map(Land::sector_of_cell).collect();
+        for sector in &sectors {
+            if self.open.insert(*sector) {
+                self.grass.insert(*sector, vec![0.0; CELLS]);
+            }
+        }
+        sectors
+    }
+
+    /// A cell the mist has just drawn back from: its grass is counted from now.
+    fn sow(&mut self, sector: Sector, index: usize, ground: Ground) {
+        let sward = if ground.water() { 0.0 } else { ground.fertility() * self.rng.between(0.45, 0.8) };
+        if let Some(grass) = self.grass.get_mut(&sector) {
+            grass[index] = sward;
+        }
+    }
+
+    /// A cell the mist has closed over.
+    fn bare(&mut self, sector: Sector, index: usize) {
+        if let Some(grass) = self.grass.get_mut(&sector) {
+            grass[index] = 0.0;
+        }
     }
 
     /// The world as bytes: a mark, the version, the world by its fields' names. Empty when it could not be written.
@@ -306,15 +485,20 @@ impl World {
         }
     }
 
-    /// Learns a sector's ground and where in it there is water to drink: in each cell the deepest of five places,
-    /// if any of them is ever under a lake. A pond smaller than a cell, or one that is there only after rains, is
-    /// found so; and what each place needs to be water is kept with it, so that asking costs no noise.
+    /// Learns a sector's open ground and where in it there is water to drink: in each cell the deepest of five
+    /// places, if any of them is ever under a lake. A pond smaller than a cell, or one that is there only after
+    /// rains, is found so; and what each place needs to be water is kept with it, so that asking costs no noise.
     fn know(&mut self, sector: Sector) {
-        let ground = self.land.cells(sector);
+        let mut ground = Vec::with_capacity(CELLS);
         let mut water = Vec::new();
-        for index in 0..ground.len() as i32 {
+        for index in 0..CELLS as i32 {
             let cell = (sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS);
             let middle = Land::middle_of(cell);
+            if !self.is_open(middle) {
+                ground.push(None);
+                continue;
+            }
+            ground.push(Some(self.land.ground(middle, 0.0)));
             let deepest = [(0.0, 0.0), (-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
                 .into_iter()
                 .filter_map(|(x, y)| {
@@ -326,28 +510,26 @@ impl World {
                 water.push(Water { at, dries_at, isle: 0 });
             }
         }
-        self.scratch.land += ground.iter().filter(|g| !g.water()).count() as f32 / ground.len() as f32;
         self.scratch.ground.insert(sector, ground);
         self.scratch.water.insert(sector, water);
     }
 
     /// Numbers the pieces of the open land: cells that touch side to side and are not sea are one piece, a lake
     /// being part of the land about it. Mist ends a piece as the sea does. Done anew whenever land opens, since
-    /// a new sector may join two pieces.
+    /// a new hex may join two pieces. And counts how much of the open land is dry.
     fn chart(&mut self) {
-        let cells = (SECTOR_CELLS * SECTOR_CELLS) as usize;
-        let mut isles: Map<Sector, Vec<u32>> = self.open.iter().map(|sector| (*sector, vec![0; cells])).collect();
+        let mut isles: Map<Sector, Vec<u32>> = self.open.iter().map(|sector| (*sector, vec![0; CELLS])).collect();
         let mut pieces = 0;
         let mut reached = Vec::new();
         for &sector in &self.open {
-            for index in 0..cells as i32 {
+            for index in 0..CELLS as i32 {
                 reached.push((sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS));
                 let mut any = false;
                 while let Some(cell) = reached.pop() {
                     let within = Land::sector_of_cell(cell);
                     let (Some(numbers), Some(ground)) = (isles.get_mut(&within), self.scratch.ground.get(&within)) else { continue };
                     let at = Self::cell_index(cell);
-                    if numbers[at] != 0 || ground[at] == Ground::Sea {
+                    if numbers[at] != 0 || matches!(ground[at], None | Some(Ground::Sea)) {
                         continue;
                     }
                     if !any {
@@ -359,6 +541,7 @@ impl World {
             }
         }
         self.scratch.isles = isles;
+        self.scratch.land = self.scratch.ground.values().flatten().flatten().filter(|ground| !ground.water()).count() as f32 / CELLS as f32;
         let mut watered = vec![false; pieces as usize + 1];
         let mut water = std::mem::take(&mut self.scratch.water);
         for spot in water.values_mut().flatten() {
@@ -383,44 +566,76 @@ impl World {
         self.scratch.watered.get(self.isle_at(p) as usize).copied().unwrap_or(false)
     }
 
-    /// Whether there is room for one more sector.
+    /// Whether there is room for one more hex.
     #[must_use]
     pub fn can_grow(&self) -> bool {
-        self.open.len() < SECTORS_AT_MOST
+        self.hexes.len() < HEXES_AT_MOST
     }
 
-    /// Opens a sector: its mist lifts and its grass is counted from now.
-    pub fn open_sector(&mut self, sector: Sector) -> bool {
-        if !self.open.insert(sector) {
+    /// Whether the mist has drawn back from a place.
+    #[must_use]
+    pub fn is_open(&self, p: Vec2) -> bool {
+        self.hexes.contains(&Land::hex_of(p))
+    }
+
+    /// Opens a hex: its mist lifts and its grass is counted from now.
+    pub fn open_hex(&mut self, hex: Hex) -> bool {
+        if !self.hexes.insert(hex) {
             return false;
         }
-        self.know(sector);
+        for sector in self.keep(hex) {
+            self.know(sector);
+        }
+        for cell in Land::hex_cells(hex) {
+            let (sector, index) = (Land::sector_of_cell(cell), Self::cell_index(cell));
+            let ground = self.scratch.ground[&sector][index];
+            if let Some(ground) = ground {
+                self.sow(sector, index, ground);
+            }
+        }
         self.chart();
-        let grass = self.scratch.ground[&sector]
-            .iter()
-            .map(|g| if g.water() { 0.0 } else { g.fertility() * self.rng.between(0.45, 0.8) })
-            .collect();
-        self.grass.insert(sector, grass);
         true
     }
 
-    /// The best closed sector beside the open land: the most land, then the nearest to home.
+    /// The world grows by a hex, for a viewer or of itself: the best one beside it opens, and with it come the
+    /// animals that lived there unseen, as many as so much land is founded with. None when there is no land beside
+    /// or the world has all it can keep alive.
+    pub(crate) fn grow_land(&mut self, by: Option<&str>) -> Option<Hex> {
+        if !self.can_grow() {
+            return None;
+        }
+        let hex = self.frontier()?;
+        let before = self.scratch.land;
+        self.open_hex(hex);
+        let gained = self.scratch.land - before;
+        for kind in Kind::ALL {
+            self.settle(kind, (kind.life().founders * gained).round() as usize, Some(Land::hex_middle(hex)));
+        }
+        self.events.push(Event::NewLand { hex, by: by.map(str::to_owned) });
+        Some(hex)
+    }
+
+    /// The best closed hex beside the open land, of those with a fair share of land: the land grows round, near
+    /// its own middle and into its bays first, and prefers a hex with less water in it.
     #[must_use]
-    pub fn frontier(&self) -> Option<Sector> {
-        let mut best: Option<(Sector, f32)> = None;
-        for &(x, y) in &self.open {
-            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                let next = (x + dx, y + dy);
-                if self.open.contains(&next) {
-                    continue;
-                }
-                let worth = self.land.land_share(next);
-                if worth > 0.2 && best.is_none_or(|(_, b)| worth > b) {
-                    best = Some((next, worth));
-                }
+    pub fn frontier(&self) -> Option<Hex> {
+        let middle = self.middle();
+        let beside: BTreeSet<Hex> = self.hexes.iter().flat_map(|hex| Land::hexes_beside(*hex)).filter(|hex| !self.hexes.contains(hex)).collect();
+        let mut best: Option<(Hex, f32)> = None;
+        for hex in beside {
+            let share = self.land.hex_land_share(hex);
+            let sides = Land::hexes_beside(hex).iter().filter(|next| self.hexes.contains(next)).count();
+            let worth = share + 0.1 * sides as f32 - 0.3 * Land::hex_middle(hex).distance(middle) / (2.0 * HEX_INNER);
+            if share > 0.2 && best.is_none_or(|(_, b)| worth > b) {
+                best = Some((hex, worth));
             }
         }
-        best.map(|(sector, _)| sector)
+        best.map(|(hex, _)| hex)
+    }
+
+    /// The middle of the open land.
+    pub(crate) fn middle(&self) -> Vec2 {
+        self.hexes.iter().map(|hex| Land::hex_middle(*hex)).sum::<Vec2>() / self.hexes.len().max(1) as f32
     }
 
     /// How many of a kind the open land carries.
@@ -447,13 +662,13 @@ impl World {
     /// Whether an animal may stand there: open land, not water.
     #[must_use]
     pub fn walkable(&self, p: Vec2) -> bool {
-        self.open.contains(&Land::sector_of(p)) && !self.land.is_water(p, self.sky.level)
+        self.is_open(p) && !self.land.is_water(p, self.sky.level) && !self.in_crater(p)
     }
 
     /// Whether there is a lake to drink from within `reach` of a place, looked for ring by ring as land is.
     #[must_use]
     pub fn water_within(&self, near: Vec2, reach: f32) -> bool {
-        let wet = |p: Vec2| self.open.contains(&Land::sector_of(p)) && self.land.is_lake(p, self.sky.level);
+        let wet = |p: Vec2| self.is_open(p) && self.fresh(p);
         wet(near) || (1..=(reach / 30.0) as i32).any(|ring| (0..16).any(|turn| wet(near + Vec2::from_angle(turn as f32 * std::f32::consts::FRAC_PI_8) * (ring as f32 * 30.0))))
     }
 
@@ -466,13 +681,14 @@ impl World {
         self.grass.get(&Land::sector_of_cell(cell)).map_or(0.0, |g| g[Self::cell_index(cell)])
     }
 
-    pub(crate) fn graze(&mut self, cell: Cell, bite: f32) -> bool {
+    /// Takes a bite of a cell's grass, down to `least`, the lowest whoever bites can crop; false when it is there.
+    pub(crate) fn graze(&mut self, cell: Cell, bite: f32, least: f32) -> bool {
         let Some(grass) = self.grass.get_mut(&Land::sector_of_cell(cell)) else { return false };
         let sward = &mut grass[Self::cell_index(cell)];
-        if *sward <= STUBBLE + 0.01 {
+        if *sward <= least + 0.01 {
             return false;
         }
-        *sward = (*sward - bite).max(STUBBLE);
+        *sward = (*sward - bite).max(least);
         true
     }
 
@@ -531,31 +747,32 @@ impl World {
 
     /// Anywhere on open land that has water to drink; on any open land when chance finds none such.
     pub(crate) fn anywhere(&mut self) -> Vec2 {
-        let sectors: Vec<Sector> = self.open.iter().copied().collect();
+        let hexes: Vec<Hex> = self.hexes.iter().copied().collect();
         for attempt in 0..260 {
-            let (x, y) = sectors[self.rng.below(sectors.len())];
-            let p = Vec2::new((x as f32 + self.rng.unit()) * SECTOR, (y as f32 + self.rng.unit()) * SECTOR);
+            let hex = hexes[self.rng.below(hexes.len())];
+            let p = Land::hex_middle(hex) + Vec2::new(self.rng.between(-HEX_INNER, HEX_INNER), self.rng.between(-HEX, HEX));
             if self.walkable(p) && (attempt >= 200 || self.watered(p)) {
                 return p;
             }
         }
-        Vec2::new((sectors[0].0 as f32 + 0.5) * SECTOR, (sectors[0].1 as f32 + 0.5) * SECTOR)
+        Land::hex_middle(hexes[0])
     }
 
     /// A place at the rim of the open land, where the mist begins, on land with water: strays come from there.
     fn rim(&mut self) -> Vec2 {
         let mut sides = Vec::new();
-        for &(x, y) in &self.open {
-            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                if !self.open.contains(&(x + dx, y + dy)) {
-                    sides.push(((x, y), Vec2::new(dx as f32, dy as f32)));
+        for &hex in &self.hexes {
+            for (out, next) in HEX_WAYS.into_iter().zip(Land::hexes_beside(hex)) {
+                if !self.hexes.contains(&next) {
+                    sides.push((Land::hex_middle(hex), out));
                 }
             }
         }
         for _ in 0..80 {
-            let ((x, y), out) = sides[self.rng.below(sides.len())];
+            let (middle, out) = sides[self.rng.below(sides.len())];
+            // A side is as long as a hex's middle is far from its corners.
             let (along, inward) = (self.rng.between(-0.45, 0.45), self.rng.between(60.0, 420.0));
-            let p = (Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + out * 0.5 + out.perp() * along) * SECTOR - out * inward;
+            let p = middle + out * (HEX_INNER - inward) + out.perp() * along * HEX;
             if self.walkable(p) && self.watered(p) {
                 return p;
             }
@@ -575,7 +792,15 @@ impl World {
     /// A herd or pack grown too large parts in two, down its middle. The young stay in their mother's herd, so
     /// without this a kind would in time be one herd of hundreds, all drawn to one middle: a heap, not a herd.
     fn part_herds(&mut self) {
-        let Some((&group, &(_, middle, _))) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > 2 * Self::together(*kind)) else { return };
+        let most = |kind: Kind| if kind == Kind::Wolf { PACK_AT_MOST } else { 2 * Self::together(kind) };
+        if let Some(group) = self.scratch.groups.iter().find(|(_, (kind, _, size))| *size as usize > most(*kind)).map(|(group, _)| *group) {
+            self.part(group);
+        }
+    }
+
+    /// One herd or pack becomes two.
+    pub(crate) fn part(&mut self, group: u32) {
+        let Some(&(kind, middle, _)) = self.scratch.groups.get(&group) else { return };
         let across = Vec2::from_angle(group as f32);
         let mut side: Vec<(f32, u32)> = self.animals.iter().filter(|a| a.group == group).map(|a| ((a.at - middle).dot(across), a.id)).collect();
         side.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -583,6 +808,9 @@ impl World {
         let new = self.new_group();
         for a in self.animals.iter_mut().filter(|a| leaving.contains(&a.id)) {
             a.group = new;
+        }
+        if kind == Kind::Wolf {
+            self.pack_parted(group, new, middle);
         }
     }
 
@@ -617,7 +845,9 @@ impl World {
         let id = self.next_id;
         self.next_id += 1;
         let breed_in = self.rng.between(0.2, 1.0) * kind.life().breeds_every;
-        self.animals.push(Animal::new(id, kind, female, at, age, group, genes, breed_in));
+        let mut animal = Animal::new(id, kind, female, at, age, group, genes, breed_in);
+        animal.past = lives::Past::begun(id, at, age, self.time);
+        self.animals.push(animal);
         id
     }
 
@@ -629,6 +859,11 @@ impl World {
         s.groups.clear();
         s.hunts.clear();
         s.counts = [0; 5];
+        s.marks = [[0; MARKS]; 5];
+        let (snow, night) = (sky::Sky::season(self.time).0 == 3 || self.sky.weather() == sky::Spell::Snow, self.sky.night(self.time));
+        // Under a full moon's hunt all is seen as by day.
+        s.shade = (snow, night && !self.fate.moonlit());
+        let (night, guest) = (s.shade.1, self.fate.secrets.guest());
         for list in s.buckets.values_mut() {
             list.clear();
         }
@@ -641,10 +876,14 @@ impl World {
                 group: a.group,
                 running: matches!(a.doing, Doing::Hunt) && a.velocity.length_squared() > life.walk * life.walk * 1.4,
                 resting: a.doing == Doing::Rest,
-                weak: a.age < life.grown_at || a.age > life.old_at || a.health < 50.0 || a.sick_until > self.time,
-                grown_male: !a.female && a.age >= life.grown_at,
+                weak: !a.grown() || a.old() || a.health < 50.0 || a.sick_until > self.time,
+                grown_male: !a.female && a.grown(),
                 sick: a.sick_until > self.time,
+                shows: if a.id == guest { 0.01 } else { a.genes.mark.seen(snow, night) * self.places.cover(&s.survey, a.at, !a.grown()) },
+                brittle: a.brittle(),
+                kin: a.genes.nature.kin,
             });
+            s.marks[a.kind.index()][a.genes.mark.index()] += 1;
             s.by_id.insert(a.id, index as u32);
             s.counts[a.kind.index()] += 1;
             let bucket = ((a.at.x / BUCKET).floor() as i32, (a.at.y / BUCKET).floor() as i32);
@@ -683,7 +922,7 @@ impl World {
     fn way(&self, from: Vec2, to: Vec2) -> bool {
         (1..=4).all(|n| {
             let p = from.lerp(to, n as f32 / 5.0);
-            self.open.contains(&Land::sector_of(p)) && !self.land.is_sea(p)
+            self.is_open(p) && !self.land.is_sea(p)
         })
     }
 
@@ -718,6 +957,10 @@ impl World {
                 }
             }
         };
+        for &at in &self.scratch.survey.craters {
+            // One of these never goes dry.
+            offer(&mut best, &Water { at, dries_at: f32::MIN, isle: self.isle_at(at) });
+        }
         for y in sy - 1..=sy + 1 {
             for x in sx - 1..=sx + 1 {
                 for spot in self.scratch.water.get(&(x, y)).into_iter().flatten() {
@@ -766,6 +1009,12 @@ impl World {
         if self.scratch.seen.len() != self.animals.len() {
             self.look();
         }
+        if second {
+            self.saga_step();
+            self.places_step();
+            self.strains_step();
+            self.fate_step();
+        }
         let rates = self.sky.rates(self.time);
         let mut animals = std::mem::take(&mut self.animals);
         for a in &mut animals {
@@ -781,6 +1030,7 @@ impl World {
         self.bury();
         if second {
             self.feel();
+            self.remember();
         }
         // Who lives has changed: the counts and herds are taken again, for whoever asks between ticks.
         self.look();
@@ -793,14 +1043,16 @@ impl World {
         let anywhere = if self.animals.is_empty() { Vec2::ZERO } else { self.animals[self.rng.below(self.animals.len())].at };
         match season {
             1 => {
-                if self.rng.chance(0.3) {
-                    let _ = self.cast(Power::Drought, None, NATURE, anywhere);
-                }
-                if self.rng.chance(0.35) {
-                    let _ = self.cast(Power::Fire, None, NATURE, anywhere);
+                // One or the other: a small island that burns in its own drought is bare by the winter, and a frost on
+                // top of that starves all but a few. A year of low water is drought enough by itself.
+                if self.sky.tide >= 0.0 {
+                    let power = if self.rng.chance(0.3) { Some(Power::Drought) } else { self.rng.chance(0.5).then_some(Power::Fire) };
+                    if let Some(power) = power {
+                        let _ = self.cast(power, None, NATURE, anywhere);
+                    }
                 }
             }
-            3 if self.rng.chance(0.3) => {
+            3 if !self.starving() && self.rng.chance(0.3) => {
                 let _ = self.cast(Power::Frost, None, NATURE, anywhere);
             }
             _ => {
@@ -814,8 +1066,19 @@ impl World {
         }
     }
 
-    /// The quiet way back for a kind that cannot go on by itself, died out or left with one sex: when it has
-    /// been so for years, a few strays of it walk in out of the mist with a spring. Not into a storm.
+    /// Whether a good part of those that graze go hungry already.
+    fn starving(&self) -> bool {
+        let (mut all, mut hungry) = (0, 0);
+        for a in self.animals.iter().filter(|a| a.kind.life().prey.is_empty()) {
+            all += 1;
+            hungry += u32::from(a.hunger > 65.0);
+        }
+        hungry * 3 > all
+    }
+
+    /// The quiet way back for a kind that cannot go on by itself. One that died out comes back as a pair a year
+    /// later; one left with a single sex waits years for a few strays. They walk in out of the mist with a
+    /// spring, and not into a storm.
     fn strays(&mut self, season: u8) {
         for kind in Kind::ALL {
             let (mut females, mut males) = (false, false);
@@ -830,10 +1093,16 @@ impl World {
             return;
         }
         for kind in Kind::ALL {
-            if self.unpaired[kind.index()] >= STRAYS_AFTER {
+            let waited = self.unpaired[kind.index()];
+            let gone = !self.animals.iter().any(|a| a.kind == kind);
+            if waited >= STRAYS_AFTER || (gone && waited >= RETURN_AFTER) {
                 self.unpaired[kind.index()] = 0;
                 let from = self.rim();
-                self.settle(kind, STRAYS, Some(from));
+                let first = self.animals.len();
+                self.settle(kind, if gone { 2 } else { STRAYS }, Some(from));
+                if gone {
+                    self.returned(kind, first);
+                }
                 self.look();
             }
         }
@@ -851,7 +1120,8 @@ impl World {
         for (sector, grass) in &mut self.grass {
             let ground = &self.scratch.ground[sector];
             for (index, sward) in grass.iter_mut().enumerate() {
-                let fertility = ground[index].fertility();
+                let Some(ground) = ground[index] else { continue };
+                let fertility = ground.fertility();
                 if fertility > 0.0 {
                     let top = 0.35 + 0.65 * fertility;
                     *sward += 0.012 * rates.growth * golden * fertility * sward.max(0.05) * (top - *sward).max(0.0) / top;
@@ -888,9 +1158,7 @@ impl World {
                 if self.fires.len() >= FIRES_AT_MOST || self.fires.contains_key(&next) || self.scorched.contains_key(&next) {
                     continue;
                 }
-                let sector = Land::sector_of_cell(next);
-                let Some(ground) = self.scratch.ground.get(&sector).filter(|_| self.open.contains(&sector)) else { continue };
-                let kind = ground[Self::cell_index(next)];
+                let Some(kind) = self.scratch.ground.get(&Land::sector_of_cell(next)).and_then(|ground| ground[Self::cell_index(next)]) else { continue };
                 let damp = if kind == Ground::Swamp { 0.3 } else { 1.0 };
                 let catches = 0.11 * (self.grass_at(next) * 1.7).min(1.0) * rates.fire * damp * kind.fertility().min(0.8);
                 if self.rng.chance(catches) {
@@ -908,6 +1176,7 @@ impl World {
         for cell in out {
             self.fires.remove(&cell);
             self.scorched.insert(cell, 170.0);
+            self.burnt_out(cell);
             if let Some(grass) = self.grass.get_mut(&Land::sector_of_cell(cell)) {
                 grass[Self::cell_index(cell)] = 0.02;
             }
@@ -931,16 +1200,20 @@ impl World {
             if victim.health > 0.0 {
                 victim.health = 0.0;
                 victim.cause = Cause::Killed;
+                victim.past.slain_by = hunter;
                 self.tally.kills += 1;
                 let at = victim.at;
                 if let Some(&h) = self.scratch.by_id.get(&hunter) {
                     let hunter = &mut self.animals[h as usize];
+                    hunter.tale.kills = hunter.tale.kills.saturating_add(1);
                     hunter.doing = Doing::Eat;
                     hunter.goal = at;
                     hunter.prey = None;
+                    self.fate.struck(hunter.group);
                 }
             }
         }
+        self.settle_escapes();
     }
 
     fn settle_births(&mut self) {
@@ -948,21 +1221,56 @@ impl World {
         for (mother, young) in births {
             let Some(&index) = self.scratch.by_id.get(&mother) else { continue };
             let m = self.animals[index as usize].clone();
-            let mut father = m.genes.clone();
+            let first = self.next_id;
+            // The winner of a rut comes before all others where he won it. Then one of the first few to bear a mark,
+            // gold always and the rest as often as not: so a new mark is not lost with its first bearer. From
+            // there on it has only what the land, the hunters and the fights make of it.
+            let taken = self.rng.chance(0.5);
+            let seldom = |mark: Mark| mark != Mark::Plain && (taken || mark == Mark::Golden) && self.bearers(m.kind, mark) <= self.few(m.kind);
+            let (mut about, mut best) = (Vec::new(), 0);
             self.near(m.at, 2600.0, |seen| {
                 if seen.kind == m.kind
                     && seen.grown_male
                     && let Some(&f) = self.scratch.by_id.get(&seen.id)
                 {
-                    father = self.animals[f as usize].genes.clone();
+                    let male = &self.animals[f as usize];
+                    let won = male.tale.champion_until > self.time && seen.at.distance_squared(m.at) < WON_GROUND * WON_GROUND;
+                    // Like keeps to like: that is how a breed comes to stay one.
+                    let own = m.strain != 0 && male.strain == m.strain;
+                    let worth = if won { 9 } else { 1 + u8::from(seldom(male.genes.mark)) + 2 * u8::from(own) };
+                    if worth > best {
+                        (best, about) = (worth, Vec::new());
+                    }
+                    if worth == best {
+                        about.push(f);
+                    }
                 }
             });
+            // Any of those: were it always the same one, a kind would soon be all of one blood.
+            let (sire, father, of) = if about.is_empty() {
+                (0, m.genes.clone(), m.strain)
+            } else {
+                let sire = &self.animals[about[self.rng.below(about.len())] as usize];
+                (sire.id, sire.genes.clone(), sire.strain)
+            };
+            let den = self.cradle(m.kind, m.at);
+            let nurture = m.genes.nature.care * if den.is_some() { 1.15 } else { 1.0 };
             for _ in 0..young {
-                let at = self.beside(m.at, 50.0);
-                let genes = Genes::child(&m.genes, &father, &mut self.rng);
+                let at = self.beside(den.unwrap_or(m.at), 50.0);
+                let mut genes = Genes::child(&m.genes, &father, &mut self.rng);
+                genes.nature.bold = (genes.nature.bold + self.fate.echo.born_bold(m.group)).min(traits::MOST);
+                let new = self.mutates(&mut genes, m.kind, [m.genes.mark, father.mark], m.charmed_until > self.time);
                 let female = self.rng.chance(0.5);
-                self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                let strain = self.bred(&genes, [m.strain, of]);
+                let id = self.spawn(m.kind, at, 0.0, m.group, genes, female);
+                if let Some(child) = self.animals.last_mut() {
+                    (child.nurture, child.strain) = (nurture, strain);
+                }
+                self.born(id, &m, new);
+                self.bless(id);
             }
+            self.welcome(mother, sire, first);
+            self.count_births([mother, sire], first);
             self.tally.born += young as u64;
             self.events.push(Event::Born { kind: m.kind, at: m.at, mother, young });
         }
@@ -972,6 +1280,7 @@ impl World {
     fn bury(&mut self) {
         let time = self.time;
         let mut index = 0;
+        let mut mourned = Vec::new();
         while index < self.animals.len() {
             let a = &self.animals[index];
             if a.health > 0.0 {
@@ -990,9 +1299,16 @@ impl World {
                 at: a.at,
                 cause: a.cause,
                 name: a.name().to_owned(),
-                ward: a.ward.map(|w| w.1),
+                ward: a.ward.as_ref().map(|w| w.1.clone()),
             });
+            mourned.push(a);
         }
+        for a in &mourned {
+            self.fell(a.kind, a.at);
+            self.mourn(a);
+            self.outlived(a);
+        }
+        self.farewell(&mourned);
         self.bodies.retain(|b| b.meat > 1.0 && b.until > time);
     }
 
@@ -1011,7 +1327,7 @@ impl World {
         for id in caught {
             if let Some(&index) = self.scratch.by_id.get(&id) {
                 let a = &mut self.animals[index as usize];
-                if a.immune_until < time && self.rng.chance(0.12) {
+                if a.immune_until < time && self.rng.chance(0.12 * a.genes.nature.kin) {
                     a.sick_until = time + 55.0;
                     a.immune_until = time + 400.0;
                 }
@@ -1066,18 +1382,14 @@ impl World {
             let struck = self.animals[self.rng.below(self.animals.len())].at;
             self.ignite(struck);
         }
-        // A good year opens new land of itself, while there is room for more.
-        if self.tick.is_multiple_of((YEAR as u64) * TICKS)
-            && self.stage == Stage::Golden
-            && self.can_grow()
-            && let Some(sector) = self.frontier()
-        {
-            self.open_sector(sector);
-            self.events.push(Event::NewLand { sector, by: None });
+        // A golden age opens new land of itself, while there is room for more.
+        if self.tick.is_multiple_of((GROWS_EVERY as u64) * TICKS) && self.stage == Stage::Golden {
+            self.grow_land(None);
         }
         if self.animals.is_empty() {
             self.ended = true;
             self.events.push(Event::End);
+            self.epitaph();
         }
     }
 }
@@ -1111,11 +1423,14 @@ mod tests {
         assert_eq!(World::load(&saved[..saved.len() / 2]).err(), Some(Bad::Broken));
     }
 
-    /// A save as it was written before version 2.
-    fn saved_by_place(world: &World) -> Vec<u8> {
-        let mut out = SAVE_MARK.to_vec();
-        out.extend(SAVE_BY_PLACE.to_le_bytes());
-        postcard::to_extend(world, out).expect("a save by place")
+    /// A save as it was written before version 2, in the later shape that version had or in its first.
+    fn saved_by_place(world: &World, first: bool) -> Vec<u8> {
+        [&SAVE_MARK[..], &SAVE_BY_PLACE.to_le_bytes(), &legacy::written(world, first)].concat()
+    }
+
+    /// The world as it is now written by place, which no save is: another way of writing to compare by.
+    fn by_place(world: &World) -> Vec<u8> {
+        postcard::to_stdvec(world).expect("written by place")
     }
 
     /// A world with something in every part of it that is saved: fire, sickness, forces, votes, wards, an order.
@@ -1141,22 +1456,80 @@ mod tests {
         world
     }
 
+    /// A save of version 2 as it was before the hexes: a name nobody knows stands for a field that is not there.
+    fn without_hexes(world: &World) -> Vec<u8> {
+        let mut saved = world.save();
+        let at = saved.windows(6).position(|bytes| bytes == b"\xa5hexes").expect("the field");
+        saved[at + 5] = b'_';
+        saved
+    }
+
     #[test]
     fn a_save_from_before_the_names_is_read_and_is_saved_with_them() {
         let mut world = a_full_world();
-        let mut old = World::load(&saved_by_place(&world)).expect("a save of version 1");
-        let new = old.save();
-        assert_eq!(new[..6], *b"ISLE\x02\x00");
-        assert_eq!(new, world.save());
+        let mut old = World::load(&saved_by_place(&world, false)).expect("a save of version 1");
+        assert_eq!(old.save()[..6], *b"ISLE\x02\x00");
+        // The same world kept by names, with nothing in it that version 1 did not know.
+        let mut bare = world.clone();
+        (bare.chronicle, bare.lines) = (chronicle::Chronicle::default(), BTreeMap::new());
+        (bare.saga, bare.places, bare.strains) = (saga::Saga::default(), places::Places::default(), strains::Strains::default());
+        for a in &mut bare.animals {
+            (a.past, a.tale, a.nurture, a.strain, a.charmed_until) = (lives::Past::default(), saga::Tale::default(), 1.0, 0, 0.0);
+            (a.genes.mark, a.genes.nature) = (Mark::Plain, traits::Nature::default());
+        }
+        (bare.fate, bare.sky.tide, bare.sky.bed) = (fate::Fate::default(), 0.0, 0.0);
+        let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
+        assert_eq!(old.save(), named.save());
         let ward = |world: &World| world.animals.iter().find_map(|a| a.ward.clone());
         assert_eq!(ward(&old), Some(("tg:1".to_owned(), "Маша".to_owned())));
         // However it was kept, it lives on as it would have without having been saved.
-        let mut named = World::load(&new).expect("a save of version 2");
-        for world in [&mut world, &mut old, &mut named] {
+        let mut again = World::load(&world.save()).expect("a save of today");
+        for world in [&mut world, &mut again, &mut old, &mut named] {
             years(world, 0.1);
         }
-        assert_eq!(old.save(), world.save());
-        assert_eq!(named.save(), world.save());
+        assert_eq!(old.save(), named.save());
+        assert_eq!(again.save(), world.save());
+    }
+
+    #[test]
+    fn a_save_from_before_the_lives_is_read_and_each_ward_begins_a_line() {
+        let world = a_full_world();
+        for first in [true, false] {
+            let mut old = World::load(&saved_by_place(&world, first)).expect("a save of version 1");
+            assert_eq!((old.animals.len(), old.time, old.counts()), (world.animals.len(), world.time, world.counts()), "first shape: {first}");
+            let keeper = world.animals.iter().find(|a| a.ward.is_some()).expect("a ward");
+            let line = &old.lines["tg:1"];
+            assert_eq!((line.shown.as_str(), line.bearer, line.generation, line.seen), ("Маша", Some(keeper.id), 1, world.time));
+            assert!(old.animals.iter().all(|a| a.past.clan == a.id && (a.past.born - world.time + f64::from(a.age)).abs() < 0.01));
+            assert!(old.life(keeper.id).is_some_and(|story| story.keeper == "Маша" && story.generation == 1 && !story.lines.is_empty()));
+            years(&mut old, 0.1);
+            assert!(old.animals.iter().any(|a| a.past.mother != 0), "the young born since know their mothers");
+        }
+        // Cut short it is neither of the two shapes.
+        let whole = saved_by_place(&world, false);
+        assert_eq!(World::load(&whole[..whole.len() - 1]).err(), Some(Bad::Broken));
+        assert_eq!(World::load(&[&whole[..], &[0]].concat()).err(), Some(Bad::Broken));
+    }
+
+    #[test]
+    fn a_save_from_the_first_server_is_read_to_the_letter() {
+        // Written by hand, byte by byte, from the structs of the last server that saved by place: were it written by
+        // this one, a change to anything in it would be made to both sides and never seen.
+        let world = World::load(include_bytes!("../tests/version1.bin")).expect("a save of version 1");
+        assert_eq!((world.number, world.tick, world.time, world.mood, world.stage), (3, 777, 1234.5, 61.5, Stage::Golden));
+        let [deer, wolf] = &world.animals[..] else { panic!("{} animals", world.animals.len()) };
+        assert_eq!((deer.id, deer.kind, deer.female, deer.age, deer.genes.size), (7, Kind::Deer, true, 300.0, 1.125));
+        assert_eq!(deer.ward, Some(("tg:1".to_owned(), "Маша".to_owned())));
+        assert_eq!((wolf.id, wolf.kind, wolf.group, wolf.prey, wolf.doing, wolf.cause), (9, Kind::Wolf, 4, Some(7), Doing::Hunt, Cause::Meteor));
+        assert!(world.animals.iter().all(|a| a.genes.mark == Mark::Plain && a.tale == saga::Tale::default()));
+        assert_eq!((world.last_order.as_str(), &world.births, world.next_id, world.unpaired), ("order-7", &vec![(7, 2)], 10, [0, 1, 2, 3, 4]));
+        assert_eq!(world.sky.forces, [(sky::Force::Frost, 1300.0)]);
+        let vote = world.crowd.vote.as_ref().expect("a vote");
+        assert_eq!((&vote.choices, vote.ballots.get("tg:3")), (&vec![Power::Rain, Power::Frost], Some(&1)));
+        assert_eq!((world.crowd.cheers.get("tg:2"), world.tally.kills, world.hexes.len()), (Some(&Kind::Wolf), 5, Land::hexes_in((0, 0)).len()));
+        let named = world.save();
+        assert_eq!(named[..6], *b"ISLE\x02\x00");
+        assert_eq!(World::load(&named).expect("a save of version 2").save(), named);
     }
 
     #[test]
@@ -1164,9 +1537,9 @@ mod tests {
         let world = a_full_world();
         let back = World::load(&world.save()).expect("a save");
         // Compared by the other way of writing, so that a fault of this one could not hide itself.
-        assert_eq!(saved_by_place(&back), saved_by_place(&world));
+        assert_eq!(by_place(&back), by_place(&world));
         assert_eq!((back.fires.get(&(-5, 3)), back.scorched.get(&(-70, -1))), (Some(&2.5), Some(&9.0)));
-        assert_eq!(back.open, world.open);
+        assert_eq!((back.open, back.hexes), (world.open, world.hexes));
     }
 
     /// A thing that is saved, as it is before a change and after it.
@@ -1223,6 +1596,101 @@ mod tests {
         assert_eq!(rmp_serde::from_slice::<after::Beast>(&new).expect("the newer save"), beast);
     }
 
+    /// Anything a save may hold, whatever it means: for taking out of one what an older server never wrote.
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        Yes(bool),
+        Whole(u64),
+        Signed(i64),
+        Number(f64),
+        Text(String),
+        Fields(Fields),
+        List(Vec<Any>),
+        // Last: an empty map would pass for nothing.
+        Nothing(()),
+    }
+
+    struct Fields(Vec<(Any, Any)>);
+
+    impl Serialize for Fields {
+        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            to.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Fields {
+        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            struct Pairs;
+            impl<'de> serde::de::Visitor<'de> for Pairs {
+                type Value = Fields;
+
+                fn expecting(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    to.write_str("fields by their names")
+                }
+
+                fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Fields, M::Error> {
+                    let mut pairs = Vec::new();
+                    while let Some(pair) = map.next_entry()? {
+                        pairs.push(pair);
+                    }
+                    Ok(Fields(pairs))
+                }
+            }
+            from.deserialize_map(Pairs)
+        }
+    }
+
+    fn take_out(from: &mut Any, names: &[&str]) -> usize {
+        match from {
+            Any::Fields(Fields(pairs)) => {
+                let before = pairs.len();
+                pairs.retain(|(name, _)| !matches!(name, Any::Text(name) if names.contains(&name.as_str())));
+                before - pairs.len() + pairs.iter_mut().map(|(_, value)| take_out(value, names)).sum::<usize>()
+            }
+            Any::List(list) => list.iter_mut().map(|one| take_out(one, names)).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_save_from_before_the_omens_is_read_and_goes_on() {
+        let world = a_full_world();
+        let saved = world.save();
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        assert_eq!(take_out(&mut all, &["fate", "tide", "bed"]), 3);
+        let mut old = saved[..6].to_vec();
+        rmp_serde::encode::write_named(&mut old, &all).expect("written as before");
+        let mut back = World::load(&old).expect("an older save");
+        assert_eq!((&back.fate, back.sky.tide, back.sky.bed), (&fate::Fate::default(), 0.0, 0.0));
+        assert_eq!((back.counts(), back.time, back.lines.len()), (world.counts(), world.time, world.lines.len()));
+        years(&mut back, 0.2);
+        assert!(back.animals.len() > 50 && back.fate != fate::Fate::default());
+    }
+
+    #[test]
+    fn a_save_from_before_the_marks_and_the_breeds_and_the_places_is_read_and_goes_on() {
+        let mut world = a_full_world();
+        for a in &mut world.animals {
+            a.genes.mark = Mark::Plain;
+        }
+        let saved = world.save();
+        let mut all: Any = rmp_serde::from_slice(&saved[6..]).expect("the save as it is");
+        // Of every animal its mark, its tale and what it is beyond its build, and of the world its saga, places and breeds.
+        let since = ["mark", "tale", "nature", "nurture", "strain", "charmed_until", "saga", "places", "strains"];
+        assert_eq!(take_out(&mut all, &since), 6 * world.animals.len() + 3);
+        let mut old = saved[..6].to_vec();
+        rmp_serde::encode::write_named(&mut old, &all).expect("written as before");
+        let mut back = World::load(&old).expect("an older save");
+        assert_eq!((back.counts(), back.time, back.animals[0].ward.clone()), (world.counts(), world.time, world.animals[0].ward.clone()));
+        assert!(back.animals.iter().all(|a| a.genes.mark == Mark::Plain && a.tale == saga::Tale::default()));
+        assert!(back.animals.iter().all(|a| a.genes.nature == traits::Nature::default() && a.nurture == 1.0 && a.strain == 0));
+        assert!(back.places == places::Places::default() && back.strains == strains::Strains::default());
+        years(&mut back, 0.2);
+        assert!(back.animals.len() > 50);
+        assert!(back.animals.iter().any(|a| a.genes.nature != traits::Nature::default()), "the young born since differ");
+    }
+
     #[test]
     fn a_save_with_names_in_it_stays_small() {
         let mut world = World::new(3, 1);
@@ -1234,8 +1702,8 @@ mod tests {
         let begun = std::time::Instant::now();
         let named = world.save();
         let took = begun.elapsed();
-        let by_place = saved_by_place(&world);
-        println!("{} animals, {} sectors: {} bytes by place, {} with names, written in {took:?}", world.animals.len(), world.open.len(), by_place.len(), named.len());
+        let by_place = saved_by_place(&world, false);
+        println!("{} animals, {} hexes: {} bytes by place, {} with names, written in {took:?}", world.animals.len(), world.hexes.len(), by_place.len(), named.len());
         assert!(named.len() < by_place.len() * 4 && named.len() < 1_000_000, "{} bytes, {} by place", named.len(), by_place.len());
     }
 
@@ -1303,7 +1771,7 @@ mod tests {
         world.cast(Power::Rain, None, "Маша", at).expect("rain");
         assert!(world.sky.level > 0.5);
         seconds(&mut world, 60.0);
-        let afloat = world.animals.iter().filter(|a| !world.walkable(a.at)).count();
+        let afloat = world.animals.iter().filter(|a| !world.goes(a, a.at)).count();
         assert_eq!(afloat, 0, "of {}", world.animals.len());
     }
 
@@ -1315,7 +1783,10 @@ mod tests {
         let deer = &mut world.animals[0];
         (deer.thirst, deer.doing, deer.goal) = (80.0, Doing::Drink, edge - inland * 10.0);
         let mut drank_at = None;
+        let level = world.sky.level;
         for _ in 0..120 {
+            // The lake stays as it is: one that rose about the deer as it drank would send it up the bank.
+            world.sky.level = level;
             let before = world.animals[0].thirst;
             world.step();
             let deer = &world.animals[0];
@@ -1374,11 +1845,133 @@ mod tests {
                 let water = world.water_near(a.at, a.id, &[]).expect("water");
                 assert_eq!(world.isle_at(water), world.isle_at(a.at), "seed {seed}");
             }
-            for &(x, y) in &world.open {
-                let beside = [(1, 0), (0, 1), (-1, 0), (0, -1)].iter().any(|(dx, dy)| world.open.contains(&(x + dx, y + dy)));
-                assert!(beside || world.open.len() == 1, "seed {seed}: sector {x}, {y} is open alone in the mist");
+            assert_eq!(world.hexes.len(), HEXES_AT_FIRST, "seed {seed}");
+            for hex in &world.hexes {
+                let beside = Land::hexes_beside(*hex).iter().any(|next| world.hexes.contains(next));
+                assert!(beside, "seed {seed}: hex {hex:?} is open alone in the mist");
             }
         }
+    }
+
+    /// The grass is kept for the sectors the open hexes reach into and no others, and only what is open has any.
+    fn holds_together(world: &World) {
+        let cells: BTreeSet<Cell> = world.hexes.iter().flat_map(|hex| Land::hex_cells(*hex)).collect();
+        assert_eq!(world.open, cells.iter().map(|cell| Land::sector_of_cell(*cell)).collect());
+        assert!(world.open.iter().eq(world.grass.keys()));
+        for (sector, grass) in &world.grass {
+            for (index, sward) in grass.iter().enumerate() {
+                let cell = (sector.0 * SECTOR_CELLS + index as i32 % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index as i32 / SECTOR_CELLS);
+                assert!(*sward == 0.0 || cells.contains(&cell), "grass under the mist at {cell:?}");
+                assert_eq!(world.scratch.ground[sector][index].is_some(), cells.contains(&cell), "{cell:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_land_opens_hex_by_hex_and_no_animal_stands_in_the_mist() {
+        for seed in [11, 12] {
+            let mut world = World::new(seed, 1);
+            for _ in 0..12 {
+                let (hexes, land, animals) = (world.hexes.clone(), world.scratch.land, world.animals.len());
+                world.events.clear();
+                let hex = world.grow_land(Some("Вася")).expect("land beside");
+                assert_eq!(world.events, [Event::NewLand { hex, by: Some("Вася".to_owned()) }]);
+                assert_eq!(world.hexes.difference(&hexes).copied().collect::<Vec<_>>(), [hex], "one at a time");
+                assert!(Land::hexes_beside(hex).iter().any(|next| hexes.contains(next)), "beside what was open");
+                assert!(world.scratch.land > land + 0.07 && world.animals.len() > animals, "land, and animals with it");
+                holds_together(&world);
+                for _ in 0..(20.0 / DT) as u32 {
+                    world.step();
+                    for a in &world.animals {
+                        assert!(world.is_open(a.at), "seed {seed}: {:?} {:?} in the mist at {}", a.kind, a.doing, a.at);
+                    }
+                }
+            }
+            // Nineteen hexes about a middle are two rings; the land grows round, not out in an arm.
+            let middle = world.hexes.iter().map(|hex| Land::hex_middle(*hex)).sum::<Vec2>() / world.hexes.len() as f32;
+            assert!(world.hexes.iter().all(|hex| Land::hex_middle(*hex).distance(middle) < 8.5 * HEX_INNER), "seed {seed}: {:?}", world.hexes);
+        }
+    }
+
+    /// A world as it was kept before the hexes, open by whole sectors, with animals all over them.
+    fn a_world_of_sectors() -> World {
+        let mut world = World::new(11, 1);
+        let home = world.land.home();
+        world.open = [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)].map(|(x, y)| (home.0 + x, home.1 + y)).into();
+        world.grass = world.open.iter().map(|sector| (*sector, world.land.cells(*sector).iter().map(|ground| ground.fertility() * 0.77).collect())).collect();
+        world.hexes.clear();
+        world.animals.clear();
+        for (n, sector) in world.open.clone().into_iter().enumerate() {
+            for index in 0..CELLS as i32 {
+                let at = Land::middle_of((sector.0 * SECTOR_CELLS + index % SECTOR_CELLS, sector.1 * SECTOR_CELLS + index / SECTOR_CELLS));
+                if index % 9 == 0 && !world.land.is_water(at, world.sky.level) {
+                    let genes = Genes::first(&mut world.rng);
+                    world.spawn(Kind::ALL[(index as usize + n) % 5], at, 300.0, 0, genes, index % 2 == 0);
+                }
+            }
+        }
+        for (n, a) in world.animals.iter_mut().enumerate() {
+            a.ward = Some((format!("tg:{n}"), format!("Зритель {n}")));
+        }
+        world
+    }
+
+    #[test]
+    fn a_save_from_before_the_hexes_opens_as_hexes_and_loses_no_animal() {
+        let old = a_world_of_sectors();
+        let by_place = saved_by_place(&old, false);
+        let by_name = without_hexes(&old);
+        let mut world = World::load(&by_place).expect("version 1");
+        let named = World::load(&by_name).expect("version 2");
+        assert_eq!((saved_by_place(&named, false), &named.hexes), (saved_by_place(&world, false), &world.hexes));
+
+        let expected: BTreeSet<Hex> = old.open.iter().flat_map(|sector| Land::hexes_in(*sector)).collect();
+        assert_eq!(world.hexes, expected);
+        assert!(expected.iter().all(|hex| old.open.contains(&Land::sector_of(Land::hex_middle(*hex)))));
+        holds_together(&world);
+        let moved = world.animals.iter().zip(&old.animals).filter(|(a, b)| a.at != b.at).count();
+        assert!(moved > 0 && moved < old.animals.len() / 2, "{moved} of {} moved", old.animals.len());
+        for (a, b) in world.animals.iter().zip(&old.animals) {
+            assert_eq!((a.id, &a.ward), (b.id, &b.ward));
+            assert!(world.walkable(a.at), "{:?} at {}", a.kind, a.at);
+            assert!(world.watered(a.at), "{:?} at {} has no water on its land", a.kind, a.at);
+            assert!(a.at == b.at || !world.is_open(b.at) || !world.watered(b.at), "one that stood on open land with water stays there");
+        }
+        // Where the land was open and is, the grass is as it was.
+        let sector = world.land.home();
+        assert!(world.grass[&sector].iter().zip(&old.grass[&sector]).all(|(now, then)| *now == 0.0 || now == then));
+        // Turned once: saved, it is a world of hexes, and both live on alike with no one in the mist.
+        let mut again = World::load(&world.save()).expect("a save");
+        assert_eq!(again.save(), world.save());
+        for _ in 0..300 {
+            world.step();
+            again.step();
+            assert!(world.animals.iter().all(|a| world.is_open(a.at)));
+        }
+        assert_eq!(again.save(), world.save());
+    }
+
+    #[test]
+    fn whoever_is_cut_off_from_water_is_brought_to_it() {
+        // A hex open by itself across the sea or the mist, with dry land in it and no lake.
+        let cut_off = |seed: u64| {
+            let world = World::new(seed, 1);
+            let home = world.land.home_hex();
+            let far = (-5..=5).flat_map(|x| (-5..=5).map(move |y| (home.0 + x, home.1 + y))).filter(|hex| !world.hexes.contains(hex) && world.land.hex_land_share(*hex) > 0.2);
+            far.take(30).find_map(|hex| {
+                let mut world = world.clone();
+                world.open_hex(hex);
+                let dry = Land::hex_cells(hex).into_iter().map(Land::middle_of).find(|at| world.walkable(*at) && !world.watered(*at))?;
+                Some((world, dry))
+            })
+        };
+        let (mut world, dry) = (1..=6).find_map(cut_off).expect("a piece of land with no lake");
+        let before: Vec<Vec2> = world.animals.iter().map(|a| a.at).collect();
+        world.animals[0].at = dry;
+        world.bring_to_water();
+        let a = &world.animals[0];
+        assert!(a.at != dry && world.walkable(a.at) && world.watered(a.at) && world.water_near(a.at, a.id, &[]).is_some());
+        assert!(world.animals.iter().zip(&before).skip(1).all(|(a, before)| a.at == *before), "the rest stay where they are");
     }
 
     #[test]
@@ -1388,12 +1981,13 @@ mod tests {
         while world.can_grow() {
             world.cast(Power::NewLand, None, "Вася", at).expect("land beside");
         }
-        assert_eq!(world.open.len(), SECTORS_AT_MOST);
+        assert_eq!(world.hexes.len(), HEXES_AT_MOST);
+        holds_together(&world);
         assert_eq!(world.cast(Power::NewLand, None, "Вася", at), Err(power::Refused::NoLand));
         // A golden year opens none either.
         (world.stage, world.tick) = (Stage::Golden, YEAR as u64 * TICKS - 1);
         world.step();
-        assert_eq!(world.open.len(), SECTORS_AT_MOST);
+        assert_eq!(world.hexes.len(), HEXES_AT_MOST);
     }
 
     #[test]
@@ -1401,16 +1995,14 @@ mod tests {
         let mut world = World::new(5, 1);
         world.animals.retain(|a| a.kind != Kind::Wolf && (a.kind != Kind::Fox || a.female));
         world.look();
-        let mut back = false;
+        let (mut back, mut both) = (false, false);
         for _ in 0..(f32::from(STRAYS_AFTER + 5) * SEASON / DT) as u32 {
             world.step();
-            back |= world.events.drain(..).any(|event| event == Event::Back(Kind::Wolf));
+            back |= world.events.drain(..).any(|event| matches!(event, Event::Saga(saga::Told::Returned { kind: Kind::Wolf, .. })));
+            both |= world.animals.iter().any(|a| a.kind == Kind::Wolf && a.female) && world.animals.iter().any(|a| a.kind == Kind::Wolf && !a.female);
         }
-        assert!(back && world.count(Kind::Wolf) >= 2, "{:?}", world.counts());
-        for kind in [Kind::Wolf, Kind::Fox] {
-            let males = world.animals.iter().filter(|a| a.kind == kind && !a.female).count();
-            assert!(males > 0, "{kind:?}: no male came");
-        }
+        assert!(back && both, "{:?}", world.counts());
+        assert!(world.animals.iter().any(|a| a.kind == Kind::Fox && !a.female), "no dog fox came");
         // The lightning of a hell tires a year after it broke; ill done by a viewer keeps it up.
         (world.stage, world.storm_until) = (Stage::Hell, world.time + 5.0);
         assert!(world.storm());
@@ -1428,6 +2020,8 @@ mod tests {
     #[test]
     fn a_herd_is_seen_as_its_animals() {
         let mut world = World::new(3, 1);
+        // How a herd stands of itself: no omen calls it together or scatters it.
+        world.fate.off = fate::Omen::ALL.into_iter().collect();
         let (mut looked, mut heaped) = (0, 0);
         for _ in 0..24 {
             seconds(&mut world, 20.0);

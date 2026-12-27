@@ -5,11 +5,14 @@
 
 use crate::hub::{Ask, Hub, Item, Now, Stretch};
 use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, EATING, HURRYING, RESTING, STANDING};
-use island_core::{Kind, Land, Sector, SECTOR_CELLS};
+use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::Doing;
 use island_world::director::Director;
+use island_world::fate::Omen;
+use island_world::herald::Herald;
+use island_world::places::PATH;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{tell, Event, Power, World, DT, TICKS};
+use island_world::{Event, Power, World, DT, TICKS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -51,12 +54,20 @@ fn menu() -> Vec<Item> {
 
 fn sky_of(world: &World) -> Sky {
     let (season, through) = Weather::season(world.time);
-    let day = Weather::daylight(world.time);
+    let signs = world.signs();
+    // A full moon is half a day.
+    let day = Weather::daylight(world.time).max(0.4 * signs.moon);
     let tint = [[1.0, 1.0, 1.0], [1.04, 1.01, 0.92], [1.03, 0.95, 0.85], [0.9, 0.95, 1.08]][usize::from(season)];
     let light = [0, 1, 2].map(|c| (([0.34, 0.4, 0.68][c] + (1.0 - [0.34, 0.4, 0.68][c]) * day) * tint[c] * 100.0_f32).round() / 100.0);
     let weather = world.sky.weather();
     let on = |spell: Spell| if weather == spell { 1.0 } else { 0.0 };
-    Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0 }
+    Sky { season, through: (through * 100.0).round() / 100.0, year: Weather::year(world.time), light, rain: on(Spell::Rain), snow: on(Spell::Snow), fog: on(Spell::Fog), heat: on(Spell::Heat), level: (world.sky.level * 100.0).round() / 100.0, moon: signs.moon, rainbow: signs.rainbow, comet: signs.comet, stars: signs.stars }
+}
+
+/// Omens an operator has switched off, by their names with commas between: `OMENS_OFF=comet,waters`.
+fn quieted(mut world: World) -> World {
+    world.fate.off = std::env::var("OMENS_OFF").unwrap_or_default().split(',').filter_map(|id| Omen::of(id.trim())).collect();
+    world
 }
 
 /// What is gathered between two stretches.
@@ -89,20 +100,28 @@ impl Gathered {
             self.who.entry(sector).or_default().entry(a.id).or_insert_with(|| Card {
                 kind: a.kind as u8,
                 size: (a.size() * 100.0) as u16,
-                name: a.name().to_owned(),
-                ward: a.ward.as_ref().map_or_else(String::new, |w| w.1.clone()),
+                name: world.shown_name(a).to_owned(),
+                ward: world.keepers(a),
                 coat: a.genes.coat.map(|c| (c * 100.0).clamp(40.0, 160.0) as u8),
                 sick: a.sick_until > world.time,
+                line: world.generation(a),
+                state: world.state(a),
+                mark: a.genes.mark as u8,
+                aura: world.aura(a),
+                fresh: a.genes.mark != Mark::Plain && a.age < 8.0,
+                noted: world.noted(a),
+                dress: world.strain(a).map(island_world::strains::Strain::dress).unwrap_or_default(),
             });
         }
     }
 
-    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director) {
+    fn hear(&mut self, world: &World, events: &[Event], director: &mut Director, herald: &mut Herald) {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
+        herald.hear(world, events);
+        if let Some(line) = herald.say(DT) {
+            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8 });
+        }
         for event in events {
-            if let Some((text, tone)) = tell::tell(event, world) {
-                self.said.push(Said::News { at, text, tone: tone.to_owned() });
-            }
             if let Event::Cast { power: Power::Meteor, at: place, .. } = event {
                 self.flashes.push((at, place.x, place.y));
             }
@@ -134,6 +153,12 @@ impl Gathered {
         for cell in world.scorched.keys() {
             patches.entry(Land::sector_of_cell(*cell)).or_default().scorched.extend(within(*cell));
         }
+        for (cell, worn) in world.places.wear.iter().filter(|(_, worn)| **worn >= PATH * 0.7) {
+            patches.entry(Land::sector_of_cell(*cell)).or_default().paths.extend(within(*cell).into_iter().chain([(worn * 85.0).min(255.0) as u8]));
+        }
+        for site in &world.places.sites {
+            patches.entry(Land::sector_of(site.at)).or_default().sites.extend([site.at.x as i32, site.at.y as i32, site.what as i32, (site.worth * 100.0) as i32, site.kind.map_or(-1, |kind| kind as i32)]);
+        }
         for (sector, patch) in &mut patches {
             patch.looks.resize(self.shots.len(), Vec::new());
             if let Some(grass) = world.grass.get(sector) {
@@ -156,6 +181,8 @@ impl Gathered {
             stage: world.stage as u8,
             flashes: std::mem::take(&mut self.flashes),
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
+            breeds: breeds_of(world),
+            hexes: world.hexes.iter().copied().collect(),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
@@ -171,6 +198,14 @@ fn herds_of(world: &World) -> Vec<[i32; 4]> {
         *sum = (sum.0 + a.at.x, sum.1 + a.at.y, sum.2 + 1);
     }
     sums.into_iter().map(|((_, _, kind), (x, y, n))| [(x / n as f32) as i32, (y / n as f32) as i32, i32::from(kind), n]).collect()
+}
+
+/// The breeds alive, the largest first, as they are written beside the counts: «белые олени 14».
+fn breeds_of(world: &World) -> Vec<String> {
+    let of_marks = world.breeds().into_iter().map(|(kind, mark, count)| (count, mark.breed(kind)));
+    let mut all: Vec<(u32, String)> = of_marks.chain(world.strains.alive.iter().map(|s| (s.count, s.name.clone()))).collect();
+    all.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    all.into_iter().take(3).map(|(count, name)| format!("{name} {count}")).collect()
 }
 
 fn now_of(world: &World, seq: u64, first: u64) -> Now {
@@ -191,6 +226,7 @@ fn now_of(world: &World, seq: u64, first: u64) -> Now {
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
         menu: menu().into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
         sectors: world.open.len(),
+        breeds: breeds_of(world),
         ended: world.ended,
     }
 }
@@ -240,6 +276,13 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             }
             let _ = reply.send(taken);
         }
+        Ask::Here { viewer } => world.greet(&viewer),
+        Ask::Life { id, reply } => {
+            let _ = reply.send(world.life(id));
+        }
+        Ask::Find { viewer, shown, id, at, reply } => {
+            let _ = reply.send(world.find(&viewer, &shown, id, at));
+        }
     }
 }
 
@@ -248,10 +291,12 @@ fn seed_now() -> u64 {
 }
 
 /// The world that follows one that ended. It remembers the order the ended one carried out last: asked for again
-/// (its answer lost on the way to the book), that order is not carried out a second time in the new world.
+/// (its answer lost on the way to the book), that order is not carried out a second time in the new world. And the
+/// viewers' lines go on in it, each when its keeper is there.
 fn after(ended: &mut World, seed: u64) -> World {
     let mut world = World::new(seed, ended.number + 1);
     world.last_order = std::mem::take(&mut ended.last_order);
+    world.carry_lines(ended);
     world
 }
 
@@ -278,7 +323,9 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
             }
         },
     };
+    world = quieted(world);
     let mut director = Director::new(&world);
+    let mut herald = Herald::default();
     let mut gathered = Gathered::default();
     // Stretch numbers grow over restarts too, so nothing kept anywhere answers with an older world's.
     let mut n = crate::hub::unix() / 2;
@@ -286,7 +333,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
     let mut next = Instant::now();
     let mut ended_for = 0.0;
     let mut kinds: BTreeSet<Kind> = BTreeSet::new();
-    println!("world №{} seed {} · {} animals · {} sectors", world.number, world.land.seed, world.animals.len(), world.open.len());
+    println!("world №{} seed {} · {} animals · {} hexes", world.number, world.land.seed, world.animals.len(), world.hexes.len());
     loop {
         next += Duration::from_millis(1000 / TICKS);
         let now = Instant::now();
@@ -308,7 +355,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         world.step();
         let events = std::mem::take(&mut world.events);
         director.update(&world, &events, DT);
-        gathered.hear(&world, &events, &mut director);
+        gathered.hear(&world, &events, &mut director, &mut herald);
         if world.ended {
             ended_for += DT;
             world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent
@@ -331,7 +378,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if ended_for >= MOURNING {
             println!("world №{} ended in year {} · good {} ill {}", world.number, Weather::year(world.time), world.tally.good, world.tally.bad);
-            world = after(&mut world, seed_now());
+            world = quieted(after(&mut world, seed_now()));
             director = Director::new(&world);
             ended_for = 0.0;
             save(&world, data);
@@ -388,6 +435,17 @@ mod tests {
         assert_eq!((world.tally.good, world.last_order.as_str(), on_disk(&data).last_order.as_str()), (3, "b", "b"));
         assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())));
         assert_eq!(world.tally.good, 3, "so the order before it is still not cast twice");
+        // An animal kept has its keeper on its card and its life told to whoever asks.
+        let id = world.animals[0].id;
+        let (reply, mut heard) = oneshot::channel();
+        answer(&mut world, &director, &data, Ask::Adopt { viewer: "tg:1".to_owned(), shown: "Аня".to_owned(), id, reply });
+        assert_eq!(heard.try_recv(), Ok(true));
+        let (reply, mut heard) = oneshot::channel();
+        answer(&mut world, &director, &data, Ask::Life { id, reply });
+        assert!(heard.try_recv().is_ok_and(|life| life.is_some_and(|life| life.keeper == "Аня" && life.generation == 1)));
+        let mut gathered = Gathered::default();
+        gathered.look(&world, &director);
+        assert!(gathered.who.values().any(|who| who.get(&id).is_some_and(|card| card.ward == "Аня" && card.line == 1)));
         // A refusal changes nothing and is answered at once.
         world.ended = true;
         assert_eq!(rain(&mut world, &director, &data, "c"), Some(Err("ended".to_owned())));
@@ -395,6 +453,9 @@ mod tests {
         assert_eq!(rain(&mut world, &director, &data, "b"), Some(Ok(())), "what was done before the end is still done");
         let mut next = after(&mut world, 8);
         assert_eq!((next.number, next.tally.good), (2, 0));
+        assert!(next.lines.contains_key("tg:1") && next.animals.iter().all(|a| a.ward.is_none()), "a line sleeps till its keeper is there");
+        answer(&mut next, &director, &data, Ask::Here { viewer: "tg:1".to_owned() });
+        assert!(next.animals.iter().any(|a| a.ward.is_some()), "and goes on");
         assert_eq!(rain(&mut next, &director, &data, "b"), Some(Ok(())));
         assert_eq!(next.tally.good, 0, "nor is it cast in the world that follows");
         let _ = std::fs::remove_dir_all(&data);
@@ -422,6 +483,41 @@ mod tests {
         run(&Arc::new(Hub::new(asks)), &asked, &data);
         assert!(save_path(&data).join("inside").is_dir(), "the thread ended, and what was there is there");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_one_that_shines_has_no_name_on_its_card_until_it_is_found() {
+        let card = |world: &World, id: u32| {
+            let mut gathered = Gathered::default();
+            gathered.look(world, &Director::new(world));
+            gathered.who.values().find_map(|who| who.get(&id).cloned()).expect("a card")
+        };
+        // It comes by chance, on a winter's night.
+        let came = (1..=12).find_map(|seed| {
+            let mut world = World::new(seed, 1);
+            world.time = 3.5 * f64::from(island_world::SEASON) - 14.0;
+            world.fate.off = Omen::ALL.into_iter().filter(|omen| *omen != Omen::Spirit).collect();
+            (0..TICKS * 25).find_map(|_| {
+                world.step();
+                world.events.drain(..).find_map(|event| if let Event::Turn(island_world::fate::Turn::Spirit { id }) = event { Some(id) } else { None })
+            }).map(|id| (world, id))
+        });
+        let (mut world, id) = came.expect("a night on which it came");
+        let hidden = card(&world, id);
+        assert_eq!((hidden.name.as_str(), hidden.noted, hidden.mark, hidden.aura), ("???", false, Mark::Glowing as u8, Mark::Glowing.aura()));
+        assert!(world.find("tg:1", "Аня", id, island_core::Vec2::ZERO).is_some_and(|found| found.first));
+        let found = card(&world, id);
+        assert_eq!((found.name.as_str(), found.noted), (island_world::secrets::SPIRIT, true));
+    }
+
+    #[test]
+    fn a_card_says_no_more_than_there_is_and_an_older_one_is_read() {
+        let plain = Card { kind: 1, size: 98, name: "Шалун".into(), coat: [100; 3], ..Card::default() };
+        let kept = Card { ward: "Аня".into(), line: 3, state: island_core::feed::ORPHAN, ..plain.clone() };
+        assert_eq!(serde_json::to_string(&plain).expect("a card"), r#"{"kind":1,"size":98,"name":"Шалун","ward":"","coat":[100,100,100],"sick":false}"#);
+        for card in [plain, kept] {
+            assert_eq!(serde_json::from_str::<Card>(&serde_json::to_string(&card).expect("a card")).expect("read"), card);
+        }
     }
 
     #[test]
