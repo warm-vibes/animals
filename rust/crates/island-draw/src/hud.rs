@@ -27,6 +27,10 @@ const SMALL: u32 = 30;
 const LARGE: u32 = 40;
 /// The size this is laid out for; a frame of another keeps the same sizes and the same distances from its edges.
 const FACE: (usize, usize) = (252, 88);
+const fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
 /// Now and then, when nothing else is on, the cards that may be played are fanned out for so many seconds.
 const FAN_EVERY: f32 = 50.0;
 const FAN: f32 = 8.0;
@@ -47,12 +51,17 @@ pub struct Words {
     pub table: Vec<Face>,
     /// Seconds since the cards were last fanned out.
     fanned: f32,
+    /// How many times: each fan is of other cards, and stops at another.
+    fans: u32,
 }
 
 impl Words {
     pub fn pass(&mut self, seconds: f32) {
         self.news = self.news.take().map(|(text, tone, left)| (text, tone, left - seconds)).filter(|n| n.2 > 0.0);
         self.caption = self.caption.take().map(|(text, left)| (text, left - seconds)).filter(|c| c.1 > 0.0);
+        if self.fanned + seconds >= FAN_EVERY {
+            self.fans = self.fans.wrapping_add(1);
+        }
         self.fanned = (self.fanned + seconds) % FAN_EVERY;
     }
 
@@ -385,14 +394,21 @@ impl Desk<'_> {
     /// The cards that may be played, in a quiet fan; each in turn stands up.
     fn fan(&mut self, words: &Words, since: f32) {
         const DOTS: usize = 4;
-        let cards: Vec<&Face> = words.table.iter().take(FANNED).collect();
-        if cards.is_empty() {
+        if words.table.is_empty() {
             return;
         }
+        // Other cards each time, in another order: begun at a throw and gone through by a step that meets each once.
+        let throw = |n: u32| words.fans.wrapping_mul(0x9E37_79B9).wrapping_add(n.wrapping_mul(0x85EB_CA6B)).rotate_left(13).wrapping_mul(0xC2B2_AE35) >> 8;
+        let many = words.table.len();
+        let step = (1..=many).map(|n| (throw(2) as usize + n) % many + 1).find(|step| gcd(*step, many) == 1).unwrap_or(1);
+        let cards: Vec<&Face> = (0..many.min(FANNED)).map(|n| &words.table[(throw(1) as usize + n * step) % many]).collect();
         // Up from under the edge, and down again.
         let up = (since / 0.5).min((FAN - since) / 0.5).clamp(0.0, 1.0);
         let up = up * up * (3.0 - 2.0 * up);
-        let on = (since / (FAN / cards.len() as f32)) as usize % cards.len();
+        // It runs along them, slower and slower, and stops at one: at which is a throw too.
+        let ends = cards.len() * 3 + throw(3) as usize % cards.len();
+        let run = (since / (FAN * 0.55)).min(1.0);
+        let on = ((1.0 - (1.0 - run).powi(3)) * ends as f32).round() as usize % cards.len();
         let step = (CARD.0 * DOTS) as f32 + 6.0;
         let base = self.h as f32 - 112.0 + (1.0 - up) * 240.0;
         for (n, face) in cards.iter().enumerate() {
