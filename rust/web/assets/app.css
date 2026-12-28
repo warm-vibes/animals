@@ -301,6 +301,7 @@ button.card:active .lift{transform:scale(.95)}
 .acts{grid-column:1/-1;display:flex;gap:12px;margin-top:16px}
 .acts .b3{flex:1 1 0;min-width:0;height:48px;--deep:5px;display:flex;align-items:center;justify-content:center;gap:8px}
 .acts b{white-space:nowrap}
+#animalWatch{flex:0 0 auto;padding:0 14px}
 .acts .b3:only-child b,#animalAct[hidden]+.b3 b{font-size:var(--t2)}
 
 /* ---- a sheet */
