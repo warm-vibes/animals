@@ -447,7 +447,9 @@ impl World {
 
     /// The rope as it lies, and chance; then it is done.
     fn bout_ends(&mut self, bout: &mut Bout) {
-        bout.lives = self.rng.chance(bout.sure());
+        // Where no one pulled there is no pull to be true to: then it lives as often as not.
+        let unwatched = bout.people(0) + bout.people(1) == 0;
+        bout.lives = self.rng.chance(if unwatched { bout.chance().max(0.55) } else { bout.sure() });
         let same = || self.animals.iter().filter(|a| a.kind == bout.kind && a.health > 0.0);
         let spared = !bout.lives && (same().count() < KIND_AT_LEAST || same().filter(|a| a.female == bout.female && a.grown()).count() < 2);
         let strongest = |side: usize| bout.sides[side].by.iter().max_by(|a, b| a.1.total_cmp(b.1)).map_or(NATURE, |(name, _)| name.as_str()).to_owned();
@@ -583,7 +585,8 @@ impl World {
         // The strong, and those who have come through one before, begin with more of the rope.
         let start = 0.12 * Self::might(hero) - 0.06 * foes_might + 0.08 * f32::from(hero.tale.scars.min(3));
         let (name, female, kind, at, child) = (hero.name().to_owned(), hero.female, hero.kind, hero.at, child.map_or(0, |c| c.id));
-        let pull = (start + self.rng.between(-0.2, 0.2)).clamp(-0.4, 0.4);
+        // The strong side leads a little and no more: a hunt that is lost before it begins is not worth watching.
+        let pull = (0.4 * start + self.rng.between(-0.2, 0.25)).clamp(-0.25, 0.3);
         let now = self.bouts.clock;
         let bouts = &mut self.bouts;
         bouts.count += 1;
