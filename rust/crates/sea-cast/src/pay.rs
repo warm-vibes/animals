@@ -14,6 +14,7 @@ use crate::clan::{self, Met};
 use crate::hub::{Ask, Hub, Now, unix};
 use crate::tg::{Bot, name_of, username_of};
 use crate::{link, nudge, voice};
+use sea_world::deed::Deed;
 use sea_world::power::{Done, Power, Refused, Target};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -60,9 +61,42 @@ pub struct Order {
     pub power: String,
     /// Where and for whom, as it was when the invoice was made; none in a row of a layout not known here.
     pub target: Option<Target>,
+    /// The whole deed of a living card, as it was shown: what is paid for is this, and not what the card became.
+    pub deed: Option<Deed>,
     pub stars: u32,
     pub gift: bool,
     pub charge: Option<String>,
+}
+
+/// The name such orders have in the place of a power's.
+pub const DEED: &str = "deed";
+
+/// What an order is for: one of the powers, or the deed of a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Act {
+    Power(Power, Target),
+    Deed(Box<Deed>),
+}
+
+impl Act {
+    /// None when this server knows nothing of the kind, or the row cannot be read.
+    fn of(power: &str, target: Option<Target>, deed: Option<&Deed>) -> Option<Self> {
+        if power == DEED {
+            return deed.map(|deed| Self::Deed(Box::new(deed.clone())));
+        }
+        Power::of(power).zip(target).map(|(power, target)| Self::Power(power, target))
+    }
+}
+
+impl Order {
+    /// What is written of whom and what it is for.
+    pub(crate) fn kept(&self) -> String {
+        match &self.deed {
+            Some(deed) => serde_json::to_string(deed),
+            None => self.target.map_or_else(|| Ok(String::new()), |target| serde_json::to_string(&target)),
+        }
+        .unwrap_or_default()
+    }
 }
 
 /// An invoice not paid yet: what it is for.
@@ -71,6 +105,7 @@ pub struct Unpaid {
     pub stars: u32,
     pub power: String,
     pub target: Option<Target>,
+    pub deed: Option<Deed>,
 }
 
 /// What a payment turned out to be, once written down.
@@ -134,7 +169,7 @@ impl Book {
     /// A new order; a gift is as good as paid.
     pub fn write(&self, order: &Order) -> bool {
         let state = if order.gift { "paid" } else { "new" };
-        let target = order.target.and_then(|target| serde_json::to_string(&target).ok()).unwrap_or_default();
+        let target = order.kept();
         let now = unix() as f64;
         self.with(|db| {
             db.execute(
@@ -168,7 +203,8 @@ impl Book {
         self.with(|db| {
             db.query_row("SELECT stars, power, target FROM orders WHERE id=?1 AND state='new' AND made > ?2", params![id, since], |row| {
                 let text = |column: usize| row.get::<_, Option<String>>(column).map(Option::unwrap_or_default);
-                Ok(Unpaid { stars: row.get(0)?, power: text(1)?, target: serde_json::from_str(&text(2)?).ok() })
+                let (power, of) = (text(1)?, text(2)?);
+                Ok(Unpaid { stars: row.get(0)?, target: serde_json::from_str(&of).ok(), deed: deed_of(&power, &of), power })
             })
             .optional()
         })
@@ -244,7 +280,8 @@ impl Book {
         // cannot be given back rightly.
         let text = |column: usize| row.get::<_, Option<String>>(column).map(Option::unwrap_or_default);
         let stars = u32::try_from(row.get::<_, i64>(5)?).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(5, 0))?;
-        Ok(Order { id: row.get(0)?, uid: row.get(1)?, name: text(2)?, username: row.get(8)?, power: text(3)?, target: serde_json::from_str(&text(4)?).ok(), stars, gift: row.get::<_, Option<bool>>(6)?.unwrap_or(false), charge: row.get(7)? })
+        let (power, of) = (text(3)?, text(4)?);
+        Ok(Order { id: row.get(0)?, uid: row.get(1)?, name: text(2)?, username: row.get(8)?, target: serde_json::from_str(&of).ok(), deed: deed_of(&power, &of), power, stars, gift: row.get::<_, Option<bool>>(6)?.unwrap_or(false), charge: row.get(7)? })
     }
 
     /// Orders in a state, the oldest first. A row that cannot be read is said so, once, and left for a person:
@@ -327,6 +364,11 @@ impl Book {
     }
 }
 
+/// The deed kept with an order that is for one.
+fn deed_of(power: &str, kept: &str) -> Option<Deed> {
+    (power == DEED).then(|| serde_json::from_str(kept).ok()).flatten()
+}
+
 /// Why an order was not carried out, by the word kept with it, as the end of a sentence.
 #[must_use]
 pub fn why(refused: &str) -> &'static str {
@@ -342,7 +384,7 @@ fn refusal(now: &Now, at: u64, order: Option<&Unpaid>, currency: &Value, amount:
     if at as f64 - now.at >= 20.0 {
         return Some(UPDATING);
     }
-    let known = order.filter(|order| Power::of(&order.power).is_some() && order.target.is_some());
+    let known = order.filter(|order| Act::of(&order.power, order.target, order.deed.as_ref()).is_some());
     let right = known.is_some_and(|order| currency == "XTR" && *amount == json!(order.stars));
     (!right).then_some(STALE)
 }
@@ -350,8 +392,12 @@ fn refusal(now: &Now, at: u64, order: Option<&Unpaid>, currency: &Value, amount:
 /// Why what an unpaid order is for can no longer be done; None when it can. The sea is waited for no longer than the
 /// question allows: a sea that says nothing is a "no", with which no stars are taken.
 fn unfit(hub: &Hub, order: &Unpaid) -> Option<&'static str> {
-    let Some((power, target)) = Power::of(&order.power).zip(order.target) else { return Some(STALE) };
-    match sea_says(hub, |reply| Ask::Fits { power, target, reply }) {
+    let Some(act) = Act::of(&order.power, order.target, order.deed.as_ref()) else { return Some(STALE) };
+    let said = sea_says(hub, |reply| match act {
+        Act::Power(power, target) => Ask::Fits { power, target, reply },
+        Act::Deed(deed) => Ask::Payable { deed: *deed, reply },
+    });
+    match said {
         Some(Ok(())) => None,
         Some(Err(refused)) => Some(refused.words()),
         None => Some(UPDATING),
@@ -480,8 +526,7 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
         orders[..=at].rotate_right(1);
     }
     for order in orders {
-        let act = Power::of(&order.power).zip(order.target);
-        let Some((power, target)) = act else {
+        let Some(act) = Act::of(&order.power, order.target, order.deed.as_ref()) else {
             // A server of a later version may have carried it out already, and then gone back to this one.
             if begun.as_ref() != Some(&order.id) {
                 close(book, &order.id, "back", "unknown").await;
@@ -524,7 +569,11 @@ async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked>) {
         let face = book.face(order.uid);
         let by = face.map_or_else(|| order.name.clone(), |face| face.titled());
         let thanks = order.charge.is_some() && !order.gift;
-        let ask = Ask::Cast { order: order.id.clone(), power, target, by, thanks, reply };
+        let id = order.id.clone();
+        let ask = match act {
+            Act::Power(power, target) => Ask::Cast { order: id, power, target, by, thanks, reply },
+            Act::Deed(deed) => Ask::Carry { order: id, deed: *deed, by, thanks, reply },
+        };
         if !hub.send(ask) {
             return;
         }
@@ -938,7 +987,7 @@ mod tests {
     }
 
     fn order(id: &str, gift: bool) -> Order {
-        Order { id: id.to_owned(), uid: 7, name: "Вася".to_owned(), username: None, power: "shield".to_owned(), target: Some(HERE), stars: 25, gift, charge: None }
+        Order { id: id.to_owned(), uid: 7, name: "Вася".to_owned(), username: None, power: "shield".to_owned(), target: Some(HERE), deed: None, stars: 25, gift, charge: None }
     }
 
     fn sql(book: &Book, text: &str) {
@@ -962,7 +1011,7 @@ mod tests {
     fn an_order_is_paid_once_and_what_is_earned_counts_only_what_was_done() {
         let book = book("once");
         assert!(book.write(&order("a", false)) && book.write(&order("g", true)) && !book.write(&order("a", false)));
-        assert_eq!(book.unpaid("a"), Some(Unpaid { stars: 25, power: "shield".to_owned(), target: Some(HERE) }));
+        assert_eq!(book.unpaid("a"), Some(Unpaid { stars: 25, power: "shield".to_owned(), target: Some(HERE), deed: None }));
         assert_eq!(ids(&book.in_state("paid")), ["g"], "a gift needs no payment");
         assert_eq!(book.paid("a", 7, "charge-1", 25), Some(Paid::Fresh));
         assert_eq!(book.unpaid("a"), None);
@@ -1058,7 +1107,7 @@ mod tests {
     #[test]
     fn a_payment_the_world_is_sure_to_refuse_is_not_let_through() {
         let now = Now { at: 1000.0 };
-        let shade = Unpaid { stars: 25, power: "shield".to_owned(), target: Some(HERE) };
+        let shade = Unpaid { stars: 25, power: "shield".to_owned(), target: Some(HERE), deed: None };
         let (xtr, stars) = (json!("XTR"), json!(25));
         assert_eq!(refusal(&now, 1005, Some(&shade), &xtr, &stars), None);
         assert!(refusal(&now, 1020, Some(&shade), &xtr, &stars).is_some(), "the sea has been silent too long");
@@ -1070,8 +1119,8 @@ mod tests {
         assert!(refusal(&Now::default(), 1005, None, &xtr, &stars).is_some(), "a sea not heard of yet");
         // What the sea itself says of it: it is asked anew when the payer is about to pay.
         let (hub, _cast) = water(|_| Some(Ok(done())));
-        assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(Target { who: 9 }) }), Some(Refused::Gone.words()));
-        assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(HERE) }), None);
+        assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(Target { who: 9 }), deed: None }), Some(Refused::Gone.words()));
+        assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(HERE), deed: None }), None);
         assert_eq!((retry_after("Too Many Requests: retry after 35"), retry_after("Bad Request: CHARGE_ID_INVALID")), (Some(35), None));
     }
 
@@ -1083,7 +1132,7 @@ mod tests {
             let mut last = String::new();
             for ask in asked {
                 match ask {
-                    Ask::Cast { order, reply, .. } => {
+                    Ask::Cast { order, reply, .. } | Ask::Carry { order, reply, .. } => {
                         let _ = casts.send(order.clone());
                         if let Some(answer) = said(&order) {
                             if answer.is_ok() {
@@ -1095,7 +1144,10 @@ mod tests {
                     Ask::Carried { order, reply } => {
                         let _ = reply.send(order == last);
                     }
-                    Ask::Play(_) | Ask::Lab { .. } | Ask::Edit { .. } | Ask::Spend { .. } | Ask::Feed { .. } | Ask::Face { .. } | Ask::Wrote { .. } => {}
+                    Ask::Play(_) | Ask::Lab { .. } | Ask::Edit { .. } | Ask::Spend { .. } | Ask::Feed { .. } | Ask::Face { .. } | Ask::Wrote { .. } | Ask::Card { .. } => {}
+                    Ask::Payable { deed, reply } => {
+                        let _ = reply.send(if deed.who == 9 { Err(Refused::Gone) } else { Ok(()) });
+                    }
                     Ask::Fits { target, reply, .. } => {
                         let _ = reply.send(if target.who == 9 { Err(Refused::Gone) } else { Ok(()) });
                     }

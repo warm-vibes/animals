@@ -29,6 +29,7 @@ pub enum Form {
 }
 
 impl Form {
+    pub const ALL: [Self; 8] = [Self::Worm, Self::Star, Self::Bell, Self::Ray, Self::Spiny, Self::Jaws, Self::Fry, Self::Lump];
     pub const FOUNDERS: [Self; 7] = [Self::Worm, Self::Star, Self::Bell, Self::Ray, Self::Spiny, Self::Jaws, Self::Fry];
 }
 

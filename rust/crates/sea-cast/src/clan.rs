@@ -241,7 +241,7 @@ impl Book {
     /// Writes an act paid for out of its asker's balance: as good as paid, and no payment. False when the balance has
     /// not so much. Refused by the world, it is given back by its order's state, and nothing need be returned.
     pub fn spend(&self, order: &Order) -> Option<bool> {
-        let target = order.target.and_then(|target| serde_json::to_string(&target).ok()).unwrap_or_default();
+        let target = order.kept();
         self.with(|db| {
             let all = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             let (earned, spent, waiting, paid) = balance(&all, order.uid)?;
@@ -350,7 +350,7 @@ mod tests {
     }
 
     fn order(id: &str, uid: i64, stars: u32) -> Order {
-        Order { id: id.into(), uid, name: "И".into(), username: None, power: "rain".into(), target: None, stars, gift: false, charge: None }
+        Order { id: id.into(), uid, name: "И".into(), username: None, power: "rain".into(), target: None, deed: None, stars, gift: false, charge: None }
     }
 
     /// Pays, and what was paid for is carried out.

@@ -2,6 +2,8 @@
 
 use crate::body::{Cell, Edit, Genes, Kind, MOST, Part, Place, build, need, stage, whole};
 use crate::draft::{Draft, Molt};
+use crate::deck::Deck;
+use crate::evolve::{Laws, Tree};
 use crate::chem::{Air, STEPS, Way, heat, income, keep, light, vents, worth};
 use crate::form::{Form, form};
 use crate::land::{Act, FIRST, Land};
@@ -109,6 +111,9 @@ pub struct Creature {
     pub slide: f32,
     /// A guest of an event: it leaves with it.
     pub guest: bool,
+    /// Of the wild: its species in `Tree`, and the player whose line it came from, 0 for none.
+    pub species: u16,
+    pub blood: i64,
 }
 
 impl Creature {
@@ -179,7 +184,8 @@ impl Creature {
             speed: self.able.speed,
             thorn: self.able.thorn,
             life: self.able.life,
-            rare: false,
+            image: 1.0,
+            form: self.form,
             rung: self.rung,
             hunter: 0,
             spared: self.respite > 0,
@@ -207,8 +213,9 @@ pub struct Seen {
     pub speed: f32,
     pub thorn: f32,
     pub life: f32,
-    /// One of the wild whose form there is little of.
-    pub rare: bool,
+    /// How well a hunter knows such a shape, up to 1: what it seldom meets it sees only from near.
+    pub image: f32,
+    pub form: Form,
     pub rung: u8,
     /// Who is after it already, and whether it has just got away: a player has one hunter at a time, and then none for
     /// a while.
@@ -368,6 +375,11 @@ pub struct Fallen {
     pub rung: u8,
     #[serde(default)]
     pub eaten: f32,
+    /// Who did it, by number and line; 0 for hunger and sickness.
+    #[serde(default)]
+    pub by: u16,
+    #[serde(default)]
+    pub by_line: u32,
 }
 
 impl Player {
@@ -568,6 +580,14 @@ pub struct Sea {
     pub best: crate::people::Best,
     #[serde(default)]
     pub champion: i64,
+    /// Who came from whom among the wild: see `evolve`.
+    #[serde(default)]
+    pub tree: Tree,
+    #[serde(skip)]
+    pub laws: Laws,
+    /// The living cards: see `deck`.
+    #[serde(default)]
+    pub deck: Deck,
     /// The time outside, in seconds: told by whoever runs the sea.
     #[serde(skip)]
     pub clock: u64,
@@ -623,6 +643,9 @@ impl Sea {
             land: Land::default(),
             best: crate::people::Best::default(),
             champion: 0,
+            tree: Tree::default(),
+            laws: Laws::default(),
+            deck: Deck::default(),
             clock: 0,
             cursor: 0,
             fresh: Vec::new(),
@@ -725,8 +748,9 @@ impl Sea {
     }
 
     /// Lets a creature into the water.
-    fn born(&mut self, mut c: Creature) -> u16 {
+    pub(crate) fn born(&mut self, mut c: Creature) -> u16 {
         c.id = self.new_id();
+        self.settle_in(&mut c);
         c.big = if c.big > 0.0 { c.big } else if self.has(Power::Huge) { 1.9 } else { 1.0 };
         c.dies = self.tick + (480 + self.luck.below(600) as u32) * SECOND;
         c.go.phase = self.luck.part();
@@ -746,32 +770,29 @@ impl Sea {
         id
     }
 
-    /// One more wild creature, mostly of the blood of those who live.
-    fn wild(&mut self) {
+    /// Lets one in from outside, grown, out of sight of those who play.
+    pub(crate) fn let_in(&mut self, genes: Genes) {
+        self.let_in_of(genes, 0);
+    }
+
+    pub(crate) fn let_in_of(&mut self, genes: Genes, species: u16) {
         let bay = self.bay();
-        let mut luck = self.luck;
-        let wild = self.all.iter().filter(|c| c.owner == 0 && !c.guest).count();
-        let genes = match self.all.iter().filter(|c| c.owner == 0 && !c.guest).nth(luck.below(wild.max(1))) {
-            Some(alive) if luck.part() < 0.3 => alive.genes.copied(&mut luck).0,
-            _ if luck.part() < 0.8 => Genes::founder(Form::FOUNDERS[luck.below(7)], &mut luck),
-            _ => Genes::any(&mut luck),
-        };
-        let mut at = luck.place(bay);
+        let mut at = self.luck.place(bay);
         for _ in 0..6 {
             if self.players.values().filter(|p| p.open > 0).filter_map(|p| self.find(p.creature)).all(|c| c.go.at.far(at) > 36.0) {
                 break;
             }
-            at = luck.place(bay);
+            at = self.luck.place(bay);
         }
-        self.luck = luck;
-        let cells = 1 + self.luck.below(whole(&genes).min(bay.cells));
         let go = Motion { at, turn: Turn::to(self.luck.way()), ..Motion::default() };
-        let mut c = Creature { genes, go, ..Creature::default() };
-        c.raised(cells);
-        self.born(c);
+        let mut c = Creature { genes, go, species, safe: 40, ..Creature::default() };
+        c.raised(bay.cells);
+        c.food = c.need() * 0.6;
+        let id = self.born(c);
+        self.discover(id);
     }
 
-    /// Lets in a founder of a form, or of none.
+    /// Lets in one of the first, of a form or of none: only a new sea has them.
     fn founder(&mut self, of: Option<Form>) {
         let mut luck = self.luck;
         let genes = match of {
@@ -818,6 +839,14 @@ impl Sea {
         }
         for (who, id) in self.players.iter().map(|(who, p)| (*who, p.creature)).collect::<Vec<_>>() {
             self.crown(who, id);
+        }
+        // Before there was a tree the wild were of no species.
+        for n in 0..self.all.len() {
+            if self.all[n].owner == 0 && self.all[n].species == 0 {
+                let mut c = std::mem::take(&mut self.all[n]);
+                self.settle_in(&mut c);
+                self.all[n] = c;
+            }
         }
         self.version = VERSION;
         self.land_mend();
@@ -954,59 +983,6 @@ impl Sea {
         many
     }
 
-    /// Lets in from beyond the lagoon whoever a way of living lacks: there are always some who hunt, and once the
-    /// water is ready for them some who breathe and some at the vents.
-    fn newcomer(&mut self) {
-        // First a form there is little of: no silhouette is ever gone for long.
-        let forms = self.forms();
-        let few: Vec<Form> = Form::FOUNDERS.into_iter().filter(|f| forms[*f as usize] * 13 < self.all.len()).collect();
-        if !few.is_empty() {
-            for form in few {
-                self.room();
-                self.founder(Some(form));
-            }
-            return;
-        }
-        let wild = self.all.iter().filter(|c| c.owner == 0 && !c.guest);
-        let (mut all, mut hunt, mut breathe, mut hot) = (0, 0, 0, 0);
-        for c in wild {
-            all += 1;
-            hunt += usize::from(c.able.bite > 0.0);
-            breathe += usize::from(c.genes.ways[2] > 0.25);
-            hot += usize::from(c.genes.ways[3] > 0.25);
-        }
-        let air = self.air.mean();
-        let way = if hunt * 5 < all { 0 } else if air > 0.12 && breathe * 6 < all { 2 } else if self.level > 2 && hot * 14 < all { 3 } else { return };
-        let mut luck = self.luck;
-        let kin = |c: &&Creature| c.owner == 0 && !c.guest && if way == 0 { c.able.bite > 0.0 } else { c.genes.ways[way] > 0.25 };
-        let mut genes = match self.all.iter().find(kin) {
-            Some(alive) if luck.part() < 0.6 => alive.genes.copied(&mut luck).0,
-            _ => Genes::any(&mut luck),
-        };
-        if way > 0 {
-            genes.ways[way] = 0.7;
-        } else if !genes.parts.iter().any(|p| p.kind == Kind::Jaw) {
-            genes.edit(Edit::Add(Kind::Jaw, Place::Front), &mut luck);
-            genes.edit(Edit::Add(Kind::Tail, Place::Back), &mut luck);
-        }
-        if way == 0 {
-            genes.mind = crate::mind::hunter(&mut luck);
-        }
-        let mut at = luck.place(self.bay());
-        if way == 3
-            && let Some(vent) = vents(self.level).last()
-        {
-            at = *vent + v(4.0, 4.0, 4.0);
-        }
-        self.luck = luck;
-        self.room();
-        let go = Motion { at, turn: Turn::to(self.luck.way()), ..Motion::default() };
-        let mut c = Creature { genes, go, ..Creature::default() };
-        c.raised(4 + self.luck.below(8));
-        let id = self.born(c);
-        self.discover(id);
-    }
-
     /// A new strand for a player, far from teeth, with its first crumbs before it.
     pub(crate) fn strand(&mut self, who: i64) {
         let bay = self.bay();
@@ -1118,15 +1094,15 @@ impl Sea {
         self.crown(who, id);
     }
 
-    /// Makes room for a player: the wild one farthest from everybody goes.
+    /// Makes room for a player: of the wild out of everybody's sight the one with the least left to live goes, whoever
+    /// it is.
     pub(crate) fn room(&mut self) {
         if self.all.len() < self.bay().crowd {
             return;
         }
         let led: Vec<V> = self.players.values().filter(|p| p.open > 0).filter_map(|p| self.find(p.creature)).map(|c| c.go.at).collect();
-        let forms = self.forms();
-        let lone = |c: &Creature| led.iter().map(|at| at.far(c.go.at)).fold(f32::MAX, f32::min);
-        let far = self.all.iter().enumerate().filter(|(_, c)| c.owner == 0 && !c.guest).max_by(|a, b| forms[a.1.form as usize].cmp(&forms[b.1.form as usize]).then_with(|| lone(a.1).total_cmp(&lone(b.1)))).map(|(n, _)| n);
+        let lone = |c: &Creature| led.iter().map(|at| at.far(c.go.at)).fold(60.0, f32::min);
+        let far = self.all.iter().enumerate().filter(|(_, c)| c.owner == 0 && !c.guest).max_by(|a, b| lone(a.1).total_cmp(&lone(b.1)).then(b.1.dies.cmp(&a.1.dies))).map(|(n, _)| n);
         if let Some(n) = far {
             self.all.swap_remove(n);
         }
@@ -1345,20 +1321,24 @@ impl Sea {
         let mut luck = self.luck;
         let Some(p) = self.find(parent) else { return };
         let at = p.go.at + luck.way() * (p.reach() + 1.5);
+        // With selection off the child is anybody's.
+        let anybody = |luck: &mut Luck| {
+            let wild: Vec<&Creature> = self.all.iter().filter(|c| c.owner == 0 && !c.guest).collect();
+            wild[luck.below(wild.len())]
+        };
+        let p = if self.laws.select || p.owner != 0 { p } else { anybody(&mut luck) };
         let (genes, leap) = p.genes.copied(&mut luck);
-        let mut c = Creature { owner: p.owner, line: p.line, name: p.name.clone(), parent, age: p.age.saturating_add(1), genes, go: Motion { at, turn: p.go.turn, ..Motion::default() }, safe: if p.owner == 0 { 40 } else { 45 * SECOND as u16 }, ..Creature::default() };
+        let mut c = Creature { owner: p.owner, line: p.line, name: p.name.clone(), parent, species: p.species, blood: p.blood, age: p.age.saturating_add(1), genes, go: Motion { at, turn: p.go.turn, ..Motion::default() }, safe: if p.owner == 0 { 40 } else { 45 * SECOND as u16 }, ..Creature::default() };
         let cells = (p.cells.len() / 2).max(1);
         self.luck = luck;
         c.raised(cells);
         let id = self.born(c);
         self.flashes.push(Flash { what: What::Birth, at, a: parent, b: id });
-        // A leap in a player's line, or in one that has lived long, is news to everybody.
+        // A leap in a player's line is news to everybody.
         if let Some(leap) = leap {
-            let (owner, age, name) = self.find(id).map_or((0, 0, String::new()), |c| (c.owner, c.age, c.name.clone()));
-            if owner != 0 {
+            let of = self.find(id).filter(|c| c.owner != 0).map(|c| c.name.clone());
+            if let Some(name) = of {
                 self.marvel(format!("Скачок в роду {name}: {leap}"));
-            } else if age > 4 {
-                self.tell(format!("Скачок у диких: {leap}"));
             }
         }
         self.discover(id);
@@ -1449,9 +1429,9 @@ impl Sea {
         for s in self.seen.iter_mut().filter(|s| s.rung > 0) {
             s.hunter = after.get(&s.id).copied().unwrap_or(0);
         }
-        let forms = self.forms();
-        for (s, c) in self.seen.iter_mut().zip(&self.all) {
-            s.rare = c.owner == 0 && !c.guest && forms[c.form as usize] * 11 < self.all.len();
+        let (forms, laws, many) = (self.forms(), self.laws, self.all.len().max(1) as f32);
+        for (s, _) in self.seen.iter_mut().zip(&self.all).filter(|(_, c)| c.owner == 0 && !c.guest) {
+            s.image = (laws.blind + laws.image * forms[s.form as usize] as f32 / many).min(1.0);
         }
         // A player bites from the rung that gives it, and from then on with whatever mouth they have.
         for (s, c) in self.seen.iter_mut().zip(&self.all).filter(|(s, _)| s.rung > 0) {
@@ -1477,17 +1457,8 @@ impl Sea {
         self.live();
         self.molts();
         self.land_step();
-        if self.stock() < self.bay().crumbs && self.tick.is_multiple_of(3) && !self.has(Power::Famine) {
+        if self.stock() < self.bay().crumbs && self.tick.is_multiple_of(3) && !self.has(Power::Famine) && (self.laws.food >= 1.0 || self.luck.part() < self.laws.food) {
             self.cloud();
-        }
-        // The water does not stand empty: where many have died, founders of the rarest forms come in.
-        if self.tick.is_multiple_of(SECOND) && self.all.len() * 5 < self.bay().crowd * 4 {
-            let forms = self.forms();
-            let rare = Form::FOUNDERS.into_iter().min_by_key(|f| forms[*f as usize]);
-            self.founder(rare);
-        }
-        if self.tick.is_multiple_of(4) && self.all.len() < self.bay().crowd && self.all.iter().filter(|c| c.owner == 0).count() < self.bay().wild {
-            self.wild();
         }
         if self.tick.is_multiple_of(3 * SECOND) {
             self.nourish();
@@ -1496,16 +1467,17 @@ impl Sea {
         if self.tick.is_multiple_of(SECOND) {
             self.near_things();
             self.air.settle();
+            self.evolve();
         }
         if self.tick.is_multiple_of(10 * SECOND) {
             self.rank();
             self.daily();
             self.count();
-            self.newcomer();
         }
         if self.tick.is_multiple_of(60 * SECOND) {
             self.sleep();
         }
+        self.deal();
         self.told_of = (self.fresh.len(), self.gone.len(), self.flashes.len());
     }
 
@@ -1525,18 +1497,19 @@ impl Sea {
         }
     }
 
-    /// Prey for those who live by hunting and are small yet: fry, a little way before them.
+    /// Prey for those who live by hunting and are small yet, a little way before them: young of the smallest who live.
     fn stock_prey(&mut self) {
         let hunters: Vec<(Motion, u32)> = self.players.values().filter(|p| p.open > 0 && p.calling == Calling::Hunter && (2..8).contains(&p.rung)).filter_map(|p| self.find(p.creature)).map(|c| (c.go, c.line)).collect();
+        let small = |sea: &Self| sea.all.iter().filter(|c| c.owner == 0 && !c.guest && c.able.bite <= 0.0 && c.full > 0).min_by_key(|c| (c.full, c.id)).map(|c| (c.genes.clone(), c.species));
         for (go, line) in hunters {
             let near = self.all.iter().filter(|c| c.line != line && c.owner == 0 && c.cells.len() <= 2 && !c.cells.is_empty() && c.go.at.far(go.at) < 24.0).count();
             for _ in near..3 {
                 self.room();
                 let mut luck = self.luck;
-                let genes = Genes::founder(Form::Fry, &mut luck);
+                let (genes, species) = small(self).unwrap_or_else(|| (Genes::founder(Form::Fry, &mut luck), 0));
                 let at = go.at + (go.turn.z + luck.way() * 0.7).unit() * luck.between(9.0, 15.0);
                 self.luck = luck;
-                let mut c = Creature { genes, go: Motion { at, turn: Turn::to(luck.way()), ..Motion::default() }, ..Creature::default() };
+                let mut c = Creature { genes, species, go: Motion { at, turn: Turn::to(luck.way()), ..Motion::default() }, ..Creature::default() };
                 c.raised(2);
                 self.born(c);
             }
@@ -1830,6 +1803,8 @@ impl Sea {
             // Who has learnt to breathe carries air enough for a meal.
             let oxygen = if c.rung >= rise::BREATH { oxygen.max(0.25) } else { oxygen };
             let value = worth(&c.genes.ways, oxygen) * (1.0 + c.able.belly.min(6.0) * 0.2);
+            // Teeth are a poor sieve.
+            let sieve = if c.owner == 0 { 1.0 / (1.0 + self.laws.teeth * c.able.bite) } else { 1.0 };
             let crumbs = &mut self.crumbs;
             let gone = &mut self.gone;
             let (id, mut got, mut meat) = (c.id, 0.0, 0.0);
@@ -1852,7 +1827,7 @@ impl Sea {
             if got > 0.0 {
                 let breath = c.genes.ways[2] * (oxygen * 3.0).min(1.0);
                 c.earn(Way::Hunt, meat * value);
-                c.earn(if breath > 0.3 { Way::Breath } else { Way::Ferment }, (got - meat) * value);
+                c.earn(if breath > 0.3 { Way::Breath } else { Way::Ferment }, (got - meat) * value * sieve);
                 if led {
                     c.food = c.food.min(c.need() * 2.0);
                 }
@@ -1991,8 +1966,9 @@ impl Sea {
             }
         }
         let room = self.bay().crowd.saturating_sub(self.all.len());
-        let (forms, crowd) = (self.forms(), self.all.len());
-        let hunters = self.all.iter().filter(|c| c.owner == 0 && c.able.bite > 0.0).count();
+        // The fuller the water, the dearer life is in it, to everybody alike.
+        let dear = self.laws.tight * (self.all.len() as f32 / self.bay().crowd as f32).powi(2);
+        let mut strays: Vec<u16> = Vec::new();
         // The green stand in each other's light.
         let shade = 1.0 / 2.5f32.mul_add(self.living.ways[1] as f32 / self.all.len().max(1) as f32, 1.0);
         let (bay, night, vents) = (self.bay(), self.is_on(Kin::Night), vents(self.level));
@@ -2019,7 +1995,7 @@ impl Sea {
             if c.owner == 0 && !c.guest {
                 // Oxygen is poison to those who have not learnt to breathe it.
                 let sour = 1.2f32.mul_add(self.air.at(at, bay) * (1.0 - ways[2]), 1.0);
-                c.food -= keep(&ways, c.cells.len(), c.work) * sour * DT;
+                c.food -= (keep(&ways, c.cells.len(), c.work) * sour + dear) * DT;
                 if c.food < 0.0 {
                     c.food = 0.0;
                     c.hp -= 0.5 * DT;
@@ -2075,21 +2051,29 @@ impl Sea {
                     }
                 }
             } else if c.owner == 0 {
-                // A form that is a fifth of the sea already has no more young.
-                if room > births.len() && forms[c.form as usize] * 5 < crowd && (c.able.bite <= 0.0 || hunters * 4 < crowd) {
+                if room > births.len() {
                     c.food = 0.0;
                     births.push(c.id);
                 }
+            } else if room > births.len() + 10 {
+                // The young of a player's line, and one left to itself, have young that go to the wild.
+                c.food = c.need() * -2.0;
+                strays.push(c.id);
             } else {
                 c.food = c.need();
             }
         }
         for parent in births {
             let buds = self.find(parent).map_or(0, |c| c.able.buds as usize).min(3);
-            for _ in 0..=buds {
-                self.child(parent);
+            self.child(parent);
+            // A bud is a chance of one more and no certainty.
+            for _ in 0..buds {
+                if self.luck.part() < 0.3 {
+                    self.child(parent);
+                }
             }
         }
+        strays.into_iter().for_each(|id| self.stray(id));
         // Whoever has eaten enough goes up, once their first membrane has closed.
         let whole = |sea: &Self, p: &Player| sea.find(p.creature).is_some_and(|c| !c.cells.is_empty());
         let up: Vec<i64> = self.players.iter().filter(|(_, p)| p.rung < TOP && p.eaten >= rise::of(p.rung).food && whole(self, p)).map(|(who, _)| *who).collect();
@@ -2160,7 +2144,7 @@ impl Sea {
             return;
         }
         let open = player.open > 0;
-        let fallen = Fallen { genes: c.genes.clone(), cells: c.cells.len(), at: c.go.at, when: self.tick, rung: player.rung, eaten: player.eaten };
+        let fallen = Fallen { genes: c.genes.clone(), cells: c.cells.len(), at: c.go.at, when: self.tick, rung: player.rung, eaten: player.eaten, by: c.bitten, by_line: self.find(c.bitten).map_or(0, |k| k.line) };
         if let Some((_, who)) = killer.as_ref().filter(|(owner, _)| *owner != 0) {
             self.tell(format!("{who} съедает {}", c.name));
         }

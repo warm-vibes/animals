@@ -50,22 +50,18 @@ fn answer(sea: &mut Sea, folder: &Path, ask: Ask) {
             let _ = reply.send(sea.fits(power, target));
         }
         Ask::Cast { order, power, target, by, thanks, reply } => {
-            let again = !order.is_empty() && sea.last_order == order;
-            let done: Result<Done, Refused> = if again { Ok(Done { text: String::new() }) } else { sea.cast(power, target, &by) };
-            if done.is_err() {
-                let _ = reply.send(done);
-                return;
-            }
-            if thanks && !again {
-                sea.thank(&by, power.words().0);
-            }
-            if !order.is_empty() {
-                sea.last_order = order;
-            }
-            // Not saved, it is left without an answer: whoever asked asks again, and only the save is tried again.
-            if save(sea, folder) {
-                let _ = reply.send(done);
-            }
+            let thanks = thanks.then(|| (by.clone(), power.words().0.to_owned()));
+            once(sea, folder, order, thanks, reply, |sea| sea.cast(power, target, &by));
+        }
+        Ask::Card { id, who, strength, stars, reply } => {
+            let _ = reply.send(sea.card(&id, who, strength, stars));
+        }
+        Ask::Payable { deed, reply } => {
+            let _ = reply.send(sea.payable(&deed));
+        }
+        Ask::Carry { order, deed, by, thanks, reply } => {
+            let thanks = thanks.then(|| (by.clone(), deed.name.clone()));
+            once(sea, folder, order, thanks, reply, |sea| sea.carry(&deed, &by));
         }
         Ask::Feed { who, reply } => {
             let _ = reply.send(sea.feed(who));
@@ -78,6 +74,26 @@ fn answer(sea: &mut Sea, folder: &Path, ask: Ask) {
                 let _ = reply.send(known);
             }
         }
+    }
+}
+
+/// Carries out a paid act that was not carried out yet, and answers once that is on the disk.
+fn once(sea: &mut Sea, folder: &Path, order: String, thanks: Option<(String, String)>, reply: tokio::sync::oneshot::Sender<Result<Done, Refused>>, act: impl FnOnce(&mut Sea) -> Result<Done, Refused>) {
+    let again = !order.is_empty() && sea.last_order == order;
+    let done = if again { Ok(Done { text: String::new() }) } else { act(sea) };
+    if done.is_err() {
+        let _ = reply.send(done);
+        return;
+    }
+    if let Some((by, what)) = thanks.filter(|_| !again) {
+        sea.thank(&by, &what);
+    }
+    if !order.is_empty() {
+        sea.last_order = order;
+    }
+    // Not saved, it is left without an answer: whoever asked asks again, and only the save is tried again.
+    if save(sea, folder) {
+        let _ = reply.send(done);
     }
 }
 
@@ -177,6 +193,10 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
         "offer": offer, "danger": danger, "food_ids": food, "fear_ids": fear, "calling": p.calling.id(), "gems": p.gems, "gifts": p.gifts, "lived": {"seconds": p.life.played / SECOND, "eaten": p.life.eaten as u32, "kills": p.life.kills, "bitten": p.life.bitten, "pays": p.life.pays()}, "crumb": worth(&c.genes.ways, sea.air.at(c.go.at, sea.bay())) * (1.0 + c.able.belly.min(6.0) * 0.2), "ways": ways, "habit": c.habit.words(c.able.thorn + c.able.bite > 2.0), "young": young, "lives": p.lives, "kills": p.kills, "gen": c.age,
         "note": p.notes.back(), "meal": sea.hungry_in(who), "status": p.status, "auto": sea.tick.saturating_sub(p.steered) >= 6 * SECOND,
     });
+    // The living hand once a second is enough: in between the page keeps the last it was told.
+    if sea.tick % SECOND < 2 {
+        value["cards"] = sea.hand(who);
+    }
     value["shore"] = json!(p.rung >= sea_world::land::SHORE);
     // On land the water's dangers and offers are nothing to it.
     if let Some(land) = sea.land.told(who) {
@@ -188,6 +208,16 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
 }
 
 fn world(sea: &Sea, hub: &Hub) -> Value {
+    let mut all = plain(sea, hub);
+    (all["cards"], all["dispute"]) = (sea.hand(0), sea.dispute());
+    // The tree is long and changes slowly.
+    if sea.tick.is_multiple_of(4 * SECOND) {
+        all["tree"] = sea.tree();
+    }
+    all
+}
+
+fn plain(sea: &Sea, hub: &Hub) -> Value {
     let show = &sea.show;
     let on = sea.tick >= show.from;
     let soon = !on && show.from - sea.tick <= 20 * SECOND;
@@ -307,7 +337,7 @@ mod tests {
     /// is kept is changed, the save of the version before is put there; all of them open here for ever.
     #[test]
     fn a_save_of_every_version_before_opens_with_its_player_in_it() {
-        let shelf: [(&str, &[u8]); 1] = [("f590f54", include_bytes!("../saves/f590f54.bin"))];
+        let shelf: [(&str, &[u8]); 2] = [("f590f54", include_bytes!("../saves/f590f54.bin")), ("ee60fe2", include_bytes!("../saves/ee60fe2.bin"))];
         for (version, bytes) in shelf {
             let folder = std::env::temp_dir().join(format!("sea-shelf-{version}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&folder);
