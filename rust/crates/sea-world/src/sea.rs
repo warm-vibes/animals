@@ -3,6 +3,7 @@
 use crate::body::{Cell, Edit, Genes, Kind, MOST, Part, Place, build, need, stage, whole};
 use crate::draft::{Draft, Molt};
 use crate::deck::Deck;
+use crate::doom::{Doom, Fate};
 use crate::evolve::{Laws, Tree};
 use crate::chem::{Air, STEPS, Way, heat, income, keep, light, vents, worth};
 use crate::form::{Form, form};
@@ -585,6 +586,9 @@ pub struct Sea {
     pub tree: Tree,
     #[serde(skip)]
     pub laws: Laws,
+    /// Disasters: see `doom`.
+    #[serde(default)]
+    pub fate: Fate,
     /// The living cards: see `deck`.
     #[serde(default)]
     pub deck: Deck,
@@ -645,6 +649,7 @@ impl Sea {
             champion: 0,
             tree: Tree::default(),
             laws: Laws::default(),
+            fate: Fate::default(),
             deck: Deck::default(),
             clock: 0,
             cursor: 0,
@@ -1321,15 +1326,12 @@ impl Sea {
         let mut luck = self.luck;
         let Some(p) = self.find(parent) else { return };
         let at = p.go.at + luck.way() * (p.reach() + 1.5);
-        // With selection off the child is anybody's.
-        let anybody = |luck: &mut Luck| {
-            let wild: Vec<&Creature> = self.all.iter().filter(|c| c.owner == 0 && !c.guest).collect();
-            wild[luck.below(wild.len())]
-        };
-        let p = if self.laws.select || p.owner != 0 { p } else { anybody(&mut luck) };
         let (genes, leap) = p.genes.copied(&mut luck);
         let mut c = Creature { owner: p.owner, line: p.line, name: p.name.clone(), parent, species: p.species, blood: p.blood, age: p.age.saturating_add(1), genes, go: Motion { at, turn: p.go.turn, ..Motion::default() }, safe: if p.owner == 0 { 40 } else { 45 * SECOND as u16 }, ..Creature::default() };
         let cells = (p.cells.len() / 2).max(1);
+        if !self.laws.select && c.owner == 0 {
+            c.genes = self.anybodys(&mut luck);
+        }
         self.luck = luck;
         c.raised(cells);
         let id = self.born(c);
@@ -1457,8 +1459,9 @@ impl Sea {
         self.live();
         self.molts();
         self.land_step();
-        if self.stock() < self.bay().crumbs && self.tick.is_multiple_of(3) && !self.has(Power::Famine) && (self.laws.food >= 1.0 || self.luck.part() < self.laws.food) {
-            self.cloud();
+        if self.stock() < self.bay().crumbs && self.tick.is_multiple_of(3) && !self.has(Power::Famine) && !self.fate.coming.is_some_and(|c| c.doom == Doom::Hunger && self.tick >= c.from) {
+            let more = self.laws.food + self.luck.part();
+            (0..more as u8).for_each(|_| self.cloud());
         }
         if self.tick.is_multiple_of(3 * SECOND) {
             self.nourish();
@@ -1798,13 +1801,16 @@ impl Sea {
         let mut ate: Vec<(i64, u16)> = Vec::new();
         for c in self.all.iter_mut().filter(|c| !c.guest) {
             let lit = c.able.light.min(4.0) * if night { 1.6 } else { 0.8 } + if c.rung >= rise::LIGHT { 3.0 } else { 0.0 };
-            let (mouth, wide) = (c.go.at + c.go.turn.z * (c.able.reach * 0.3), 2.3 + c.reach().min(5.0) * 0.55 + lit);
+            let sifts = if c.owner == 0 { self.laws.mouth.mul_add(c.reach().min(5.0), 1.0) } else { 0.55f32.mul_add(c.reach().min(5.0), 2.3) };
+            let (mouth, wide) = (c.go.at + c.go.turn.z * (c.able.reach * 0.3), sifts + lit);
             let oxygen = self.air.at(c.go.at, bay);
             // Who has learnt to breathe carries air enough for a meal.
             let oxygen = if c.rung >= rise::BREATH { oxygen.max(0.25) } else { oxygen };
             let value = worth(&c.genes.ways, oxygen) * (1.0 + c.able.belly.min(6.0) * 0.2);
             // Teeth are a poor sieve.
             let sieve = if c.owner == 0 { 1.0 / (1.0 + self.laws.teeth * c.able.bite) } else { 1.0 };
+            // The more there are of a species the barer is what they all look for.
+            let sieve = sieve / self.laws.bare.mul_add(self.tree.part(c.species), 1.0);
             let crumbs = &mut self.crumbs;
             let gone = &mut self.gone;
             let (id, mut got, mut meat) = (c.id, 0.0, 0.0);
@@ -2109,9 +2115,10 @@ impl Sea {
             k.green = true;
         }
         // Whoever killed it eats first; the rest is for all.
+        let meat = self.laws.meat;
         if let Some(k) = self.find_mut(c.bitten) {
             let much = 1.0 + c.cells.len() as f32 * 0.8;
-            k.earn(Way::Hunt, much);
+            k.earn(Way::Hunt, much * if k.owner == 0 { meat } else { 1.0 });
             k.hp = (k.hp + much).min(k.able.life);
             let (owner, id) = (k.owner, k.id);
             if let Some(p) = self.players.get_mut(&owner).filter(|p| p.creature == id) {

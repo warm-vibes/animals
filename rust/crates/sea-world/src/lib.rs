@@ -10,6 +10,7 @@ pub mod body;
 pub mod chem;
 pub mod deck;
 pub mod deed;
+pub mod doom;
 pub mod draft;
 pub mod evolve;
 pub mod form;

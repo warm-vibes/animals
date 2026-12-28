@@ -209,7 +209,7 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
 
 fn world(sea: &Sea, hub: &Hub) -> Value {
     let mut all = plain(sea, hub);
-    (all["cards"], all["dispute"]) = (sea.hand(0), sea.dispute());
+    (all["cards"], all["dispute"], all["fate"]) = (sea.hand(0), sea.dispute(), sea.fate());
     // The tree is long and changes slowly.
     if sea.tick.is_multiple_of(4 * SECOND) {
         all["tree"] = sea.tree();
@@ -330,6 +330,34 @@ mod tests {
         assert!((sea.air.mean() - was - 0.04).abs() < 1e-3, "once, though asked for twice");
         assert_eq!(sea.wonder, (seen + 2, "Спасибо: Аня. Вдох океана".to_owned()), "thanked once too");
         assert_eq!(load(&folder).unwrap().last_order, "a");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_stake_counts_once_and_outlives_a_restart() {
+        let folder = std::env::temp_dir().join(format!("sea-stake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut sea = Sea::new(4);
+        sea.quarrel_about(2);
+        let id = format!("s{}-1", sea.dispute()["id"]);
+        let deed = sea.card(&id, 7, 1, 25).unwrap();
+        let ask = |sea: &mut Sea, order: &str, folder: &Path| {
+            let (reply, mut said) = tokio::sync::oneshot::channel();
+            answer(sea, folder, Ask::Carry { order: order.into(), deed: deed.clone(), by: "Аня".into(), thanks: true, reply });
+            said.try_recv().ok()
+        };
+        // Not on the disk, so not answered; asked again, it is not staked twice; nor after a fall and a start.
+        assert!(ask(&mut sea, "a", &folder.join("none")).is_none());
+        assert!(ask(&mut sea, "a", &folder).unwrap().is_ok());
+        let mut sea = load(&folder).unwrap();
+        assert!(ask(&mut sea, "a", &folder).unwrap().is_ok());
+        assert_eq!(sea.dispute()["sides"][1]["sum"], 25);
+        assert!(ask(&mut sea, "b", &folder).unwrap().is_ok());
+        assert_eq!(sea.dispute()["sides"][1]["sum"], 50, "another payment is another stake");
+        // Over: what comes after it is refused, and its stars go back.
+        (0..110 * SECOND).for_each(|_| sea.step());
+        assert_eq!(ask(&mut sea, "c", &folder), Some(Err(Refused::Gone)));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

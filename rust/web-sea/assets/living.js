@@ -91,7 +91,12 @@ export function told(cards, quiet) {
   if (hot && !quiet && !offered && now - off > APART && !document.body.classList.contains('bare') && $('sheet').hidden && $('pick').hidden && !$('tray').classList.contains('on')) offer(hot)
   $('acts').dataset.living = many(true) + many(false) ? 1 : ''; draw()
 }
-export function sea(w) { world = w.cards || []; dispute = w.dispute || null; got.world = performance.now(); if (!mine && chosen && !card() && side() < 0 && !busy) chosen = null; $('acts').dataset.dispute = dispute && dispute.left > 0 ? 1 : ''; draw() }
+/** The disaster that is coming or goes on: its name, how long, and who will live through it. */
+function doom(now) {
+  const box = $('doom'); if (!now) box.dataset.off = ''; box.hidden = !now || box.dataset.off === now.id + now.on; if (!now) return
+  const [name, time, who] = box.children; box.dataset.of = now.id + now.on; name.textContent = now.on ? now.name : `${now.name} идёт`; time.textContent = clock(now.left); who.textContent = `${now.who}.${now.on ? ' Твоего зверя ранит, но не убьёт.' : ''}`
+}
+export function sea(w) { doom(w.fate && w.fate.now); world = w.cards || []; dispute = w.dispute || null; got.world = performance.now(); if (!mine && chosen && !card() && side() < 0 && !busy) chosen = null; $('acts').dataset.dispute = dispute && dispute.left > 0 ? 1 : ''; draw() }
 
 function offer(c) {
   offered = c.id; seen.add(c.why); if (seen.size > 60) seen.clear()

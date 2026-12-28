@@ -42,24 +42,34 @@ pub enum Verb {
     Lull,
     /// So many of a hundred crumbs are gone.
     Drain,
+    /// The disaster on its way is so many percent softer, or harder.
+    Soften,
+    Stoke,
 }
 
 impl Verb {
     /// The most of it at once, and how much of it is worth five stars.
     const fn bounds(self) -> (u16, u16) {
         match self {
-            Self::Blind => (90, 5),
-            Self::Glue => (75, 4),
-            Self::Guard => (300, 14),
-            Self::Fury => (180, 10),
-            Self::Feast => (1200, 32),
-            Self::Brood => (40, 1),
+            Self::Blind => (180, 5),
+            Self::Glue => (150, 4),
+            Self::Guard => (600, 14),
+            Self::Fury => (360, 10),
+            // The sea has no room for many more crumbs than it holds.
+            Self::Feast => (900, 32),
+            Self::Brood => (60, 1),
             Self::Sicken => (100, 6),
-            Self::Grant => (60, 2),
-            Self::Wake => (16, 1),
-            Self::Lull => (180, 6),
+            Self::Grant => (90, 2),
+            Self::Wake => (25, 1),
+            Self::Lull => (300, 6),
             Self::Drain => (80, 5),
+            Self::Soften | Self::Stoke => (60, 3),
         }
+    }
+
+    /// The most a card may do of it, so that the strongest that is sold is not beyond the bounds.
+    pub(crate) const fn most(self) -> u16 {
+        self.bounds().0 / 5
     }
 
     /// What so much of it costs, by fives.
@@ -87,6 +97,8 @@ impl Verb {
             Self::Grant => "Диких, у кого он вырастет: %",
             Self::Wake => "Хищников вернётся: %",
             Self::Lull => "Дикие ни за кем не гонятся, секунд: %",
+            Self::Soften => "Беда станет слабее, на сколько из сотни: %",
+            Self::Stoke => "Беда станет злее, на сколько из сотни: %",
             Self::Drain => "Пропадёт крошек из каждой сотни: %",
         }
     }
@@ -168,7 +180,7 @@ impl Deed {
     fn sound(&self) -> bool {
         match self.side {
             Some((_, side)) => side < 2 && self.acts.is_empty() && self.strength == 1 && (STAKES.0..=STAKES.1).contains(&self.price),
-            None => STRENGTHS.contains(&self.strength) && (1..=ACTS).contains(&self.acts.len()) && (5..=1000).contains(&self.price) && self.acts.iter().all(|a| a.much > 0 && a.much <= a.verb.bounds().0),
+            None => STRENGTHS.contains(&self.strength) && (1..=ACTS).contains(&self.acts.len()) && (5..=1000).contains(&self.price) && self.acts.iter().all(|a| a.much > 0 && u32::from(a.much) * u32::from(self.strength) <= u32::from(a.verb.bounds().0)),
         }
     }
 }
@@ -194,6 +206,7 @@ impl Sea {
                         return Err(Refused::Gone);
                     }
                 }
+                Verb::Soften | Verb::Stoke if self.fate.coming.is_none() => return Err(Refused::Gone),
                 Verb::Fury if me.is_none_or(|c| c.cells.is_empty()) => return Err(Refused::Nobody),
                 Verb::Brood if self.tree.get(act.species).is_none() => return Err(Refused::Gone),
                 Verb::Sicken if !self.all.iter().any(|c| c.species == act.species && c.owner == 0 && act.species > 0) => return Err(Refused::Gone),
@@ -316,6 +329,8 @@ impl Sea {
                     (c.rest, c.prey, c.stalk, c.chase) = (c.rest.max(steps), 0, 0, 0);
                 }
             }
+            Verb::Soften => self.harden(-f32::from(much)),
+            Verb::Stoke => self.harden(f32::from(much)),
             Verb::Drain => {
                 for n in 0..self.crumbs.len() {
                     if self.crumbs[n].is_some() && luck.below(100) < usize::from(much) {

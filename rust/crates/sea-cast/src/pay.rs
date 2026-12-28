@@ -1179,6 +1179,42 @@ mod tests {
         assert!(waiting.is_none());
     }
 
+    /// The order of a living card, with its whole deed in it.
+    fn card(id: &str, who: i64) -> Order {
+        use sea_world::deed::{Atom, Verb};
+        let deed = Deed { id: "c5".into(), who, acts: vec![Atom::of(Verb::Feast, 64)], strength: 2, price: 10, own: true, name: "Полный стол".into(), reason: "Вокруг ни «крошки»".into(), until: 99, side: None };
+        Order { power: DEED.to_owned(), stars: deed.stars(), deed: Some(deed), ..order(id, false) }
+    }
+
+    #[test]
+    fn a_living_card_is_paid_for_once_and_done_after_a_restart_as_it_was_shown() {
+        let path = std::env::temp_dir().join(format!("rna-book-card-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let book = Book::open(&path).unwrap();
+        assert!(book.write(&card("a", 7)) && book.write(&card("no", 9)));
+        let wanted = book.unpaid("a").unwrap();
+        assert_eq!((wanted.stars, &wanted.deed), (20, &card("a", 7).deed));
+        let (hub, _cast) = water(|_| Some(Ok(done())));
+        assert_eq!((unfit(&hub, &wanted), unfit(&hub, &book.unpaid("no").unwrap())), (None, Some(Refused::Gone.words())), "asked of the sea again before the stars are taken");
+        assert!(refusal(&Now { at: 1000.0 }, 1005, Some(&wanted), &json!("XTR"), &json!(10)).is_some(), "the price of its strength and no other");
+        assert_eq!((book.paid("a", 7, "c1", 20), book.paid("a", 7, "c1", 20), book.paid("a", 7, "c2", 20)), (Some(Paid::Fresh), Some(Paid::Again), Some(Paid::Back)));
+        // The server falls between the payment and the deed.
+        drop(book);
+        let book = Book::open(&path).unwrap();
+        assert_eq!(book.in_state("paid")[0].deed, card("a", 7).deed);
+        let (hub, cast) = water(|order| Some(if order == "a" { Ok(done()) } else { Err(Refused::Gone) }));
+        wait(carry_out(&hub, &book, &mut None));
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!((state(&book, "a"), cast.try_iter().collect::<Vec<_>>()), ("done".to_owned(), vec!["a".to_owned()]));
+        // One the sea refuses goes back, as does one whose deed cannot be read.
+        assert_eq!((book.paid("no", 9, "c3", 20), book.write(&card("torn", 7)), book.paid("torn", 7, "c4", 20)), (Some(Paid::Fresh), true, Some(Paid::Fresh)));
+        sql(&book, "UPDATE orders SET target='{' WHERE id='torn'");
+        wait(carry_out(&hub, &book, &mut None));
+        assert_eq!((state(&book, "no"), state(&book, "torn"), book.reason("no")), ("back".to_owned(), "back".to_owned(), "Gone".to_owned()));
+        assert_eq!(book.earned(), (20, 1));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn an_order_never_answered_is_asked_alone_and_then_given_back() {
         let book = book("poison");

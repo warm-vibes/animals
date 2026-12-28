@@ -5,7 +5,7 @@
 //!
 //! The deck throws dice of its own, so that dealing a card moves no creature.
 
-use crate::body::{Kind, stage};
+use crate::body::stage;
 use crate::deed::{Atom, Deed, STRENGTHS, Verb};
 use crate::evolve::organ;
 use crate::power::Refused;
@@ -48,6 +48,7 @@ pub enum Why {
     Organ,
     Tame,
     Toothy,
+    Doom,
     Joined,
 }
 
@@ -70,6 +71,7 @@ impl Why {
             Self::Organ => "wave",
             Self::Tame => "giant",
             Self::Toothy => "calm",
+            Self::Doom => "blood",
             Self::Joined => "whirl",
         }
     }
@@ -169,7 +171,7 @@ impl Deck {
     /// Puts stars on a side of the dispute.
     pub(crate) fn stake(&mut self, side: usize, stars: u32, by: &str) {
         let Some(side) = self.dispute.as_mut().and_then(|d| d.sides.get_mut(side)) else { return };
-        side.sum += stars;
+        side.sum = side.sum.saturating_add(stars);
         match side.by.iter_mut().find(|(who, _)| who == by) {
             Some((_, had)) => *had += stars,
             None => side.by.push((by.to_owned(), stars)),
@@ -253,7 +255,7 @@ impl Sea {
             say(Why::Eaten, u64::from(f.when), vec![Atom::of(Verb::Glue, 12).to(k), Atom::of(Verb::Fury, 20)], "Месть", format!("Тебя съел {}. Он ещё в воде", called(k)));
         }
         let near = self.players.iter().filter(|(w, q)| **w != who && q.open > 0 && !self.land.has(**w)).filter_map(|(w, q)| Some((*w, q, self.find(q.creature)?))).filter(|(_, _, k)| !k.cells.is_empty() && k.go.at.far(at) < 40.0).min_by(|a, b| a.2.go.at.far(at).total_cmp(&b.2.go.at.far(at)));
-        if let Some((w, q, k)) = near {
+        if let Some((w, q, _)) = near {
             say(Why::Near, w.unsigned_abs(), vec![Atom::of(Verb::Feast, 96)], "Пир на двоих", format!("Рядом {}. Хватит обоим", q.name));
         }
         if self.crumbs.iter().flatten().filter(|crumb| crumb.at.far(at) < 28.0).count() < 5 {
@@ -290,6 +292,11 @@ impl Sea {
         }
         if let Some(f) = self.tree.found.iter().filter(|f| f.when > 60 * SECOND && f.gone == 0 && self.tick.saturating_sub(f.when) < 300 * SECOND).max_by_key(|f| f.when) {
             say(Why::Organ, f.organ as u64, vec![Atom { organ: f.organ, ..Atom::of(Verb::Grant, 6) }], format!("Мода на {}", organ(f.organ)), format!("{} первыми отрастили {}{}", f.species, organ(f.organ), of(f.blood)));
+        }
+        if let Some(c) = self.fate.coming {
+            let (name, _) = c.doom.words();
+            say(Why::Doom, u64::from(c.from), vec![Atom::of(Verb::Soften, 12)], "Укрытия на дне".into(), format!("{name}: {}", if self.tick < c.from { "уже скоро" } else { "прямо сейчас" }));
+            say(Why::Doom, u64::from(c.from) | 1 << 40, vec![Atom::of(Verb::Stoke, 12)], "Раздуть беду".into(), format!("{name}: пусть останутся лучшие"));
         }
         if hunters * 16 < wild {
             say(Why::Tame, 0, vec![Atom::of(Verb::Wake, 2)], "Зубы из прошлого".into(), format!("Хищников {hunters} на {wild}: вода расслабилась"));
@@ -332,11 +339,14 @@ impl Sea {
             let mut price: u32 = acts.iter().map(|a| a.verb.price(a.much)).sum();
             let id = line.as_ref().map_or(0, |l| l.id);
             if let Some(line) = &line {
-                acts.iter_mut().for_each(|a| a.much = ((u32::from(a.much) * u32::from(line.force)).div_ceil(100) as u16).max(1));
+                acts.iter_mut().for_each(|a| a.much = ((u32::from(a.much) * u32::from(line.force)).div_ceil(100) as u16).clamp(1, a.verb.most()));
                 if let Some((verb, much)) = line.also {
                     acts.push(Atom { place: place.unwrap_or_default(), ..Atom::of(verb, much) });
+                    // Of three acts at the most, and never the same one twice.
                     name = format!("{name} и {}", match verb { Verb::Feast => "пир", Verb::Lull => "тишина", Verb::Wake => "зубы", _ => "ярость" });
                     icon = "leap";
+                } else if acts == draft.acts {
+                    continue;
                 } else {
                     name = format!("{name}, крепче");
                 }
@@ -454,26 +464,39 @@ impl Sea {
             self.deck.next_dispute = tick + PEACE / 3;
         }
         if tick >= self.deck.next_dispute && self.players.values().any(|p| p.open > 0) {
-            self.quarrel();
+            let about = self.deck.luck().below(3);
+            self.quarrel_about(about);
         }
     }
 
-    /// Two opposite deeds against each other, about whatever is the most to the point just now.
-    pub(crate) fn quarrel(&mut self) {
-        let mut luck = self.deck.luck();
+    /// Two opposite deeds against each other: about the species there is most of with 0, about hunters with 1, about food.
+    pub fn quarrel_about(&mut self, what: usize) {
         let bay = self.bay();
         let at = v(0.0, bay.deep * 0.6, 0.0);
         let wild = self.all.iter().filter(|c| c.owner == 0 && !c.guest).count();
         let top = self.tree.species.iter().max_by_key(|s| s.now).filter(|s| usize::from(s.now) * 7 > wild && s.now >= 14).map(|s| (s.id, s.name.clone()));
         let side = |name: String, act: Atom, small: u16| Side { name, act, small: Atom { much: small, ..act }, ..Side::default() };
-        let sides = match (luck.below(3), top) {
+        let sides = match (what, top) {
             (0, Some((id, name))) => [side(format!("{name} множатся"), Atom::of(Verb::Brood, 12).about(id), 3), side(format!("{name} хворают"), Atom::of(Verb::Sicken, 70).about(id), 15)],
             (1, _) => [side("Проснутся хищники прошлого".into(), Atom::of(Verb::Wake, 8), 2), side("Хищники уснут".into(), Atom::of(Verb::Lull, 90), 20)],
             _ => [side("Сытая вода".into(), Atom::of(Verb::Feast, 500).at(at), 100), side("Голод".into(), Atom::of(Verb::Drain, 70), 15)],
         };
+        self.argue(sides, self.tick + DISPUTE);
+    }
+
+    /// A dispute over a disaster that has just been told of: it is over before that begins. One that goes on already is
+    /// let be, for stars may lie on it.
+    pub(crate) fn quarrel_over(&mut self, name: &str, from: u32) {
+        if self.deck.dispute.is_none() {
+            let side = |words: &str, verb, much| Side { name: format!("{name}: {words}"), act: Atom::of(verb, much), small: Atom::of(verb, 10), ..Side::default() };
+            self.argue([side("смягчить", Verb::Soften, 60), side("раздуть", Verb::Stoke, 60)], from - LATE - 8 * SECOND);
+        }
+    }
+
+    fn argue(&mut self, sides: [Side; 2], till: u32) {
         self.deck.next += 1;
-        self.tell(format!("Спор на 90 секунд: «{}» или «{}»", sides[0].name, sides[1].name));
-        self.deck.dispute = Some(Dispute { id: self.deck.next, till: self.tick + DISPUTE, sides });
+        self.tell(format!("Спор, секунд: {}. «{}» или «{}»", (till - self.tick) / SECOND, sides[0].name, sides[1].name));
+        self.deck.dispute = Some(Dispute { id: self.deck.next, till, sides });
     }
 
     /// The cards of one player, or the world's with 0, as the page shows them: with what each will do at every

@@ -168,7 +168,7 @@ function marvel(text) {
   if (own.at) for (let n = 0; n < 5; n++) setTimeout(() => own.at && spray(plus(own.at, [random() - .5, random() * .6, random() - .5], 12), 16, hue(random() * 256, .9, .65), { speed: 6, size: .24, life: 1.6 }), n * 220)
 }
 /** The way to the tree of the wild, and the tree. */
-function wild() { const b = el('button', 's-switch', 'Древо: кто от кого'); b.onclick = () => { $('sheet').dataset.of = 'tree'; $('sheet').hidden = false; $('sheet').replaceChildren(...grove(world && world.tree, plural, () => { $('sheet').hidden = true })); $('sheet').scrollTop = 0 }; return b }
+function wild() { const b = el('button', 's-switch', 'Древо: кто от кого'); b.onclick = () => { $('sheet').dataset.of = 'tree'; $('sheet').hidden = false; $('sheet').replaceChildren(...grove(world && world.tree, world && world.fate, () => { $('sheet').hidden = true })); $('sheet').scrollTop = 0 }; return b }
 /** How the water stands, and what it needs to open further. */
 function bay() {
   const box = $('sheet'), n = world.next, row = (name, now, all, words) => { const r = el('div', 's-row'), bar = el('div', 's-pips'), i = el('i'); i.style.transform = `scaleX(${min(1, now / all)})`; bar.append(i); r.append(el('span', '', name), el('b', '', words), bar); return r }
@@ -330,9 +330,9 @@ let press = null
 document.addEventListener('pointerdown', e => { press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), on: e.target } }, true)
 document.addEventListener('pointerup', e => {
   const p = press; press = null; if (p && p.id === e.pointerId && performance.now() - p.at < 300 && hypot(e.clientX - p.x, e.clientY - p.y) < 12 && !p.on.closest('#offer') && living.away()) return; if (!p || bare || p.id !== e.pointerId || performance.now() - p.at > 300 || hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.on.closest('button, a, .s-sheet, .s-tray, .s-editor')) return
-  for (const id of ['wonder', 'rise', 'note', 'hint', 'show', 'pickTitle', 'want']) {
+  for (const id of ['wonder', 'rise', 'note', 'hint', 'doom', 'show', 'pickTitle', 'want']) {
     const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
-    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
+    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'doom') box.dataset.off = box.dataset.of; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
     return
   }
 }, true)

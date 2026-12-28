@@ -27,12 +27,16 @@ const TOUCH: f32 = 14.0;
 /// How strong each feedback is. Tests turn them to see that it is they that do it.
 #[derive(Debug, Clone, Copy)]
 pub struct Laws {
-    /// Of the crumbs that the water brings, how many come.
+    /// How many times the crumbs the water brought before it was left to itself.
     pub food: f32,
+    /// How much of a body's reach its mouth sifts: a tiny one finds less.
+    pub mouth: f32,
     /// What it costs anybody, large or small, to find room in full water, a second.
     pub tight: f32,
     /// How badly teeth sift crumbs.
     pub teeth: f32,
+    /// How many times what a player has of a kill one of the wild has.
+    pub meat: f32,
     /// How far a hunter sees prey of a shape it never meets, of 1; and how soon a shape is familiar.
     pub blind: f32,
     pub image: f32,
@@ -40,13 +44,18 @@ pub struct Laws {
     pub sick: f32,
     /// How unlike the first of its species one must be to begin another: see `profile`.
     pub apart: f32,
-    /// Off, and a child is anybody's: everything goes on as before but nothing is selected.
+    /// Off, and a child has genes out of a pool that knows nothing of who lives and who dies: all goes on as before,
+    /// mistakes in copying too, but nothing is selected.
     pub select: bool,
+    /// How much barer the food is for the many of one species.
+    pub bare: f32,
+    /// Whether disasters come by themselves.
+    pub doom: bool,
 }
 
 impl Default for Laws {
     fn default() -> Self {
-        Self { food: 1.0, tight: 0.08, teeth: 0.25, blind: 0.25, image: 4.0, sick: 0.003, apart: 1.8, select: true }
+        Self { food: 1.5, mouth: 0.9, tight: 0.1, teeth: 0.15, meat: 2.0, blind: 0.25, image: 4.0, sick: 0.006, apart: 1.8, select: true, bare: 1.5, doom: true }
     }
 }
 
@@ -85,6 +94,7 @@ pub struct Found {
 pub struct Tree {
     pub species: Vec<Species>,
     next: u16,
+    wild: u16,
     pub found: Vec<Found>,
     /// The best of the last hunters, for a time when there are none; and when one was last seen.
     hunter: Option<Genes>,
@@ -95,6 +105,9 @@ pub struct Tree {
     told: u32,
     /// How many came back from memory.
     pub back: u32,
+    /// With selection off: genomes that are copied and replaced by chance alone, whoever lives or dies.
+    #[serde(skip)]
+    pool: Vec<Genes>,
 }
 
 /// The measures by which bodies and ways of life are told apart.
@@ -135,6 +148,11 @@ pub const fn organ(kind: Kind) -> &'static str {
 }
 
 impl Tree {
+    /// What part of the wild a species was when last counted; nobody's is none.
+    pub(crate) fn part(&self, id: u16) -> f32 {
+        self.get(id).map_or(0.0, |s| f32::from(s.now) / f32::from(self.wild.max(1)))
+    }
+
     #[must_use]
     pub fn get(&self, id: u16) -> Option<&Species> {
         self.species.iter().find(|s| s.id == id && id > 0)
@@ -211,11 +229,31 @@ impl Sea {
         self.let_in(genes);
     }
 
+    /// Genes for a child when nothing is selected.
+    pub(crate) fn anybodys(&mut self, luck: &mut Luck) -> Genes {
+        if self.tree.pool.is_empty() {
+            self.tree.pool = self.all.iter().filter(|c| c.owner == 0 && !c.guest).map(|c| c.genes.clone()).collect();
+        }
+        let many = self.tree.pool.len();
+        let genes = match self.tree.pool.get(luck.below(many)) {
+            Some(g) => g.copied(luck).0,
+            None => Genes::any(luck),
+        };
+        if let Some(one) = self.tree.pool.get_mut(luck.below(many)) {
+            one.clone_from(&genes);
+        }
+        genes
+    }
+
     /// The feedbacks that go by the second: sickness among those who crowd, and those who come back.
     pub(crate) fn evolve(&mut self) {
         let wild = self.all.iter().filter(|c| c.owner == 0 && !c.guest).count();
         if self.tick.is_multiple_of(10 * SECOND) {
             self.census(wild);
+        }
+        self.fates();
+        if self.hushed() {
+            return;
         }
         if wild * 4 < self.bay().crowd {
             self.rescue(false);
@@ -249,6 +287,7 @@ impl Sea {
     /// Counts the species, and tells everybody of what has truly changed.
     fn census(&mut self, wild: usize) {
         let tick = self.tick;
+        self.tree.wild = wild as u16;
         self.tree.species.iter_mut().for_each(|s| s.now = 0);
         let (mut organs, mut hunters) = ([false; 13], 0u32);
         let mut best: Option<&Creature> = None;
