@@ -615,7 +615,8 @@ pub struct Sea {
     /// The time outside, in seconds: told by whoever runs the sea.
     #[serde(skip)]
     pub clock: u64,
-    #[serde(skip)]
+    /// Kept too: where a crumb lies says whose turn it is with chance.
+    #[serde(default)]
     cursor: usize,
     #[serde(skip)]
     pub fresh: Vec<u16>,
