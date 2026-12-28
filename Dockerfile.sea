@@ -1,0 +1,24 @@
+# «Лагуна» alone: its server and the page. Nothing of the island or of the RNA room is built.
+#     docker build -f Dockerfile.sea -t sea-room .
+FROM rust:1-slim-trixie AS build
+WORKDIR /src
+# The build shares its server with what is live there.
+ARG JOBS=1
+ENV CARGO_BUILD_JOBS=$JOBS
+COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/crates crates
+RUN --mount=type=cache,id=sea-registry,target=/usr/local/cargo/registry --mount=type=cache,id=sea-target,target=/src/target \
+    cargo build --release --locked -p sea-cast && cp target/release/sea-cast /sea-cast
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini \
+    && rm -rf /var/lib/apt/lists/* && useradd -r -u 10001 -m sea && mkdir -p /data && chown sea /data
+COPY --from=build /sea-cast /usr/local/bin/sea-cast
+COPY rust/web-sea /room/web-sea
+ENV DATA_DIR=/data WEB_DIR=/room/web-sea HOST=0.0.0.0 PORT=3000
+USER sea
+VOLUME /data
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:3000/api/health
+ENTRYPOINT ["tini", "-g", "--"]
+CMD ["sea-cast"]

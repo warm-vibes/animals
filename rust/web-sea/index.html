@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Лагуна: вырасти из нити в чудище</title>
+<meta name="description" content="Ты светящаяся нить в живой воде. Ешь, выбирай клетки, расти и не дай себя съесть.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Лагуна: вырасти из нити в чудище">
+<meta property="og:description" content="Одна вода на всех. Ешь крошки, собирай тело из клеток, оставляй потомков.">
+<meta property="og:url" content="{origin}/">
+<meta name="theme-color" content="#06283c">
+<meta name="dev" content="{dev}">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{assets}/app.css">
+</head>
+<body class="s-page">
+<canvas id="water" class="s-water" aria-label="Живая вода"></canvas>
+<div id="marks" class="s-marks" aria-hidden="true"></div>
+<div id="stick" class="s-stick" aria-hidden="true"><i></i><b>▲</b><b>▼</b><b>◀</b><b>▶</b><em>Плыть</em></div>
+<div id="stick2" class="s-stick s-look" aria-hidden="true"><i></i><b>▲</b><b>▼</b><b>↺</b><b>↻</b><em>Вверх · вниз</em></div>
+<header class="s-top">
+  <div class="s-bar">
+    <div class="s-who"><button id="self" class="s-self" aria-label="Моё тело и ступени"><span class="s-title"><canvas id="stage"></canvas><b id="dna" class="s-dna"></b></span><span id="line"></span></button><button id="bay" class="s-bay"></button></div>
+    <button id="kin" class="s-round" aria-label="Мой род"><canvas></canvas></button>
+    <button id="helm" class="s-round" aria-label="Управление">✥</button>
+    <button id="sound" class="s-round" aria-label="Звук" aria-pressed="true">♪</button>
+  </div>
+  <div id="mods" class="s-mods"></div>
+  <div id="show" class="s-show" hidden><b></b><i></i><small></small></div>
+  <div id="pick" class="s-pick" hidden>
+    <b id="pickTitle"></b>
+    <div id="cards" class="s-cards"></div>
+    <div id="places" class="s-places" role="group" aria-label="Где вырастить"></div>
+  </div>
+  <div id="back"></div>
+  <div id="note" class="s-note" role="status" hidden></div>
+</header>
+<div id="rise" class="s-up" role="status" hidden></div>
+<div id="lab" class="s-lab" hidden></div>
+<div id="editor" class="s-editor" hidden></div>
+<div id="wonder" class="s-wonder" role="status" hidden></div>
+<div id="hint" class="s-hint" hidden></div>
+<div id="danger" class="s-danger" hidden aria-hidden="true"><i></i></div>
+<div id="goal" class="s-goal" hidden aria-hidden="true"><i></i><span></span></div>
+<div id="food" class="s-goal s-food" hidden aria-hidden="true"><i></i><span>Еда</span></div>
+<footer class="s-foot">
+  <button id="acts" class="s-dash s-acts" aria-label="Силы" hidden><canvas></canvas></button>
+  <button id="dash" class="s-dash" aria-label="Рывок"><canvas></canvas><i></i></button>
+  <div id="want" class="s-want"><em id="deed" class="s-deed" hidden></em><span id="wantText"></span><div class="s-pips"><i id="fill"></i></div><div class="s-life"><i id="life"></i></div></div>
+</footer>
+<div id="veil" class="s-veil"></div>
+<section id="tray" class="s-tray" aria-label="Силы">
+  <div class="s-tabs"><button id="tabOwn">Себе</button><button id="tabAll">Миру</button><button id="trayShut" class="s-shut" aria-label="Закрыть">×</button></div>
+  <div id="hand" class="s-hand"></div>
+  <div class="s-word"><b id="actRank"></b><span id="actNote"></span></div>
+  <div class="s-pay"><button id="pay" class="s-main"><canvas id="payVerb"></canvas><canvas id="payPrice"></canvas></button><button id="free" class="s-main s-free" hidden>Даром</button></div>
+</section>
+<div id="wait" class="s-wait"><canvas id="logo"></canvas><p id="waitText">Ныряем…</p></div>
+<div id="sheet" class="s-sheet" hidden></div>
+<script type="module" src="{assets}/app.js"></script>
+</body>
+</html>
