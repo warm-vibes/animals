@@ -119,7 +119,7 @@ pub enum Event {
     /// Something the world did not have stands on it: the first of its sort in this world, or one more of a rare one.
     Arose { what: Sort, at: Vec2, kind: Option<Kind>, first: bool },
     /// How a bout came out, whose hand decided it, and whether its hero lives.
-    Bout { title: String, by: String, lives: bool },
+    Bout { title: String, by: String, lives: bool, hero: u32, at: Vec2 },
     /// One of them is lost to a fire.
     Burnt { what: Sort, at: Vec2 },
 }
@@ -1590,7 +1590,7 @@ mod tests {
             (a.past, a.tale, a.nurture, a.strain, a.charmed_until) = (lives::Past::default(), saga::Tale::default(), 1.0, 0, 0.0);
             (a.genes.mark, a.genes.nature, a.genes.gift) = (Mark::Plain, traits::Nature::default(), gift::Gift::Plain);
         }
-        (bare.deck, bare.glut) = (deck::Deck::default(), glut::Glut::default());
+        (bare.deck, bare.glut, bare.openings) = (deck::Deck::default(), glut::Glut::default(), opening::Openings::default());
         (bare.fate, bare.sky.tide, bare.sky.bed) = (fate::Fate::default(), 0.0, 0.0);
         let mut named = World::load(&without_hexes(&bare)).expect("a save of version 2");
         assert_eq!(old.save(), named.save());

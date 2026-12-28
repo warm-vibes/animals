@@ -6,6 +6,7 @@ import { $, burst, clock, el, game, move, on, pop, tell, toast } from './core.js
 import { sprite, write } from './pixel.js'
 import { play } from './sound.js'
 import { ask, buzz } from './tg.js'
+import { offer } from './visit.js'
 
 const OMEN = 1, STRUGGLE = 2, OUTCOME = 3, REST = 2000 // between two pushes, as the server has it
 const HOW = 'Тяни канат даром. Сила тянет крепче'
@@ -112,13 +113,12 @@ async function press(saves) {
 function care({ next: [id, who] }) {
   pulled = 0
   if (game.me.ward) return
-  const card = el('div', 'asks'), text = el('div', '', `${who}. Взять под опеку?`), yes = el('button', '', 'Опекать'), no = el('button', 'no', 'Потом')
-  no.onclick = () => card.remove()
-  yes.onclick = async () => { card.remove(); if (await ask('adopt', { id }, `a_${game.state.number}_${id}`)) { play('good'); toast('Теперь это твой зверь') } }
-  card.append(text, yes, no); document.body.append(card); setTimeout(() => card.remove(), 20000)
+  offer(`${who}. Взять под опеку?`, 'Опекать', async () => { if (await ask('adopt', { id }, `a_${game.state.number}_${id}`)) { play('good'); toast('Теперь это твой зверь') } })
 }
 
 good.onclick = () => press(true); ill.onclick = () => press(false)
 $('boutCard').onclick = () => $('faceGood').click()
-$('boutFace').onclick = () => tell('home')
+for (const id of ['boutFace', 'boutName', 'boutLine']) $(id).onclick = () => tell('home')
+// What is to come has no place yet: the common camera will be there.
+$('boutNext').onclick = () => { play('tap'); tell('home'); toast('Общая камера сама придёт к схватке') }
 on('frame', now => show(now.bout, now.next))

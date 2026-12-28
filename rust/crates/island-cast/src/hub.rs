@@ -3,7 +3,7 @@
 
 use crate::prices::{price, Prices};
 use crate::wards::Wards;
-use island_core::feed::{Beat, Patch};
+use island_core::feed::{Beat, Patch, Said};
 use island_core::{Kind, Sector, Vec2};
 use island_draw::kit::Face;
 use island_world::bout::Pushed;
@@ -11,8 +11,8 @@ use island_world::deed::Deed;
 use island_world::lives::Story;
 use island_world::secrets::Found;
 use island_world::Power;
-use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +33,25 @@ pub struct Stretch {
 /// A card found on the table, and whether it may be paid for now; why not, by the world's name for it.
 pub type OnTable = (Box<Deed>, Result<(), String>);
 
+/// A piece of news as it is kept, for whoever comes to look at it later.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub n: u64,
+    pub world: u32,
+    pub text: String,
+    pub tone: String,
+    pub place: Option<[i32; 2]>,
+    pub who: u32,
+    /// When it was told, in seconds since 1970.
+    pub at: u64,
+}
+
+/// The most of them kept, and how many a page is given as it opens.
+const NOTES: usize = 500;
+pub const LATE: usize = 60;
+/// So many viewers who look at one thing within a minute turn the common camera to it.
+const LOOKERS: usize = 3;
+
 /// What a viewer may ask of the world. Each is answered: done or not, and why not.
 pub enum Ask {
     /// A paid power, under its order's name. Answered only once the world that carried it out is on the disk, and
@@ -50,6 +69,8 @@ pub enum Ask {
     Adopt { viewer: String, shown: String, id: u32, swap: bool, reply: oneshot::Sender<bool> },
     /// A viewer is here: their line does not sleep, or wakes.
     Here { viewer: String },
+    /// Viewers look at one thing: whether the common camera turns to it, the world's own story decides.
+    Look { place: Option<Vec2>, who: u32 },
     /// The life of one animal, living or lately dead.
     Life { id: u32, reply: oneshot::Sender<Option<Story>> },
     /// A viewer touches an animal (0 for none) or a place: whether something hidden is there.
@@ -153,6 +174,10 @@ pub struct Hub {
     pub calls: RwLock<Vec<String>>,
     /// The cards that may be played now, the living ones first, as the video shows them; told and asked as `calls` is.
     pub table: RwLock<Vec<Face>>,
+    /// The news of late, the newest last.
+    pub annals: RwLock<VecDeque<Note>>,
+    /// Who looks at which of them, since when.
+    pub looking: Mutex<HashMap<u64, (u64, HashSet<i64>)>>,
     /// Who is watching, by a number their page made up, and when each was last heard.
     pub watching: Mutex<HashMap<String, u64>>,
     /// What became of each viewer's own animal, as the world's thread notes it.
@@ -186,6 +211,8 @@ impl Hub {
             chat_on: AtomicBool::new(false),
             calls: RwLock::new(Vec::new()),
             table: RwLock::new(Vec::new()),
+            annals: RwLock::new(VecDeque::new()),
+            looking: Mutex::new(HashMap::new()),
             watching: Mutex::new(HashMap::new()),
             wards: Mutex::new(Wards::default()),
             stop: AtomicBool::new(false),
@@ -208,11 +235,40 @@ impl Hub {
     }
 
     pub fn push(&self, stretch: Stretch) {
+        if let Ok(mut annals) = self.annals.write() {
+            let now = unix();
+            for said in &stretch.beat.said {
+                if let Said::News { text, tone, place, who, n, .. } = said
+                    && *n > 0
+                {
+                    annals.push_back(Note { n: *n, world: stretch.beat.number, text: text.clone(), tone: tone.clone(), place: *place, who: *who, at: now });
+                }
+            }
+            while annals.len() > NOTES {
+                annals.pop_front();
+            }
+        }
         if let Ok(mut all) = self.stretches.write() {
             all.push_back(Arc::new(stretch));
             while all.len() > KEPT {
                 all.pop_front();
             }
+        }
+    }
+
+    /// One of the news by its number.
+    #[must_use]
+    pub fn note(&self, n: u64) -> Option<Note> {
+        self.annals.read().ok()?.iter().rev().find(|note| note.n == n).cloned()
+    }
+
+    /// A viewer looks at one of the news. Several within a minute, and the common camera is asked to turn to it, once.
+    pub fn looks(&self, viewer: i64, note: &Note) {
+        let (now, Ok(mut looking)) = (unix(), self.looking.lock()) else { return };
+        looking.retain(|_, (since, _)| now.saturating_sub(*since) < 60);
+        let (_, who) = looking.entry(note.n).or_insert_with(|| (now, HashSet::new()));
+        if who.len() < LOOKERS && who.insert(viewer) && who.len() == LOOKERS {
+            self.send(Ask::Look { place: note.place.map(|[x, y]| Vec2::new(x as f32, y as f32)), who: note.who });
         }
     }
 
@@ -244,5 +300,36 @@ impl Hub {
     #[must_use]
     pub fn tv_wanted(&self) -> bool {
         self.targets.read().is_ok_and(|t| !t.is_empty()) || unix().saturating_sub(self.tv_wanted.load(Ordering::Relaxed)) < 90
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_news_are_kept_and_three_who_look_at_one_turn_the_camera_once() {
+        let (asks, asked) = mpsc::channel();
+        let hub = Hub::new(asks);
+        let news = |n: u64| Said::News { at: 0.0, text: format!("news {n}"), tone: "good".into(), ring: 0, log: true, place: Some([30, -40]), who: 7, n };
+        for n in 1..=600 {
+            hub.push(Stretch { n, beat: Beat { number: 3, said: vec![news(n)], ..Beat::default() }, patches: Vec::new(), beat_json: Vec::new(), patch_json: HashMap::new() });
+        }
+        assert_eq!(hub.annals.read().expect("the news").len(), NOTES);
+        assert!(hub.note(1).is_none(), "the old are let go");
+        let note = hub.note(600).expect("the newest");
+        assert_eq!((note.world, note.place, note.who), (3, Some([30, -40]), 7));
+        for viewer in [1, 1, 2, 2, 1] {
+            hub.looks(viewer, &note);
+        }
+        assert!(asked.try_recv().is_err(), "one who looks again is still one");
+        for viewer in [3, 4, 5] {
+            hub.looks(viewer, &note);
+        }
+        assert!(matches!(asked.try_recv(), Ok(Ask::Look { place: Some(place), who: 7 }) if place == Vec2::new(30.0, -40.0)));
+        assert!(asked.try_recv().is_err(), "once");
+        // Kept in a file, they are the same after a restart.
+        let whole = serde_json::to_vec(&*hub.annals.read().expect("the news")).expect("json");
+        assert_eq!(serde_json::from_slice::<VecDeque<Note>>(&whole).expect("json"), *hub.annals.read().expect("the news"));
     }
 }

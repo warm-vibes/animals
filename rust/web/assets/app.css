@@ -210,7 +210,8 @@ canvas{display:block}
 .hot .time i{background:#ff5a4e}
 
 /* ---- a bout: while one is on it is the one loud thing */
-#boutNext{align-self:center;color:var(--gold)}
+#boutNext{align-self:center;color:var(--gold);min-height:32px;pointer-events:auto;font-family:var(--word);font-size:var(--t)}
+.banner{pointer-events:auto;cursor:pointer}.banner.leads span{text-decoration:underline;text-decoration-color:currentColor;text-decoration-thickness:1px;text-underline-offset:4px}
 .boutShut{flex:none;width:44px;height:44px;margin:-6px -6px -6px 0;display:grid;place-items:center;background:none;border:0}
 .boutShut i{width:26px;height:26px;border-radius:8px;background:linear-gradient(#6b4c34,#3a2618);box-shadow:0 0 0 2px var(--line),inset 0 1px 0 rgba(255,236,200,.35);position:relative}
 .boutShut i::after{content:"";position:absolute;left:7px;right:7px;bottom:8px;height:3px;background:var(--gold)}
@@ -247,8 +248,10 @@ canvas{display:block}
 .boutRight{font-family:var(--word);font-size:var(--t);padding:6px 0;opacity:1}
 .bout .faces,.bout .offer,.bout .auction,.bout .caption,.bout .voteFan,.bout .counts,.bout .harmony,.bout .banner,.bout .annals,.bout #boutNext{display:none}
 .annals{width:auto;min-width:50px;padding:0 6px}
-.annalsList li{display:flex;align-items:baseline;gap:9px;padding:9px 2px;border-bottom:1px solid rgba(255,236,200,.14);line-height:1.35}
-.annalsList li span{flex:1;min-width:0;overflow-wrap:anywhere}.annalsList small{flex:none;opacity:.6}
+.annalsList li{border-bottom:1px solid rgba(255,236,200,.14)}
+.annalsList li>*{display:flex;align-items:baseline;gap:9px;width:100%;min-height:44px;padding:11px 2px;line-height:1.35;text-align:left}
+.annalsList button:active{opacity:.6}.annalsList button span{text-decoration:underline;text-decoration-color:rgba(255,210,94,.5);text-underline-offset:3px}
+.annalsList li>*>span{flex:1;min-width:0;overflow-wrap:anywhere}.annalsList small{flex:none;opacity:.6}
 .annalsList i{flex:none;width:8px;height:8px;border-radius:50%;background:#d9c9aa}
 .annalsList .good i{background:var(--jade)}.annalsList .ill i{background:var(--ember);border-radius:0;transform:rotate(45deg)}
 

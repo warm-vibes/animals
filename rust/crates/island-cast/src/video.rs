@@ -900,7 +900,7 @@ mod tests {
             seed: 5,
             number,
             shots: vec![shot(0.0), shot(1.0)],
-            said: vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2, log: false }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }],
+            said: vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2, log: false, place: None, who: 0, n: 0 }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }],
             flashes: vec![(0.7, 0.0, 0.0)],
             ..Beat::default()
         };

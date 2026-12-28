@@ -434,7 +434,7 @@ mod tests {
             seed,
             number: 1,
             shots: vec![shot(0.0, 0.0), shot(1.0, 100.0)],
-            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into(), ring: 2, log: false }],
+            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into(), ring: 2, log: false, place: None, who: 0, n: 0 }],
             flashes: vec![(0.5, 7.0, 8.0)],
             ..Beat::default()
         }

@@ -5,8 +5,9 @@
 
 use crate::fate::Turn;
 use crate::saga::Told;
-use crate::tell::{of_a_line, taken, tell};
+use crate::tell::{of_a_line, spot, taken, tell};
 use crate::{Event, World, NATURE, VOTE};
+use island_core::Vec2;
 use std::collections::VecDeque;
 
 /// Seconds a line is shown, and while so many wait that the last would be told of long after, each.
@@ -57,11 +58,14 @@ pub struct Line {
     pub ring: Ring,
     /// Not for the screen: it goes to the chronicle, for whoever opens it.
     pub log: bool,
+    /// Where it happened, and to which animal, as `tell::spot` has it.
+    pub spot: (Option<Vec2>, u32),
 }
 
 #[derive(Debug, Clone)]
 struct Waiting {
     log: bool,
+    spot: (Option<Vec2>, u32),
     text: String,
     tone: &'static str,
     weight: Weight,
@@ -166,7 +170,7 @@ impl Herald {
                 continue;
             }
             let legend = matches!(event, Event::Saga(Told::Legend { .. } | Told::LegendDied { .. }));
-            self.waiting.push_back(Waiting { log: !Self::loud(event), text, tone, weight: Self::weight(event), legend, took, since: self.clock });
+            self.waiting.push_back(Waiting { log: !Self::loud(event), spot: spot(event, world), text, tone, weight: Self::weight(event), legend, took, since: self.clock });
         }
         while self.waiting.len() > WAITING_AT_MOST {
             let least = self.waiting.iter().enumerate().filter(|(_, w)| w.weight < Weight::Deed).min_by_key(|(_, w)| w.weight).map(|(index, _)| index);
@@ -211,7 +215,7 @@ impl Herald {
         } else {
             Ring::Seen
         };
-        Some(Line { text: line.text, tone: line.tone, ring, log: line.log })
+        Some(Line { text: line.text, tone: line.tone, ring, log: line.log, spot: line.spot })
     }
 }
 
@@ -222,7 +226,7 @@ mod tests {
     use crate::chronicle::Grave;
     use crate::lines::Kin;
     use crate::Power;
-    use island_core::{Kind, Sort, Vec2};
+    use island_core::{Kind, Sort};
 
     fn cast(by: &str) -> Event {
         Event::Cast { power: Power::Rain, kind: None, by: by.to_owned(), at: Vec2::ZERO }

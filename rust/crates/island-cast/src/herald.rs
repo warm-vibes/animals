@@ -187,7 +187,8 @@ pub enum Moment {
     /// A kind's last few.
     Few(Kind, u32),
     /// A new breed, a legend: whatever the world itself tells of in gold, in its own words.
-    Marvel(String),
+    /// With the world and the number of that piece of news.
+    Marvel(String, (u32, u64)),
     /// A viewer's large deed: the order, the name they show, what was carried out.
     Deed { order: String, by: String, did: Did },
 }
@@ -249,7 +250,7 @@ impl Moment {
             Self::Golden => "golden",
             Self::Gone(_) => "gone",
             Self::Few(..) => "few",
-            Self::Marvel(_) => "marvel",
+            Self::Marvel(..) => "marvel",
             Self::Deed { .. } => "deed",
         }
     }
@@ -260,7 +261,7 @@ impl Moment {
             Self::End { number, .. } | Self::Born { number } => format!("{number}:{day}"),
             Self::Hell | Self::Golden => day.to_string(),
             Self::Gone(kind) | Self::Few(kind, _) => format!("{}:{day}", kind.index()),
-            Self::Marvel(text) => hex::encode(&Sha256::digest(text)[..8]),
+            Self::Marvel(text, _) => hex::encode(&Sha256::digest(text)[..8]),
             Self::Deed { order, .. } => order.clone(),
         };
         format!("{}:{own}", self.sort())
@@ -272,7 +273,7 @@ impl Moment {
             Self::End { .. } => 8,
             Self::Born { .. } => 7,
             Self::Hell | Self::Golden => 6,
-            Self::Marvel(_) => 5,
+            Self::Marvel(..) => 5,
             Self::Gone(_) => 4,
             Self::Deed { .. } => 3,
             Self::Few(..) => 2,
@@ -285,7 +286,7 @@ impl Moment {
             return false;
         }
         let of_sort = told.iter().filter(|(key, _)| key.split(':').next() == Some(self.sort())).count();
-        if of_sort >= if matches!(self, Self::Marvel(_) | Self::Deed { .. }) { OF_A_SORT } else { 1 } {
+        if of_sort >= if matches!(self, Self::Marvel(..) | Self::Deed { .. }) { OF_A_SORT } else { 1 } {
             return false;
         }
         let Some((last, at)) = told.last() else { return true };
@@ -310,8 +311,8 @@ impl Moment {
             Self::Gone(kind) => format!("{} вымерли", kind.life().many),
             Self::Few(kind, _) => format!("Последние {}", kind.life().many),
             // «Новая порода: белые олени, их уже 5» is short enough whole; of a legend its deed is left to the text.
-            Self::Marvel(text) if text.chars().count() <= 45 => text.clone(),
-            Self::Marvel(text) => text.split(':').next().unwrap_or_default().chars().take(60).collect(),
+            Self::Marvel(text, _) if text.chars().count() <= 45 => text.clone(),
+            Self::Marvel(text, _) => text.split(':').next().unwrap_or_default().chars().take(60).collect(),
             Self::Deed { by, did: Did::Card { name, .. }, .. } => format!("{}: {name}", fit(by)),
             Self::Deed { by, did, .. } => format!("{} {}", fit(by), deed(did).0),
         };
@@ -326,7 +327,7 @@ impl Moment {
             Self::Golden => "На острове золотой век! Всё цветёт, и стада растут.".to_owned(),
             Self::Gone(kind) => format!("{} вымерли, и остров стал тише. Вернуть их может ковчег.", capital(kind.life().many)),
             Self::Few(kind, left) => format!("{}. {} ещё можно спасти.", last_of(*kind, *left), if *left == 1 { "Его" } else { "Их" }),
-            Self::Marvel(text) => format!("{}. Остров живёт прямо сейчас.", text.trim_end_matches(['.', '!'])),
+            Self::Marvel(text, _) => format!("{}. Остров живёт прямо сейчас.", text.trim_end_matches(['.', '!'])),
             Self::Deed { by, did, .. } => {
                 let (did, then) = deed(did);
                 format!("{} {did}! {then}", fit(by))
@@ -402,11 +403,11 @@ impl Watch {
     fn read(&mut self, stretches: &[Arc<Stretch>]) -> Vec<Moment> {
         let Some(last) = stretches.last() else { return Vec::new() };
         let Some(read) = self.read.replace(last.n) else { return Vec::new() };
-        let said = stretches.iter().filter(|stretch| stretch.n > read).flat_map(|stretch| &stretch.beat.said);
-        said.filter_map(|said| match said {
+        let said = stretches.iter().filter(|stretch| stretch.n > read).flat_map(|stretch| stretch.beat.said.iter().map(|said| (stretch.beat.number, said)));
+        said.filter_map(|(world, said)| match said {
             // Words that Telegram could make a link of have someone's name in them; and a legendary card that was played
             // is its viewer's deed, told as one.
-            Said::News { text, tone, .. } if matches!(tone.as_str(), "gold" | "evolve" | "wonder") && !text.starts_with("Золотой век") && !linked(text) && !words::played(text) => Some(Moment::Marvel(text.clone())),
+            Said::News { text, tone, n, .. } if matches!(tone.as_str(), "gold" | "evolve" | "wonder") && !text.starts_with("Золотой век") && !linked(text) && !words::played(text) => Some(Moment::Marvel(text.clone(), (world, *n))),
             _ => None,
         })
         .collect()
@@ -478,7 +479,8 @@ impl Herald {
         }
         tokio::time::sleep(self.settles).await;
         let photo = self.picture(moment.spot(), moment.title()).await.unwrap_or_default();
-        let letter = Letter { key, sort: MOMENT, chat: channel.id, text: moment.text(), button: "Смотреть", link: "ch_{id}", photo, until: now + LIVES.0 };
+        let to = if let Moment::Marvel(_, (world, n @ 1..)) = moment { format!("-e_{world}_{n}") } else { String::new() };
+        let letter = Letter { key, sort: MOMENT, chat: channel.id, text: moment.text(), button: "Смотреть", link: "ch_{id}", to, photo, until: now + LIVES.0 };
         if self.book.post(&letter) {
             println!("herald: {}", letter.key);
         }
@@ -495,7 +497,7 @@ impl Herald {
         }
         let Some(text) = self.hub.now.read().ok().map(|now| today(&now)) else { return false };
         let Some(photo) = self.picture(Spot::Camera, "ОСТРОВ ЖИВЁТ".to_owned()).await else { return false };
-        self.book.post(&Letter { key, sort: PIN, chat: channel.id, text, button: "Смотреть", link: "ch_pin", photo, until: now + LIVES.1 })
+        self.book.post(&Letter { key, sort: PIN, chat: channel.id, text, button: "Смотреть", link: "ch_pin", photo, until: now + LIVES.1, ..Letter::default() })
     }
 }
 
@@ -580,7 +582,7 @@ mod tests {
     #[test]
     fn what_the_world_tells_in_gold_is_a_marvel_but_for_the_golden_age() {
         let stretch = |n: u64, told: &[(&str, &str)]| {
-            let said = told.iter().map(|(text, tone)| Said::News { at: 0.0, text: (*text).to_owned(), tone: (*tone).to_owned(), ring: 0, log: false }).collect();
+            let said = told.iter().map(|(text, tone)| Said::News { at: 0.0, text: (*text).to_owned(), tone: (*tone).to_owned(), ring: 0, log: false, place: None, who: 0, n: 0 }).collect();
             Arc::new(Stretch { n, beat: Beat { n, said, ..Beat::default() }, patches: Vec::new(), beat_json: Vec::new(), patch_json: HashMap::new() })
         };
         // The world's own words for the golden age are the ones passed by.
@@ -590,7 +592,7 @@ mod tests {
         let breed = "Новая порода: белые олени, их уже 5";
         assert!(watch.read(&[stretch(4, &[(breed, "gold")])]).is_empty(), "told before the server watched");
         let told = [stretch(4, &[(breed, "gold")]), stretch(5, &[(breed, "gold"), (&golden, tone), ("Волки вымерли", "bad"), ("Новая порода у @ad", "gold"), ("Аня: Ковчег предков", "gold")])];
-        assert_eq!(watch.read(&told), [Moment::Marvel(breed.to_owned())]);
+        assert_eq!(watch.read(&told), [Moment::Marvel(breed.to_owned(), (0, 0))]);
         assert!(watch.read(&told).is_empty() && watch.read(&[]).is_empty());
     }
 
@@ -650,7 +652,7 @@ mod tests {
 
     #[test]
     fn every_post_reads_well_and_makes_no_link() {
-        let mut moments = vec![Moment::End { number: 7, year: 412 }, Moment::Born { number: 8 }, Moment::Hell, Moment::Golden, Moment::Marvel("Легенда! Серый теперь Кровавый Клык: десять добыч".to_owned())];
+        let mut moments = vec![Moment::End { number: 7, year: 412 }, Moment::Born { number: 8 }, Moment::Hell, Moment::Golden, Moment::Marvel("Легенда! Серый теперь Кровавый Клык: десять добыч".to_owned(), (1, 9))];
         for kind in Kind::ALL {
             moments.extend([Moment::Gone(kind), Moment::Few(kind, 1), Moment::Few(kind, 5)]);
             for power in Power::ALL {

@@ -16,7 +16,7 @@
 
 use crate::art;
 use crate::chat;
-use crate::hub::{unix, Ask, Hub};
+use crate::hub::{unix, Ask, Hub, Note, LATE};
 use crate::pay::{is_deed, unfit_deed, Book, Order, DECK_RESTS, GONE};
 use crate::people::{Seen, Step};
 use crate::prices;
@@ -65,14 +65,14 @@ const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 const MANY_BILLS: &str = "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут";
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 29] = [
+const PAGE: [&str; 30] = [
     "assets/app.js", "assets/core.js", "assets/stage.js", "assets/pixel.js", "assets/view.js", "assets/feed.js", "assets/sound.js", "assets/tg.js", "assets/door.js", "assets/sheet.js",
     "assets/hud.js", "assets/animal.js", "assets/camera.js", "assets/deck.js", "assets/impact.js", "assets/offers.js", "assets/auction.js", "assets/patrons.js", "assets/admin.js",
-    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/land.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
+    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/land.js", "assets/visit.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
 ];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
-const ASKS: [&str; 13] = ["tug", "guess", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
+const ASKS: [&str; 14] = ["look", "tug", "guess", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
 
 /// An invoice a viewer asked for and has not paid yet: its order's number, and when it was asked for.
 struct Bill {
@@ -508,6 +508,18 @@ async fn waking(State(app): State<Arc<App>>) -> Response {
     if picture.is_empty() { missing() } else { bytes(picture, "image/jpeg", "public, max-age=600") }
 }
 
+/// The news of late, the newest first.
+async fn annals(State(app): State<Arc<App>>) -> Response {
+    let late: Vec<Note> = app.hub.annals.read().map(|annals| annals.iter().rev().take(LATE).cloned().collect()).unwrap_or_default();
+    ([(header::CACHE_CONTROL, "public, max-age=5")], Json(late)).into_response()
+}
+
+/// One of them, for a link that leads to it.
+async fn event(State(app): State<Arc<App>>, Route(n): Route<String>, uri: Uri) -> Response {
+    let note = exact(&n).filter(|_| spelled(&uri, &format!("/api/event/{n}"))).and_then(|n| app.hub.note(n));
+    note.map_or_else(missing, |note| ([(header::CACHE_CONTROL, "public, max-age=60")], Json(note)).into_response())
+}
+
 async fn life(State(app): State<Arc<App>>, Route(id): Route<String>, uri: Uri) -> Response {
     let Some(id) = exact(&id).filter(|_| spelled(&uri, &format!("/api/life/{id}"))) else { return missing() };
     let Ok(_turn) = ASKING.try_acquire() else { return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
@@ -615,7 +627,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
     let viewer = format!("tg:{}", person.id);
     let (uid, dev) = (person.id, person.id == DEV);
     let admin = dev || app.admins.contains(&person.id);
-    if !dev && !matches!(what, "me" | "tug") {
+    if !dev && !matches!(what, "me" | "tug" | "look") {
         // Whoever is on the island is not written to about it.
         aside(&app, move |app| app.book.here(uid)).await;
     }
@@ -680,6 +692,13 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 Ok(Pushed::Soon) => done(json!({"ok": false})),
                 _ => say(StatusCode::CONFLICT, "Схватка уже решена"),
             }
+        }
+        // They have gone to see one of the news: the common camera may follow, if several do.
+        "look" => {
+            if let Some(note) = body["n"].as_u64().and_then(|n| app.hub.note(n)) {
+                app.hub.looks(uid, &note);
+            }
+            done(json!({"ok": true}))
         }
         "guess" => {
             let Some(lives) = body["lives"].as_bool() else { return say(StatusCode::BAD_REQUEST, "Да или нет?") };
@@ -894,6 +913,8 @@ pub fn routes(app: Arc<App>) -> Router {
         .route("/api/health", get(health))
         .route("/api/here", post(here))
         .route("/api/life/{id}", get(life))
+        .route("/api/annals", get(annals))
+        .route("/api/event/{n}", get(event))
         .route("/ton/{name}", get(ton::picture))
         .route("/api/ton", post(ton::order))
         .route("/api/purse", post(ton::purse))

@@ -52,7 +52,7 @@ function draw(t) {
   if (++frames % 120 === 0 && slow > 13 && view.scale > 1) { view.scale = Math.max(1, view.scale - .5); size() }
   const now = JSON.parse(told)
   name(now.labels)
-  for (const [kind, text, extra] of now.said) if (kind === 'cap') tell('caption', text, +extra); else if (kind === 'log') tell('log', text, extra); else tell('news', text, extra, kind === 'line')
+  for (const [kind, text, extra, place, who, n] of now.said) { const spot = { text, tone: extra, place, who, n }; if (kind === 'cap') tell('caption', text, +extra); else if (kind === 'log') tell('log', text, extra, spot); else tell('news', text, extra, kind === 'line', spot) }
   tell('frame', now)
 }
 function name(list) {

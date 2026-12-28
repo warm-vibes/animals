@@ -61,19 +61,45 @@ pub struct Director {
     /// A caption to show, for so many seconds; taken by whoever shows it.
     pub caption: Option<(String, f32)>,
     rng: Rng,
+    /// When the camera last went where viewers looked.
+    visited: f64,
 }
+
+/// Seconds between two turns of the camera to what viewers look at, and how long it stays.
+const VISITS: f64 = 60.0;
+const VISIT: f32 = 9.0;
 
 impl Director {
     #[must_use]
     pub fn new(world: &World) -> Self {
         let at = world.animals.first().map_or(Vec2::ZERO, |a| a.at);
-        Self { at, zoom: 1.0, follow: None, hold: None, until: 0.0, since: 0.0, weight: 0, wide: 1.0, waiting: VecDeque::new(), held: HELD, fight: false, credit: 0.0, cut: true, caption: None, rng: Rng::new(world.land.seed ^ 0xCA) }
+        Self { at, zoom: 1.0, follow: None, hold: None, until: 0.0, since: 0.0, weight: 0, wide: 1.0, waiting: VecDeque::new(), held: HELD, fight: false, credit: 0.0, cut: true, caption: None, rng: Rng::new(world.land.seed ^ 0xCA), visited: 0.0 }
     }
 
     /// Where a power for a place would land now: what the camera looks at.
     #[must_use]
     pub const fn focus(&self) -> Vec2 {
         self.at
+    }
+
+    /// Several viewers look at one thing: the camera turns to it for a little, if nothing weightier is on and it has not
+    /// done so a moment ago. True when it does.
+    pub fn visit(&mut self, world: &World, place: Option<Vec2>, who: u32) -> bool {
+        let time = world.time;
+        let busy = world.bouts.on.is_some() || !world.openings.idle() || self.hold.is_some() || self.weight > 2 || time < self.credit;
+        if busy || time - self.visited < VISITS {
+            return false;
+        }
+        if world.animals.iter().any(|a| a.id == who) {
+            self.scene(world, who, 2, VISIT, String::new());
+            self.caption = None;
+        } else if let Some(place) = place {
+            (self.follow, self.hold) = (None, Some((place, 1.0, time + f64::from(VISIT))));
+        } else {
+            return false;
+        }
+        self.visited = time;
+        true
     }
 
     /// Whether what stands under the picture is the name of a viewer who did something.
@@ -333,6 +359,20 @@ mod tests {
             director.update(&world, &[], DT);
         }
         assert!(director.caption.take().is_some_and(|c| c.0.starts_with("Родился")));
+    }
+
+    #[test]
+    fn the_camera_turns_to_what_viewers_look_at_but_not_too_often() {
+        let mut world = World::new(41, 1);
+        world.time = 100.0;
+        let mut director = Director::new(&world);
+        let id = world.animals[4].id;
+        assert!(director.visit(&world, None, id) && director.follow == Some(id));
+        assert!(!director.visit(&world, Some(Vec2::ZERO), 0), "not again at once");
+        world.time += VISITS + 1.0;
+        assert!(director.visit(&world, Some(Vec2::ZERO), 0) && director.follow.is_none());
+        world.time += VISITS + 1.0;
+        assert!(!director.visit(&world, None, 0), "nowhere to go");
     }
 
     #[test]

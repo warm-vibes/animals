@@ -11,6 +11,7 @@
 //   door.js     from the plain page into Telegram                            arrive.js  what a link was carrying
 //   ton.js      paying in TON, on the plain page only                        letters.js the evening letters
 //   bout.js     the rope everyone pulls for an animal's life
+//   visit.js    to where a line of news happened
 //   land.js     new land as it is shown
 //   desk.js     the admins' prices, chat, channel and transfers
 //   offers.js, auction.js, patrons.js   each says at its top what the server is to tell for it to appear

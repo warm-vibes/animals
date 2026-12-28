@@ -7,6 +7,7 @@ import { layer, mind, openSheet } from './sheet.js'
 import { play } from './sound.js'
 import { loud } from './stage.js'
 import { ask, buzz } from './tg.js'
+import { leads, visit } from './visit.js'
 
 const SEASON = ['Весна', 'Лето', 'Осень', 'Зима'], NEAR = ['зверь', 'стая', 'долина', 'вся земля']
 
@@ -156,24 +157,26 @@ const WEARS = { evolve: 'gold', wonder: 'gold', loss: 'bad' }
 // viewer opens; a power is still seen to strike.
 const banner = $('banner'), waiting = []
 let showing = null, bannerTimer = 0, busy = false
-function hear(text, tone) {
+function hear(text, tone, spot) {
   const cast = castOf(text); if (cast) strike(cast)
-  keep(text, tone); return cast
+  keep(text, tone, spot); return cast
 }
-on('log', hear)
-on('news', (text, tone, quiet) => {
+on('log', (text, tone, spot) => hear(text, tone, spot))
+on('news', (text, tone, quiet, spot) => {
   if ([showing, ...waiting].some(one => one && one.text === text)) return
-  const cast = hear(text, tone)
-  if (!(game.state && game.state.ended)) say({ text, tone, cast, quiet, at: 0 })
+  const cast = hear(text, tone, spot)
+  if (!(game.state && game.state.ended)) say({ text, tone, cast, quiet, spot, at: 0 })
 })
 const warned = {}
-on('danger', text => { if (performance.now() - (warned[text] ?? -1e9) < 300000 || busy) return; warned[text] = performance.now(); say({ text, tone: 'bad', cast: null, quiet: true, at: 0 }) })
+on('danger', (text, who) => { if (performance.now() - (warned[text] ?? -1e9) < 300000 || busy) return; warned[text] = performance.now(); say({ text, tone: 'bad', cast: null, quiet: true, spot: { text, tone: 'bad', who }, at: 0 }) })
 function say(item) {
   if (busy) return
   if (!showing) return raise(item)
   waiting.push(item); if (waiting.length > 2) waiting.shift()
   hold()
 }
+// The viewer has gone to see something: what is up makes way.
+on('visit', () => { waiting.length = 0; if (showing) lower() })
 // A bout begins: whatever is up goes down, and nothing goes up till it is over.
 on('bout', on => { busy = on; if (on) { waiting.length = 0; if (showing) lower() } })
 function hold() {
@@ -189,6 +192,7 @@ function raise(item) {
   banner.querySelector('span').textContent = text; $('bannerTag').hidden = !(cast && cast.mine); banner.hidden = false
   makeWay(wideScreen() ? 0 : banner.offsetHeight + 14)
   loud('news', true)
+  banner.classList.toggle('leads', leads(item.spot))
   if (!cast && !quiet) play('drop', .6)
   hold()
 }
@@ -196,6 +200,8 @@ function lower() {
   if (waiting.length) return raise(waiting.shift())
   showing = null; banner.hidden = true; makeWay(0); loud('news', false)
 }
+// It leads to what it tells of; one that leads nowhere is only put away.
+banner.onclick = () => { const item = showing; if (!item) return; lower(); if (leads(item.spot)) visit(item.spot) }
 /** The rails and whatever is said go down by the banner's own height. They are laid out there at once and seen to
  *  glide. */
 let way = 0
@@ -208,15 +214,17 @@ function makeWay(by) {
 
 // ---------------------------------------------------------------- the chronicle
 const annals = []; let book = null
-function keep(text, tone) {
+// What was told before this page was opened.
+fetch('/api/annals').then(r => r.json()).then(late => { const known = new Set(annals.map(one => one.n)); annals.push(...late.filter(one => !known.has(one.n)).map(one => ({ ...one, side: FAIR[one.tone] || 'plain', at: one.at * 1000 }))); annals.length = Math.min(annals.length, 80) }).catch(() => {})
+function keep(text, tone, spot) {
   if (annals.length && annals[0].text === text) return
-  annals.unshift({ text, side: FAIR[tone] || 'plain', at: Date.now() }); annals.length = Math.min(annals.length, 80)
+  annals.unshift({ text, tone, side: FAIR[tone] || 'plain', at: Date.now(), ...spot }); annals.length = Math.min(annals.length, 80)
   if (book && book.isConnected && !$('sheet').hidden) fill()
 }
 function fill() {
   book.replaceChildren(...annals.map(one => {
-    const row = el('li', one.side), ago = Math.floor((Date.now() - one.at) / 60000)
-    row.append(el('i'), el('span', '', one.text), el('small', '', ago ? `${ago} мин` : 'сейчас')); return row
+    const row = el(leads(one) ? 'button' : 'span', one.side), item = el('li'), ago = Math.floor((Date.now() - one.at) / 60000)
+    row.append(el('i'), el('span', '', one.text), el('small', '', ago ? `${ago} мин` : 'сейчас')); if (leads(one)) row.onclick = () => visit(one); item.append(row); return item
   }))
   if (!annals.length) book.append(el('li', '', 'Пока тихо. Всё, что случится, останется здесь'))
 }

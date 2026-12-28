@@ -143,7 +143,7 @@ let since = 0
 on('second', () => { if (game.wards && ++since >= 60) { since = 0; readMe() } })
 // Whether anything threatens it, asked now and then: that alone of all that befalls it is said aloud.
 let unasked = 20
-on('second', async () => { if (!tg || ++unasked < 40) return; unasked = 0; const r = await post('mine', {}); if (r.danger) tell('danger', r.danger)
+on('second', async () => { if (!tg || ++unasked < 40) return; unasked = 0; const r = await post('mine', {}); if (r.danger) tell('danger', r.danger, r.ward && r.ward.id)
   if ('ward' in r) { game.wards = true; const w = keep(r.ward), was = game.me.ward; if ((w && w.id) !== (was && was.id)) { game.me.ward = w; tell('me') } else if (w) Object.assign(was, w) } })
 // The chronicle names whoever's animal has died; when it is one's own, the button goes until the server names an heir.
 on('log', text => {

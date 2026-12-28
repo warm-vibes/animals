@@ -36,6 +36,9 @@ struct Shown {
     title: String,
 }
 
+/// One thing to be said, as `Told::said` has it.
+type Say = (String, String, String, Option<[i32; 2]>, u32, u64);
+
 #[derive(Serialize, Default)]
 struct Told {
     /// Seconds of the feed ahead of the picture.
@@ -43,7 +46,8 @@ struct Told {
     labels: Vec<serde_json::Value>,
     /// What is due to be said: `["cap", text, seconds]`, `["news", text, tone]`, or `["line", text, tone]` for news
     /// no phone is shaken for; and `["log", text, tone]` for what is kept in the chronicle only.
-    said: Vec<(String, String, String)>,
+    /// After these three: where it happened, to which animal, and its number.
+    said: Vec<Say>,
     /// The camera is the viewer's own.
     free: bool,
     /// So far off that herds are dots: the map.
@@ -95,6 +99,10 @@ pub struct Viewer {
     /// The viewer's own camera, when they have left the world's: where, and how near.
     free: Option<(Vec2, f32)>,
     flight: Option<Flight>,
+    /// The animal the viewer's own camera goes with, till they move it.
+    beside: Option<u32>,
+    /// Whether the camera is taken along to see new land.
+    scenes: bool,
     /// Where the viewer's own camera was at the last frame, and how it has been going: world units a second.
     was: Option<Vec2>,
     going: Vec2,
@@ -126,6 +134,8 @@ impl Viewer {
             coming: None,
             free: None,
             flight: None,
+            beside: None,
+            scenes: true,
             was: None,
             going: Vec2::ZERO,
             listener: Listener::new(7),
@@ -261,19 +271,29 @@ impl Viewer {
         let mut told = Told { ahead, free: self.free.is_some(), bout: self.line.bout.clone(), next: self.line.next_bout, ..Told::default() };
         for one in caption.into_iter().chain(said) {
             match one {
-                Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
-                Said::News { text, tone, log: true, .. } => told.said.push(("log".to_owned(), text, tone)),
-                Said::News { text, tone, ring, .. } => {
+                Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string(), None, 0, 0)),
+                Said::News { text, tone, log: true, place, who, n, .. } => told.said.push(("log".to_owned(), text, tone, place, who, n)),
+                Said::News { text, tone, ring, place, who, n, .. } => {
                     if ring >= HEARD {
                         self.listener.news(&tone);
                     }
-                    told.said.push((if ring >= FELT { "news" } else { "line" }.to_owned(), text, tone));
+                    told.said.push((if ring >= FELT { "news" } else { "line" }.to_owned(), text, tone, place, who, n));
                 }
             }
         }
         if !blows.is_empty() {
             self.scene.strike();
             self.listener.sting(Sting::Boom);
+        }
+        let beside = self.beside.and_then(|id| {
+            let ([_, a, b, _], t) = self.line.about(self.head)?;
+            let to = b.animals.get(&id)?.at;
+            Some(a.animals.get(&id).map_or(to, |from| from.at.lerp(to, t)))
+        });
+        match (beside, &mut self.flight, &mut self.free) {
+            (Some(at), Some(flight), _) => flight.to.0 = at,
+            (Some(at), None, Some(free)) => free.0 += (at - free.0) * (seconds * 2.5).min(1.0),
+            _ => {}
         }
         if let Some(flight) = &mut self.flight {
             flight.along = (flight.along + seconds / FLIGHT).min(1.0);
@@ -291,7 +311,7 @@ impl Viewer {
         self.was = self.free.map(|(at, _)| at);
         let size = (self.frame.w, self.frame.h);
         // Whoever has a camera of their own is not moved by a scene.
-        let (at, zoom) = self.free.or_else(|| self.line.camera(self.head).map(|own| opening::camera(&self.line, own, size.0, size.1))).unwrap_or_default();
+        let (at, zoom) = self.free.or_else(|| self.line.camera(self.head).map(|own| if self.scenes { opening::camera(&self.line, own, size.0, size.1) } else { own })).unwrap_or_default();
         self.view = View::of(at, zoom, self.frame.w, self.frame.h);
         self.listener.pass(&self.line, self.head, self.view, (self.frame.w, self.frame.h), seconds);
         told.land = self.line.land.as_ref().map(|land| {
@@ -359,7 +379,7 @@ impl Viewer {
     /// The viewer drags the world by so many pixels, or draws it nearer by `nearer` (1 for neither) about the
     /// point of the screen under their fingers: the camera is theirs from now, from one animal to the whole land.
     pub fn roam(&mut self, dx: f32, dy: f32, nearer: f32, fx: f32, fy: f32) {
-        self.flight = None;
+        (self.flight, self.beside) = (None, None);
         let (at, zoom) = self.free.or_else(|| self.line.camera(self.head)).unwrap_or_default();
         let (w, h) = (self.frame.w, self.frame.h);
         let to_zoom = (zoom * nearer).clamp(self.widest(), NEAREST);
@@ -424,7 +444,7 @@ impl Viewer {
 
     fn fly(&mut self, to: Vec2, zoom: f32) {
         let from = self.free.or_else(|| self.line.camera(self.head)).unwrap_or_default();
-        self.free = Some(from);
+        (self.free, self.beside) = (Some(from), None);
         self.flight = Some(Flight { from, to: (to, zoom.clamp(self.widest(), NEAREST)), along: 0.0 });
     }
 
@@ -432,6 +452,23 @@ impl Viewer {
     pub fn map(&mut self) {
         let (middle, _) = opening::spread(&self.line);
         self.fly(middle, self.widest());
+    }
+
+    /// To a place of the world, and on with the animal `who` while it lives (0 for none). False when that land is not
+    /// there any more.
+    pub fn go(&mut self, x: f32, y: f32, who: u32) -> bool {
+        let to = Vec2::new(x, y);
+        if !self.placed || !to.is_finite() || !self.in_reach(to) {
+            return false;
+        }
+        self.fly(to, 1.0);
+        self.beside = (who > 0).then_some(who);
+        true
+    }
+
+    /// Whether the viewer's picture goes to new land by itself.
+    pub fn scenes(&mut self, on: bool) {
+        self.scenes = on;
     }
 
     /// To the new land being shown, for a viewer who looks elsewhere.
@@ -452,8 +489,7 @@ impl Viewer {
 
     /// Back to the world's own camera.
     pub fn follow(&mut self) {
-        self.free = None;
-        self.flight = None;
+        (self.free, self.flight, self.beside) = (None, None, None);
     }
 
     /// From far off, a tap flies down to the herd nearest it, or to the place itself: true when the map took it.
@@ -543,7 +579,7 @@ mod tests {
 
     fn stretch(n: u64) -> String {
         let shot = |at: f32| Shot { at, x: 1500.0, y: 1500.0, zoom: 1.0, cut: false };
-        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2, log: false }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
+        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2, log: false, place: None, who: 0, n: 0 }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
         serde_json::to_string(&Beat { n, long: 2.0, seed: 5, number: 1, shots: vec![shot(0.0), shot(1.0)], said, ..Beat::default() }).expect("a beat")
     }
 
@@ -566,6 +602,20 @@ mod tests {
             viewer.lay();
         }
         assert!(viewer.place().is_some() && (viewer.ahead() - BEHIND).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_viewer_goes_to_a_place_that_is_there_and_the_world_goes_on_without_them() {
+        let mut viewer = viewer();
+        assert!(!viewer.go(1500.0, 1500.0, 7), "nowhere before the first picture");
+        viewer.place();
+        viewer.line.hexes = std::collections::HashMap::from([(Land::hex_of(Vec2::new(1500.0, 1500.0)), 0.0)]);
+        assert!(!viewer.go(90_000.0, 0.0, 0) && !viewer.go(f32::NAN, 0.0, 0) && viewer.free.is_none(), "that land is not there");
+        assert!(viewer.go(1700.0, 1500.0, 7) && viewer.beside == Some(7) && viewer.flight.is_some());
+        viewer.roam(5.0, 0.0, 1.0, 0.0, 0.0);
+        assert!(viewer.beside.is_none() && viewer.flight.is_none(), "a drag lets go of the animal");
+        viewer.follow();
+        assert!(viewer.free.is_none());
     }
 
     #[test]

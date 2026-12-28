@@ -295,6 +295,8 @@ pub struct Story {
     /// The breed it is of and what sets that apart; empty for none.
     pub breed: String,
     pub breed_why: &'static str,
+    /// Where it is, or where it fell; not told of a riddle.
+    pub at: Option<[i32; 2]>,
 }
 
 impl World {
@@ -419,6 +421,7 @@ impl World {
             // Of a breed by descent and of one by gift the first is told here, the other in the lines above.
             breed: self.strain(a).map_or_else(|| if gift == Gift::Plain { String::new() } else { words::breed(a.kind, gift) }, |s| s.name.clone()),
             breed_why: self.strain(a).map_or(words::of_one(gift), crate::strains::Strain::why),
+            at: (!self.riddle(a)).then_some([a.at.x as i32, a.at.y as i32]),
         })
     }
 }

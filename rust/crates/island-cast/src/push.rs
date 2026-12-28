@@ -264,7 +264,7 @@ fn evening(hub: &Hub, book: &Book, now: u64) -> usize {
     let letter = |(uid, tz, kept): (i64, i64, Tale)| {
         let tale = hub.wards.lock().ok().and_then(|wards| wards.of(uid).cloned()).unwrap_or(kept);
         let day = (now as i64 + tz * 60) / 86_400;
-        Letter { key: format!("evening:{uid}:{day}"), sort: EVENING, chat: uid, text: words(&tale, &state), button: "На остров", until: now + LIVES, ..Letter::default() }
+        Letter { key: format!("evening:{uid}:{day}"), sort: EVENING, chat: uid, text: words(&tale, &state), button: "На остров", link: "dm", to: if tale.alive { format!("-a_{}_{}", tale.world, tale.id) } else { String::new() }, until: now + LIVES, ..Letter::default() }
     };
     let letters: Vec<Letter> = book.due(now, A_PASS.min(A_DAY.saturating_sub(sent.len()))).into_iter().map(letter).collect();
     book.call(&letters, now)
@@ -412,7 +412,7 @@ mod tests {
             let sent = telegram.sent("sendMessage");
             assert_eq!(sent.iter().map(|body| body["chat_id"].as_i64()).collect::<Vec<_>>(), [Some(1), Some(3)], "who came by in the meantime is let be");
             assert_eq!(sent[0]["text"], json!("Ласка сыта и здорова. На острове сейчас весна, гармония 63%."));
-            assert_eq!(sent[0]["reply_markup"]["inline_keyboard"], json!([[{"text": "На остров", "web_app": {"url": "https://island.example/?s=dm"}}, {"text": "Тише", "callback_data": "hush"}]]));
+            assert_eq!(sent[0]["reply_markup"]["inline_keyboard"], json!([[{"text": "На остров", "web_app": {"url": "https://island.example/?s=dm-a_1_3"}}, {"text": "Тише", "callback_data": "hush"}]]));
         });
         assert_eq!((book.letters(1), book.letters(3)), ((true, false), (false, false)), "who blocked the bot is not written to again");
         let _ = std::fs::remove_file(path);

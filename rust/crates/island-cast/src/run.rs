@@ -54,6 +54,22 @@ fn save(world: &World, data: &Path) -> bool {
     true
 }
 
+/// The news of late to their file, so that a link into them opens after a restart; losing them is no harm.
+fn keep_annals(hub: &Hub, data: &Path) {
+    let whole = hub.annals.read().ok().and_then(|annals| serde_json::to_vec(&*annals).ok());
+    let part = data.join("annals.json.part");
+    if whole.is_none_or(|whole| std::fs::write(&part, whole).and_then(|()| std::fs::rename(&part, data.join("annals.json"))).is_err()) {
+        eprintln!("annals: not kept");
+    }
+}
+
+fn take_up_annals(hub: &Hub, data: &Path) {
+    let kept = std::fs::read(data.join("annals.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if let (Some(kept), Ok(mut annals)) = (kept, hub.annals.write()) {
+        *annals = kept;
+    }
+}
+
 fn menu(hub: &Hub) -> Vec<Item> {
     Power::ALL.iter().map(|p| Item { id: p.id(), label: p.words().0, note: p.words().1, stars: hub.price(*p), good: p.good(), of_a_kind: p.of_a_kind() }).collect()
 }
@@ -147,6 +163,8 @@ struct Gathered {
     said: Vec<Said>,
     flashes: Vec<(f32, f32, f32)>,
     plays: Vec<Play>,
+    /// The number of the last piece of news: they grow over restarts too, by the clock.
+    told: u64,
 }
 
 impl Gathered {
@@ -198,7 +216,9 @@ impl Gathered {
         if let Some(line) = herald.say(DT) {
             // While a bout is on nothing else is shown, but for the end of the world, which ends the bout too.
             let log = line.log || (world.bouts.on.is_some() && !world.ended);
-            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8, log });
+            self.told = (self.told + 1).max(crate::hub::unix() * 4);
+            let (place, who) = line.spot;
+            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8, log, place: place.map(|p| [p.x as i32, p.y as i32]), who, n: self.told });
         }
         for event in events {
             match event {
@@ -445,6 +465,8 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             }
             let _ = reply.send(taken);
         }
+        // The camera is not the world's: whoever runs both turns it.
+        Ask::Look { .. } => {}
         Ask::Here { viewer } => world.greet(&viewer),
         Ask::Life { id, reply } => {
             let _ = reply.send(world.life(id));
@@ -507,6 +529,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         },
     };
     world = quieted(world);
+    take_up_annals(hub, data);
     let mut director = Director::new(&world);
     let mut herald = Herald::default();
     let mut gathered = Gathered::default();
@@ -529,13 +552,18 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if hub.stop.load(Ordering::Relaxed) {
             // Whatever is still asked is left unanswered, which is safe: a paid order not answered is asked again.
+            keep_annals(hub, data);
             if save(&world, data) {
                 println!("world №{} saved; stopping", world.number);
             }
             return;
         }
         while let Ok(ask) = asks.try_recv() {
-            answer(&mut world, &director, data, ask);
+            if let Ask::Look { place, who } = ask {
+                director.visit(&world, place, who);
+            } else {
+                answer(&mut world, &director, data, ask);
+            }
         }
         wall += 1;
         world.openings_step(DT);
@@ -582,6 +610,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         if wall.is_multiple_of(TICKS * 60) && !world.ended {
             println!("{}", said_of_deck(&world));
             save(&world, data);
+            keep_annals(hub, data);
         }
         if ended_for >= MOURNING {
             println!("world №{} ended in year {} · good {} ill {}", world.number, Weather::year(world.time), world.tally.good, world.tally.bad);

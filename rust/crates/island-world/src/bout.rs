@@ -514,7 +514,7 @@ impl World {
             (child.tale.orphan, child.tale.grudge) = (true, foe);
         }
         bout.next = self.whom_next(bout, fell);
-        self.events.push(Event::Bout { title: bout.title.clone(), by: bout.decided.clone(), lives: bout.lives || spared });
+        self.events.push(Event::Bout { title: bout.title.clone(), by: bout.decided.clone(), lives: bout.lives || spared, hero: bout.hero, at: bout.at });
     }
 
     /// Whom those who pulled may take under their care now: the orphan, or the one that won; and the hero that lives.
@@ -678,6 +678,7 @@ mod tests {
     fn live(world: &mut World, seconds: f64) {
         let mut due = 0.0;
         for _ in 0..(seconds * TICKS as f64) as u64 {
+            world.openings_step(DT);
             world.bouts_step(DT);
             due += world.pace();
             if due >= 1.0 {

@@ -51,6 +51,8 @@ pub struct Letter {
     /// The word on its button. A channel's button opens the island by `link`, where `{id}` is the post's number.
     pub button: &'static str,
     pub link: &'static str,
+    /// What the link leads to within, after a dash: «-e_<world>_<news>» or «-a_<world>_<animal>»; empty for the island as it is.
+    pub to: String,
     /// Its picture's name in the folder of pictures; empty for none.
     pub photo: String,
     /// When it is no longer worth saying, in seconds since 1970.
@@ -81,7 +83,7 @@ pub fn pictures(data: &Path) -> PathBuf {
 pub fn put(db: &Connection, letter: &Letter, now: u64) -> rusqlite::Result<bool> {
     db.execute(
         "INSERT OR IGNORE INTO outbox (key, sort, chat, text, button, link, photo, made, due, until) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)",
-        params![letter.key, letter.sort, letter.chat, letter.text, letter.button, letter.link, letter.photo, now as f64, letter.until as f64],
+        params![letter.key, letter.sort, letter.chat, letter.text, letter.button, format!("{}{}", letter.link, letter.to), letter.photo, now as f64, letter.until as f64],
     )
     .map(|rows| rows == 1)
 }
@@ -284,7 +286,7 @@ impl Carrier {
 
     fn markup(&self, row: &Row) -> Value {
         if row.sort == EVENING {
-            return json!({"inline_keyboard": [[{"text": row.button, "web_app": {"url": format!("{}/?s=dm", self.origin)}}, {"text": "Тише", "callback_data": push::HUSH}]]});
+            return json!({"inline_keyboard": [[{"text": row.button, "web_app": {"url": format!("{}/?s={}", self.origin, if row.link.is_empty() { "dm" } else { &row.link })}}, {"text": "Тише", "callback_data": push::HUSH}]]});
         }
         let link = format!("{}{}", self.book.door().unwrap_or_default(), row.link.replace("{id}", &row.id.to_string()));
         json!({"inline_keyboard": [[{"text": row.button, "url": link}]]})

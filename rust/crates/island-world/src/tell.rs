@@ -5,7 +5,7 @@ use crate::lines::Kin;
 use crate::lives::called;
 use crate::saga::{of_title, Told};
 use crate::{words, Event, Stage, World};
-use island_core::Kind;
+use island_core::{Kind, Land, Vec2};
 
 /// The first letter a capital.
 #[must_use]
@@ -165,18 +165,48 @@ pub fn tell(event: &Event, world: &World) -> Option<(String, &'static str)> {
         }
         Event::Risen { kind, gift } => (format!("Новая порода: {}", words::breed(*kind, *gift)), "evolve"),
         Event::Faded { kind, gift } => (format!("{} исчезли", capital(&words::breed(*kind, *gift))), "plain"),
-        Event::Bout { title, by, lives } => (format!("Схватка: {title}. {by}"), if *lives { "good" } else { "bad" }),
+        Event::Bout { title, by, lives, .. } => (format!("Схватка: {title}. {by}"), if *lives { "good" } else { "bad" }),
         Event::Died { name, ward: Some(ward), cause: why, .. } => (format!("Погиб подопечный {name} ({ward}): {}", cause(*why)), "loss"),
         Event::End => (if world.title.is_empty() { "Остров погиб".to_owned() } else { world.title.clone() }, "hell"),
         Event::Died { .. } | Event::Slept { .. } | Event::Born { .. } | Event::Chase { .. } | Event::VoteOpen => return None,
     })
 }
 
+/// Where a piece of news happened, and to whom: an animal's number, or 0 for a thing of a place alone. None of what is of
+/// the whole world.
+#[must_use]
+pub fn spot(event: &Event, world: &World) -> (Option<Vec2>, u32) {
+    let stands = |id: u32| world.animals.iter().find(|a| a.id == id).map(|a| a.at);
+    let of = |id: u32| (stands(id), if stands(id).is_some() { id } else { 0 });
+    match event {
+        Event::Cast { at, .. } | Event::Deed { at, .. } | Event::Arose { at, .. } | Event::Burnt { at, .. } => (Some(*at), 0),
+        Event::NewLand { hex, .. } => (Some(Land::hex_middle(*hex)), 0),
+        Event::Mutant { id, at, .. } | Event::Died { id, at, .. } | Event::Bout { hero: id, at, .. } => (Some(*at), *id),
+        Event::Obituary(grave) => (Some(grave.place), grave.id),
+        Event::Adopted { id, .. } | Event::Heir { to: id, .. } | Event::Woke { to: id, .. } | Event::LineBorn { parent: id, .. } => of(*id),
+        Event::Turn(turn) => match turn.view() {
+            // A riddle is not answered by a line that leads to it.
+            Some(_) if matches!(turn, crate::fate::Turn::Spirit { .. }) => (None, 0),
+            Some((Some(id), ..)) => of(id),
+            Some((None, at, ..)) => (Some(at), 0),
+            None => (None, 0),
+        },
+        Event::Saga(told) => match told {
+            Told::LegendDied { at, .. } => (Some(*at), 0),
+            Told::Duel { ids: [id, _], .. } | Told::DuelWon { winner: (id, ..), .. } | Told::Rescue { fawn: (id, ..), .. } => of(*id),
+            Told::Mutant { id, .. } | Told::Breed { id, .. } | Told::Rules { id, .. } | Told::Legend { id, .. } | Told::Split { id, .. } | Told::Trek { id, .. } | Told::Arrived { id, .. }
+            | Told::Halted { id, .. } | Told::Orphan { id, .. } | Told::Grown { id, .. } | Told::Last { id, .. } | Told::Returned { id, .. } | Told::Strain { id, .. }
+            | Told::StrainSpread { id, .. } | Told::StrainRules { id, .. } | Told::StrainWon { id, .. } => of(*id),
+            Told::BreedGone { .. } | Told::StrainGone { .. } => (None, 0),
+        },
+        _ => (None, 0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chronicle::Grave;
-    use island_core::{Kind, Vec2};
 
     /// Every piece of news of a line and of a death, with a long name in it: whole, and short enough for the banner.
     #[test]

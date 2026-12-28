@@ -140,6 +140,7 @@ impl Grave {
             free: false,
             breed: String::new(),
             breed_why: "",
+            at: Some([self.place.x as i32, self.place.y as i32]),
         }
     }
 }

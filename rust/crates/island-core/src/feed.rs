@@ -184,6 +184,14 @@ pub enum Said {
         /// Kept in the chronicle and not shown over the picture.
         #[serde(default, skip_serializing_if = "no")]
         log: bool,
+        /// Where it happened, for whoever wants to look: the animal it happened to, 0 for none; and its own number, by which
+        /// it is found again.
+        #[serde(default, skip_serializing_if = "nothing")]
+        place: Option<[i32; 2]>,
+        #[serde(default, skip_serializing_if = "nothing")]
+        who: u32,
+        #[serde(default, skip_serializing_if = "nothing")]
+        n: u64,
     },
 }
 
