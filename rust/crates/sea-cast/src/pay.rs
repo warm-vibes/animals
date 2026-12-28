@@ -1095,7 +1095,7 @@ mod tests {
                     Ask::Carried { order, reply } => {
                         let _ = reply.send(order == last);
                     }
-                    Ask::Play(_) | Ask::Lab { .. } | Ask::Edit { .. } | Ask::Spend { .. } | Ask::Feed { .. } | Ask::Face { .. } | Ask::Wrote { .. } => {}
+                    Ask::Play(_) | Ask::Lab { .. } | Ask::Edit { .. } | Ask::Spend { .. } | Ask::Height { .. } | Ask::Feed { .. } | Ask::Face { .. } | Ask::Wrote { .. } => {}
                     Ask::Fits { target, reply, .. } => {
                         let _ = reply.send(if target.who == 9 { Err(Refused::Gone) } else { Ok(()) });
                     }

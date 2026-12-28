@@ -532,7 +532,7 @@ impl Sea {
         if gems + d.sold.gems < dna {
             return Err("Не хватает ДНК: её дают ступени, дела и добыча");
         }
-        if let Some(c) = self.all.iter_mut().find(|c| c.id == id) {
+        if let Some(c) = self.find_mut(id) {
             // To take off is no work.
             let toll = if dna > 0 { c.need() * 0.25 } else { 0.0 };
             if c.food < toll {
@@ -559,7 +559,7 @@ impl Sea {
             let Some((id, rung)) = self.players.get(&who).filter(|p| p.creature == molt.creature).map(|p| (p.creature, p.rung)) else { continue };
             self.shelve(who, Vec::new());
             let mut luck = self.luck;
-            let Some(c) = self.all.iter_mut().find(|c| c.id == id && !c.cells.is_empty()) else { continue };
+            let Some(c) = self.find_mut(id).filter(|c| !c.cells.is_empty()) else { continue };
             // What it lives on and the size of all of it may have changed in the meantime, and are no part of a plan.
             c.genes.parts = molt.genes.parts;
             // A stage reached in those three seconds has given its gift to the old body.
@@ -664,6 +664,28 @@ mod tests {
         sea.tick += REST;
         sea.draft(7, Act::Open(None)).unwrap();
         assert!(up(&mut sea));
+    }
+
+    #[test]
+    fn a_body_is_worked_at_on_land_as_in_the_water() {
+        let mut sea = sea(8);
+        sea.all[0].raised(4);
+        sea.ask(Ask::Shore { who: 7, free: true });
+        sea.step();
+        assert!(sea.land.has(7) && sea.all.iter().all(|c| c.owner != 7));
+        let id = sea.players[&7].creature;
+        let kinds = |sea: &Sea| sea.find(id).unwrap().genes.parts.iter().filter(|p| p.kind == Kind::Eye).count();
+        let had = kinds(&sea);
+        sea.players.get_mut(&7).unwrap().gems = 9;
+        sea.land.body_mut(id).unwrap().food = 9.0;
+        sea.draft(7, Act::Open(None)).unwrap();
+        sea.draft(7, Act::Add(Kind::Eye)).unwrap();
+        sea.draft(7, Act::Done).unwrap();
+        assert_eq!(sea.players[&7].gems, 8);
+        (0..=MOLT).for_each(|_| sea.step());
+        assert!(sea.land.has(7) && kinds(&sea) == had + 1, "it is paid for and done, there");
+        sea.throw_skin(7).unwrap();
+        assert!(sea.find(id).unwrap().genes.skin > crate::skins::FIRST);
     }
 
     #[test]

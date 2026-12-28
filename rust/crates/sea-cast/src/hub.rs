@@ -40,6 +40,8 @@ pub enum Ask {
     Lab { who: i64, reply: oneshot::Sender<String> },
     /// One thing done in a player's editor; answered with the draft as it is after it.
     Edit { who: i64, act: sea_world::draft::Act, reply: oneshot::Sender<String> },
+    /// Something done above the land, and what is seen there at a scale: see `heights`.
+    Height { who: i64, act: sea_world::heights::Act, free: bool, view: u8, rev: u32, reply: oneshot::Sender<String> },
     /// Feeds a player's creature for nothing; or in how many seconds that may be.
     Feed { who: i64, reply: oneshot::Sender<Result<Fed, u64>> },
     /// How a player is shown from now on.

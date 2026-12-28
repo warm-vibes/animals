@@ -68,6 +68,10 @@ fn answer(sea: &mut Sea, folder: &Path, ask: Ask) {
                 let _ = reply.send(done);
             }
         }
+        Ask::Height { who, act, free, view, rev, reply } => {
+            sea.height(who, act, free);
+            let _ = reply.send(json!({"height": sea.height_told(who, view, rev)}).to_string());
+        }
         Ask::Feed { who, reply } => {
             let _ = reply.send(sea.feed(who));
         }
@@ -181,9 +185,10 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
         "offer": offer, "danger": danger, "food_ids": food, "fear_ids": fear, "calling": p.calling.id(), "gems": p.gems, "gifts": p.gifts, "lived": {"seconds": p.life.played / SECOND, "eaten": p.life.eaten as u32, "kills": p.life.kills, "bitten": p.life.bitten, "pays": p.life.pays()}, "crumb": worth(&c.genes.ways, sea.air.at(c.go.at, sea.bay())) * (1.0 + c.able.belly.min(6.0) * 0.2), "ways": ways, "habit": c.habit.words(c.able.thorn + c.able.bite > 2.0), "young": young, "lives": p.lives, "kills": p.kills, "gen": c.age,
         "note": p.notes.back(), "meal": sea.hungry_in(who), "status": p.status, "auto": sea.tick.saturating_sub(p.steered) >= 6 * SECOND,
     });
+    value["up"] = sea.height_sign(who);
     value["shore"] = json!(p.rung >= sea_world::land::SHORE);
     // On land the water's dangers and offers are nothing to it.
-    if let Some(land) = sea.land.told(who) {
+    if let Some(land) = sea.land_told(who) {
         (value["cruise"], value["pace"], value["flow"]) = (land["pace"].clone(), land["pace"].clone(), json!([0, 0, 0]));
         (value["danger"], value["food_ids"], value["fear_ids"], value["offer"], value["deed"]) = (Value::Null, json!([]), json!([]), json!([]), Value::Null);
         value["land"] = land;
@@ -325,10 +330,15 @@ mod tests {
             assert_eq!(sea.find(p.creature).map(|c| (c.owner, c.rung)), Some((who, rung)));
             assert!(p.opened.is_empty() && p.plan.is_none() && p.draft.is_none(), "it knew of no editor");
             (0..200).for_each(|_| sea.step());
+            // It knew of nothing above the land, and may go there.
+            assert!(sea.heights.all.is_empty());
+            (0..2).for_each(|_| sea.height(who, sea_world::heights::Act::Rise, true));
+            assert!(sea.height_told(who, 2, 0)["world"].is_object());
             // And what this version keeps of it opens again, no rung lost.
             assert!(save(&sea, &folder));
             let again = load(&folder).unwrap();
             assert_eq!((again.tick, &again.players[&who].name, again.players[&who].rung), (sea.tick, &name, sea.players[&who].rung));
+            assert!(again.heights.all[&who].world.is_some());
             let _ = std::fs::remove_dir_all(&folder);
         }
     }

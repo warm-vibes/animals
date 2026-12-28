@@ -74,7 +74,7 @@ impl Sea {
     /// Whoever a player has in the water wears what the player has on.
     pub(crate) fn dyed(&mut self, who: i64, colours: Option<(u8, u8)>) {
         let Some((id, skin)) = self.players.get(&who).map(|p| (p.creature, p.skin)) else { return };
-        let Some(c) = self.all.iter_mut().find(|c| c.id == id) else { return };
+        let Some(c) = self.find_mut(id) else { return };
         if c.genes.skin == skin && colours.is_none() {
             return;
         }

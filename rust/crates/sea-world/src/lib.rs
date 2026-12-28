@@ -10,6 +10,7 @@ pub mod body;
 pub mod chem;
 pub mod draft;
 pub mod form;
+pub mod heights;
 pub mod kin;
 pub mod lab;
 pub mod land;
@@ -19,8 +20,10 @@ pub mod people;
 pub mod power;
 pub mod rise;
 pub mod sea;
+pub mod shore;
 pub mod skins;
 pub mod space;
+pub mod stars;
 pub mod swim;
 pub mod wire;
 

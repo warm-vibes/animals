@@ -42,8 +42,8 @@ fn it_walks_on_the_ground_and_stays_on_the_island() {
         sea.step();
         for c in sea.land.all().filter(|c| c.line != LINE + 90) {
             let at = c.go.at;
-            assert!(at.x.hypot(at.z) <= WIDE + 0.01, "{at:?}");
-            let up = at.y - height(at.x, at.z).max(-0.7);
+            assert!(at.x.hypot(at.z) <= wide(sea.land.grown()) + 16.1, "{at:?}");
+            let up = at.y - height_at(at.x, at.z, sea.land.grown()).max(-0.7) - sea.land.walkers.values().find(|w| w.body.id == c.id).map_or(0.0, |w| w.lift);
             assert!((0.2..6.5).contains(&up), "{up} {}", c.nick);
         }
     }
@@ -94,7 +94,7 @@ fn a_tribe_is_won_by_song_and_another_by_force() {
         sea.step();
         // A person needs a second to see what is asked, and errs at times.
         if let Some(t) = mine(&sea).talk.filter(|t| sea.tick - t.from == 9) {
-            let act = if sea.tick % 9 == 0 { Act::Sing } else { t.act };
+            let act = if sea.tick.is_multiple_of(9) { Act::Sing } else { t.act };
             sea.ask(Ask::Social { who: ME, act });
         }
     }
@@ -198,4 +198,131 @@ fn it_lives_by_itself_and_costs_little() {
     let mut wire = crate::wire::Wire::default();
     println!("a key of {} bytes", wire.frame(&sea, crate::wire::LAND, true).1.unwrap().len());
     println!("a frame of {} bytes", wire.frame(&sea, crate::wire::LAND, false).0.len());
+}
+
+/// A body of so many cells of each kind, on the land.
+fn made(kinds: &[(Kind, usize)], flesh: usize) -> Creature {
+    let mut c = Creature::default();
+    for (kind, many) in kinds.iter().copied().chain([(Kind::Flesh, flesh)]) {
+        c.cells.extend((0..many).map(|_| crate::body::Cell { kind, r: 0.5, ..Default::default() }));
+    }
+    c
+}
+
+#[test]
+fn the_body_says_how_it_moves() {
+    let ten = can(&made(&[(Kind::Grip, 6)], 6));
+    let two = can(&made(&[(Kind::Tail, 3)], 3));
+    assert_eq!((ten.feet, two.feet), (10, 2));
+    assert!(ten.quick() < two.quick() && ten.steady() < two.steady() && two.jump > ten.jump);
+    assert!(can(&made(&[(Kind::Fin, 4)], 8)).wings && !can(&made(&[(Kind::Fin, 2)], 20)).wings && !ten.wings && !ten.spit);
+    // Winged, it goes up while the button is held, glides over the water and comes down softly.
+    let fly = |wings: bool| {
+        let mut sea = walker(11);
+        let w = sea.land.walkers.get_mut(&ME).unwrap();
+        (w.wings, w.body.nitro) = (if wings { u32::MAX } else { 0 }, 1.0);
+        w.body.cells.retain(|c| c.kind != Kind::Fin);
+        let (mut high, mut out) = (0.0f32, 0.0f32);
+        for n in 0..60 {
+            sea.ask(Ask::Steer { who: ME, want: v(0.0, 0.0, 1.0) });
+            sea.ask(Ask::Burn { who: ME, on: n < 24 });
+            sea.step();
+            (high, out) = (high.max(mine(&sea).lift), out.max(mine(&sea).body.go.at.z));
+        }
+        (high, out)
+    };
+    let ((high, out), (low, shore)) = (fly(true), fly(false));
+    println!("winged: {high:.1} up, {out:.0} out; not: {low:.1}, {shore:.0}");
+    assert!(high > 4.0 && out > WIDE + 5.0 && low < 1.0 && shore <= WIDE + 0.1);
+}
+
+#[test]
+fn poison_wears_down_and_slows_whoever_is_before_one() {
+    let mut sea = walker(12);
+    let n = sea.land.beasts.iter().position(|b| b.tribe == 0 && b.role == Role::Grown).unwrap();
+    let (at, id) = (sea.land.beasts[n].body.go.at, sea.land.beasts[n].body.id);
+    let w = sea.land.walkers.get_mut(&ME).unwrap();
+    w.body.go.at = at + v(0.0, 0.0, 6.0);
+    w.body.go.turn = Turn::to(v(0.0, 0.0, -1.0));
+    w.body.cells.retain(|c| c.kind != Kind::Gland);
+    sea.ask(Ask::Social { who: ME, act: Act::Spit });
+    assert!(sea.land.beasts.iter().all(|b| b.sick == 0), "no gland, no poison");
+    let w = sea.land.walkers.get_mut(&ME).unwrap();
+    w.acted = 0;
+    w.body.cells.push(crate::body::Cell { kind: Kind::Gland, r: 0.4, ..Default::default() });
+    sea.ask(Ask::Social { who: ME, act: Act::Spit });
+    let b = sea.land.beasts.iter().find(|b| b.sick > 0).expect("somebody before it is poisoned");
+    assert!(b.body.hp < 1.0, "{} {id}", b.body.nick);
+}
+
+#[test]
+fn what_befalls_the_land_is_won_by_doing_it_and_lost_by_not() {
+    use crate::shore::Kin;
+    for kin in [Kin::Fire, Kin::Drought, Kin::Raid, Kin::Flood, Kin::Lost] {
+        for plays in [true, false] {
+            let mut sea = walker(13);
+            sea.step();
+            let mut luck = Luck(kin as u64 + 5);
+            sea.land.begin(kin, false, 1, &mut luck);
+            let from = sea.tick;
+            let gems = sea.players[&ME].gems;
+            while let Some(t) = sea.land.tale.clone() {
+                let at = mine(&sea).body.go.at;
+                // Plays as told: to the water and the fire, to the spring, at the giant, up the hill, to the child and home.
+                let hill = || (0..900).map(|n| { let (a, out) = (n as f32 * 0.7, n as f32 * 0.05); stand(a.sin() * out, a.cos() * out, 0) }).filter(|p| p.y > 5.6).min_by(|a, b| flat(*a, at).total_cmp(&flat(*b, at))).unwrap();
+                let to = match kin {
+                    Kin::Fire if mine(&sea).wet > sea.tick => t.spots.iter().filter(|s| s.1 > 0.0).map(|s| s.0).min_by(|a, b| flat(*a, at).total_cmp(&flat(*b, at))).unwrap(),
+                    Kin::Fire => POND,
+                    Kin::Flood => hill(),
+                    Kin::Lost if t.leads > 0 => nest(t.tribe),
+                    _ => t.at,
+                };
+                if plays {
+                    go(&mut sea, to, if kin == Kin::Raid { 5.0 } else { 0.5 });
+                    if kin == Kin::Raid && sea.tick.is_multiple_of(6) {
+                        sea.ask(Ask::Social { who: ME, act: Act::Bite });
+                    }
+                } else {
+                    // Stands on the beach.
+                    go(&mut sea, stand(0.0, 74.0, 0), 1.0);
+                }
+                sea.step();
+                assert!(sea.tick - from < 200 * SECOND, "it has an end");
+            }
+            let won = sea.players[&ME].gems >= gems + 8;
+            println!("{kin:?}, playing {plays}: {} in {} s", if won { "won" } else { "lost" }, (sea.tick - from) / SECOND);
+            assert_eq!(won, plays, "{kin:?}");
+            if !plays && !matches!(kin, Kin::Raid | Kin::Lost) {
+                assert!(sea.land.fruit.iter().all(Option::is_none), "{kin:?} costs the fruit");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_land_grows_by_deeds_and_by_a_gift_and_stays_so() {
+    let mut sea = walker(14);
+    sea.land.deed(ME, 29.0, &sea.players);
+    assert_eq!(sea.land.grown(), 0);
+    sea.land.deed(ME, 2.0, &sea.players);
+    sea.step();
+    assert!(sea.land.grown() == 1 && sea.wonder.1.contains("Вася"), "{}", sea.wonder.1);
+    let me = crate::power::Target { who: ME, n: 0 };
+    for n in 2..=5 {
+        sea.cast(crate::power::Power::Raise, me, "Вася").unwrap();
+        assert_eq!(sea.land.grown(), n);
+    }
+    assert_eq!(sea.cast(crate::power::Power::Raise, me, "Вася"), Err(crate::power::Refused::Full));
+    sea.land.walkers.get_mut(&ME).unwrap().body.go.at = stand(0.0, 100.0, 5);
+    for _ in 0..40 {
+        sea.ask(Ask::Steer { who: ME, want: V::default() });
+        sea.step();
+    }
+    assert!(mine(&sea).body.go.at.z > 95.0, "there is ground where the sea was");
+    assert!(height_at(40.0, -55.0, 3) > height_at(40.0, -55.0, 2) + 6.0, "a ridge");
+    let bytes = rmp_serde::to_vec_named(&sea).unwrap();
+    let mut again: Sea = rmp_serde::from_slice(&bytes).unwrap();
+    again.mend();
+    assert_eq!(again.land.grown(), 5);
+    assert!(again.land_told(ME).unwrap()["more"]["grounds"][0][0] == "Вася");
 }

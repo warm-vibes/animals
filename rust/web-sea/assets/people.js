@@ -16,6 +16,7 @@ const PLACES = {
   hall: () => hall(),
   me: () => { },
   land: () => how.land(),
+  up: () => how.up(),
 }
 /** Goes where the link that opened the page leads, once: `start` is the signed word of a Mini App's link, or what the
  *  bot's own button carried in the address. */

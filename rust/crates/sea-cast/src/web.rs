@@ -40,7 +40,7 @@ const FOR_EVER: &str = "public, max-age=31536000, immutable";
 /// Unpaid invoices a player may hold at once.
 const BILLS: u32 = 20;
 const ASLEEP: &str = "Вода задремала, попробуй через минуту";
-const PAGE: [&str; 9] = ["app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js"];
+const PAGE: [&str; 11] = ["app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js"];
 
 /// A file as it is and as it is sent: packed once.
 pub struct File {
@@ -333,7 +333,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
 /// The acts as the page shows them; none when nobody could ask for them.
 pub fn menu(app: &App) -> Vec<Value> {
     let open = app.gate.preview() || !app.bot.off();
-    let shown = |p: &Power| json!({"id": p.id(), "label": p.words().0, "note": p.words().1, "hope": p.words().2, "own": p.own(), "stars": p.stars()});
+    let shown = |p: &Power| json!({"id": p.id(), "label": p.words().0, "note": p.words().1, "hope": p.words().2, "own": p.own(), "of": p.of_place(), "stars": p.stars()});
     Power::ALL.iter().filter(|_| open).map(shown).collect()
 }
 
