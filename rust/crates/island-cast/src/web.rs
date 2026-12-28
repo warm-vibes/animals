@@ -28,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use island_core::{Kind, Sector, Vec2};
+use island_world::bout::Pushed;
 use island_world::deed::Deed;
 use island_world::Power;
 use serde::Deserialize;
@@ -64,14 +65,14 @@ const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 const MANY_BILLS: &str = "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут";
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 27] = [
+const PAGE: [&str; 28] = [
     "assets/app.js", "assets/core.js", "assets/stage.js", "assets/pixel.js", "assets/view.js", "assets/feed.js", "assets/sound.js", "assets/tg.js", "assets/door.js", "assets/sheet.js",
     "assets/hud.js", "assets/animal.js", "assets/camera.js", "assets/deck.js", "assets/impact.js", "assets/offers.js", "assets/auction.js", "assets/patrons.js", "assets/admin.js",
-    "assets/arrive.js", "assets/desk.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
+    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
 ];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
-const ASKS: [&str; 11] = ["me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
+const ASKS: [&str; 13] = ["tug", "guess", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
 
 /// An invoice a viewer asked for and has not paid yet: its order's number, and when it was asked for.
 struct Bill {
@@ -614,7 +615,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
     let viewer = format!("tg:{}", person.id);
     let (uid, dev) = (person.id, person.id == DEV);
     let admin = dev || app.admins.contains(&person.id);
-    if !dev && what != "me" {
+    if !dev && !matches!(what, "me" | "tug") {
         // Whoever is on the island is not written to about it.
         aside(&app, move |app| app.book.here(uid)).await;
     }
@@ -639,8 +640,12 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         }
         // Said now and then by a page that is open: its viewer is here. And what has just happened to their animal.
         "mine" => {
-            let moment = app.hub.wards.lock().ok().and_then(|wards| wards.moment(person.id, unix()).map(str::to_owned));
-            done(json!({"moment": moment}))
+            let (moment, danger) = app.hub.wards.lock().map_or((None, None), |wards| (wards.moment(person.id, unix()).map(str::to_owned), wards.danger(person.id)));
+            let mut told = json!({"moment": moment});
+            if let Some(danger) = danger {
+                told["danger"] = json!(danger);
+            }
+            done(told)
         }
         "push" => {
             let Some(on) = body["on"].as_bool() else { return say(StatusCode::BAD_REQUEST, "Да или нет?") };
@@ -662,6 +667,27 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 done(json!({"ok": true}))
             } else {
                 say(StatusCode::CONFLICT, "Голосование уже закрыто")
+            }
+        }
+        "tug" => {
+            let Some(saves) = body["saves"].as_bool() else { return say(StatusCode::BAD_REQUEST, "За кого?") };
+            let (reply, answer) = oneshot::channel();
+            app.hub.send(Ask::Tug { viewer, shown: person.name, saves, reply });
+            match answer.await {
+                Ok(Pushed::Done) => done(json!({"ok": true})),
+                Ok(Pushed::Soon) => done(json!({"ok": false})),
+                _ => say(StatusCode::CONFLICT, "Схватка уже решена"),
+            }
+        }
+        "guess" => {
+            let Some(lives) = body["lives"].as_bool() else { return say(StatusCode::BAD_REQUEST, "Да или нет?") };
+            let (reply, answer) = oneshot::channel();
+            app.hub.send(Ask::Guess { viewer, shown: person.name, lives, reply });
+            if answer.await.unwrap_or(false) {
+                aside(&app, move |app| app.step(uid, Step::Acted)).await;
+                done(json!({"ok": true}))
+            } else {
+                say(StatusCode::CONFLICT, "Схватка уже началась")
             }
         }
         "cheer" => match body["kind"].as_u64().and_then(|k| Kind::of(k as usize)) {

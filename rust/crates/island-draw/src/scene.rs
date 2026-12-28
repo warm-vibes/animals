@@ -6,7 +6,7 @@ use crate::ground::{Ground, Paint, LIFT};
 use crate::sites;
 use crate::timeline::{curve, Herd, Spot, Timeline};
 use crate::{omens, weather};
-use island_core::feed::{Dress, EATING, HURRYING, RESTING};
+use island_core::feed::{Card, Dress, DYING, EATING, HURRYING, HURT, LAST, NEWBORN, ORPHAN, RESTING};
 use island_core::land::Prop;
 use island_core::rng::{mix, unit};
 use island_core::{Kind, Land, Mark, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
@@ -110,6 +110,8 @@ pub struct Label {
     pub at: Vec2,
     pub name: String,
     pub ward: String,
+    /// What is the matter with it, in a word; empty for nothing.
+    pub sign: &'static str,
 }
 
 /// What was drawn, for whoever writes names and answers a tap.
@@ -122,6 +124,18 @@ pub struct Drawn {
     pub herds: Vec<(Vec2, Vec2)>,
     /// How many of the ground's tiles were painted for it.
     pub painted: usize,
+}
+
+/// The small word over an animal that tells of it what the news no longer do.
+fn sign(card: &Card) -> &'static str {
+    match (card.feel, card.state) {
+        (HURT | DYING, _) => "в беде",
+        (NEWBORN, _) => "малыш",
+        (_, ORPHAN) => "сирота",
+        (_, LAST) => "из последних",
+        _ if card.scar => "со шрамом",
+        _ => "",
+    }
 }
 
 /// A share of 1 as an alpha.
@@ -242,7 +256,7 @@ impl Scene {
                 }
                 for &(column, row) in &field.fire {
                     let corner = Vec2::new((sx * SECTOR_CELLS + i32::from(column)) as f32, (sy * SECTOR_CELLS + i32::from(row)) as f32) * CELL;
-                    for tongue in 0..if far { 1 } else { 5_u64 } {
+                    for tongue in 0..if far { 1 } else { 4_u64 } {
                         let seed = mix((u64::from(column) << 20) ^ (u64::from(row) << 8) ^ tongue ^ ((sx as u64) << 40) ^ ((sy as u64) << 52));
                         let at = corner + Vec2::new(unit(seed), unit(seed.rotate_left(17))) * CELL;
                         things.push((at.y, Thing::Fire(at, seed)));
@@ -278,7 +292,7 @@ impl Scene {
             things.push((at.y, Thing::Animal { id, at, row: row + gait.face, column, kind: kind.index(), size, tint, aura: card.aura, fresh: card.fresh, trail, dress: card.dress, shape: Mark::of(card.mark).shape() }));
             if !card.ward.is_empty() || card.noted || line.follow == Some(id) {
                 let above = SIDE as f32 * life.scale * ART * size * 0.5;
-                drawn.labels.push(Label { id, at: view.place(at - Vec2::new(0.0, above)), name: card.name.clone(), ward: card.ward.clone() });
+                drawn.labels.push(Label { id, at: view.place(at - Vec2::new(0.0, above)), name: card.name.clone(), ward: card.ward.clone(), sign: sign(card) });
             }
         }
         things.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -430,19 +444,36 @@ impl Scene {
         }
     }
 
-    /// One tongue of flame: red at the foot, yellow at the tip, never still; and smoke going up from it.
+    /// One tongue of flame, in blocks as large as the art's own pixels: broad at the foot and drawn out to a point that
+    /// sways, red without and yellow within; a glow on the ground under it, and smoke going up from it.
     fn flame(&self, frame: &mut Frame, foot: Vec2, k: f32, seed: u64) {
-        let beat = (self.clock * 7.0 + f64::from(unit(seed)) * 9.0).rem_euclid(2.0) as f32;
+        let block = ((k * ART * 0.75).round() as i32).max(1);
+        let own = f64::from(unit(seed)) * std::f64::consts::TAU;
+        let beat = |speed: f64, turn: f64| (self.clock * speed + own + turn).sin() as f32;
         // From far off a fire is still a spark on the map.
-        let tall = ((16.0 + 22.0 * (beat - 1.0).abs() + 14.0 * unit(seed.rotate_left(9))) * k * ART * 0.5).max(5.0);
-        let wide = ((10.0 + 6.0 * unit(seed.rotate_left(31))) * k * ART * 0.5).max(2.0);
+        let rows = ((7.0 + 5.0 * unit(seed.rotate_left(9)) + 1.6 * beat(9.0, 0.0) + 1.2 * beat(15.0, 1.0)) * k * ART * 0.75 / block as f32).round().clamp(3.0, 16.0) as i32;
+        let wide = (rows as f32 * (0.34 + 0.08 * unit(seed.rotate_left(31)))).max(1.0);
         let (x, y) = (foot.x as i32, foot.y as i32);
-        frame.rect(x - wide as i32, y - (tall * 0.45) as i32, (wide * 2.0) as i32, (tall * 0.45) as i32, [214, 62, 24, 235]);
-        frame.rect(x - (wide * 0.65) as i32, y - (tall * 0.78) as i32, (wide * 1.3) as i32, (tall * 0.5) as i32, [246, 138, 28, 240]);
-        frame.rect(x - (wide * 0.3) as i32, y - tall as i32, (wide * 0.6) as i32, (tall * 0.42) as i32, [255, 226, 96, 245]);
+        let glow = 0.8 + 0.2 * beat(6.0, 2.0);
+        for row in -2..=2_i32 {
+            let half = ((1.0 - (row as f32 / 3.0).powi(2)).sqrt() * wide * 2.4) as i32;
+            frame.rect(x - half * block, y + row * block - block / 2, (2 * half + 1) * block, block, [255, 130, 40, (38.0 * glow) as u8]);
+        }
+        // From without to within: each colour a smaller tongue in the one before it.
+        for (share, ink) in [(1.0, [206, 48, 22, 225]), (0.72, [246, 124, 26, 240]), (0.42, [255, 218, 92, 250])] {
+            let tall = (rows as f32 * share).max(1.0);
+            for row in 0..tall as i32 {
+                let up = row as f32 / tall;
+                // Narrow at the very foot, widest just over it, and to a point.
+                let body = (1.0 - up).powf(0.8) * (0.72 + 0.9 * up).min(1.0);
+                let half = (wide * share * body).round() as i32;
+                let sway = (beat(7.0, f64::from(row) * -0.55) * up * up * wide * 0.9).round() as i32;
+                frame.rect(x + (sway - half) * block, y - (row + 1) * block, (2 * half + 1) * block, block, ink);
+            }
+        }
         let up = (self.clock * 0.6 + f64::from(unit(seed.rotate_left(45)))).rem_euclid(1.0) as f32;
-        let puff = (wide * (0.8 + up)) as i32;
-        frame.rect(x - puff / 2 + (up * 30.0 * k) as i32, y - (tall + up * 150.0 * k) as i32, puff, puff, [70, 66, 64, (110.0 * (1.0 - up)) as u8]);
+        let puff = (((wide * (0.6 + up)) as i32).max(1)) * block;
+        frame.rect(x - puff / 2 + (up * 30.0 * k) as i32, y - rows * block - (up * 150.0 * k) as i32, puff, puff, [70, 66, 64, (80.0 * (1.0 - up)) as u8]);
     }
 
     /// Where each animal is at `head`, and how it moves: eased between looks, its legs by the ground it covers.

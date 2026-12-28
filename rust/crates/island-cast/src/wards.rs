@@ -39,6 +39,9 @@ pub struct Tale {
     pub hungry: bool,
     #[serde(skip)]
     pub sick: bool,
+    /// It has little life left.
+    #[serde(skip)]
+    pub weak: bool,
     /// The last thing worth stopping for that happened to it, and when, in seconds since 1970.
     #[serde(skip)]
     pub moment: Option<(u64, String)>,
@@ -47,12 +50,13 @@ pub struct Tale {
 impl Tale {
     fn of(a: &Animal, world: &World) -> Self {
         let mut tale =
-            Self { id: a.id, world: world.number, kind: a.kind, name: world.shown_name(a).to_owned(), female: a.female, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, moment: None };
+            Self { id: a.id, world: world.number, kind: a.kind, name: world.shown_name(a).to_owned(), female: a.female, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, weak: false, moment: None };
         tale.look(a, world);
         tale
     }
 
     fn look(&mut self, a: &Animal, world: &World) {
+        self.weak = a.health < 40.0;
         (self.hungry, self.sick) = (a.hunger.max(a.thirst) > HUNGRY, a.sick_until > world.time);
     }
 
@@ -77,6 +81,16 @@ fn viewers_of(a: &Animal) -> impl Iterator<Item = i64> {
 }
 
 impl Wards {
+    /// What threatens a viewer's animal just now, in words for them alone.
+    pub fn danger(&self, viewer: i64) -> Option<String> {
+        let tale = self.own.get(&viewer).filter(|tale| tale.alive)?;
+        if tale.sick {
+            Some(format!("{}: мор. Нужно лекарство", tale.name))
+        } else {
+            tale.weak.then(|| format!("{}: силы на исходе", tale.name))
+        }
+    }
+
     /// As the book kept them: animals alive when the last server ended.
     #[must_use]
     pub fn from(own: HashMap<i64, Tale>) -> Self {

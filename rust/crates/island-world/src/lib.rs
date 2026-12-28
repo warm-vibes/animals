@@ -3,6 +3,7 @@
 //! hex at a time, and what viewers do to it (`power`) can raise it to a golden age or burn it to its end.
 
 pub mod animal;
+pub mod bout;
 pub mod chronicle;
 pub mod crowd;
 pub mod deck;
@@ -116,6 +117,8 @@ pub enum Event {
     Turn(fate::Turn),
     /// Something the world did not have stands on it: the first of its sort in this world, or one more of a rare one.
     Arose { what: Sort, at: Vec2, kind: Option<Kind>, first: bool },
+    /// How a bout came out, whose hand decided it, and whether its hero lives.
+    Bout { title: String, by: String, lives: bool },
     /// One of them is lost to a fire.
     Burnt { what: Sort, at: Vec2 },
 }
@@ -314,6 +317,8 @@ pub struct World {
     /// How ripe a long golden age is for its fall, and the fall itself.
     #[serde(default)]
     pub glut: glut::Glut,
+    #[serde(default)]
+    pub bouts: bout::Bouts,
     /// What is written over the world once it has died: that it did, and by whose hand.
     #[serde(default)]
     pub title: String,
@@ -364,6 +369,7 @@ impl World {
             fate: fate::Fate::default(),
             deck: deck::Deck::default(),
             glut: glut::Glut::default(),
+            bouts: bout::Bouts::default(),
             title: String::new(),
             events: Vec::new(),
             scratch: Scratch::default(),
@@ -940,7 +946,7 @@ impl World {
                 brittle: a.brittle(),
                 kin: a.genes.nature.kin,
                 gift: a.genes.gift,
-                guarded: self.deck.guards(a.kind, a.genes.gift, self.time),
+                guarded: self.deck.guards(a.kind, a.genes.gift, self.time) || self.bouts.is_hero(a.id),
             });
             s.marks[a.kind.index()][a.genes.mark.index()] += 1;
             s.by_id.insert(a.id, index as u32);
@@ -1088,6 +1094,7 @@ impl World {
             self.spread_sickness();
         }
         self.settle_births();
+        self.keep_hero();
         // From here the dead are gone and who stands where in the list has changed.
         self.bury();
         if second {

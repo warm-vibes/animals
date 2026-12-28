@@ -16,7 +16,7 @@ use island_world::herald::Herald;
 use island_world::places::PATH;
 use island_world::power::Refused;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{Event, Power, World, DT, TICKS};
+use island_world::{Event, Power, World, DT, TICKS, VOTE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -163,6 +163,7 @@ impl Gathered {
                 dress: world.strain(a).map(island_world::strains::Strain::dress).unwrap_or_default(),
                 age: if !a.grown() { YOUNG } else if a.age > a.kind.life().old_at { OLD } else { 0 },
                 feel: feel_of(a, world),
+                scar: a.tale.scars > 0,
             });
             // A hunter may begin to run for its life at any look of the stretch.
             if doing == HURRYING && card.feel != DYING && feel_of(a, world) == FLEEING {
@@ -175,7 +176,9 @@ impl Gathered {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
         herald.hear(world, events);
         if let Some(line) = herald.say(DT) {
-            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8 });
+            // While a bout is on nothing else is shown, but for the end of the world, which ends the bout too.
+            let log = line.log || (world.bouts.on.is_some() && !world.ended);
+            self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8, log });
         }
         for event in events {
             match event {
@@ -184,7 +187,8 @@ impl Gathered {
                 _ => {}
             }
         }
-        if let Some((text, seconds)) = director.caption.take() {
+        // The camera's own words are not said: only who has paid for what is seen. A vote is no one's.
+        if let Some((text, seconds)) = director.caption.take().filter(|(text, _)| director.credits(world) && !text.ends_with(VOTE)) {
             self.said.push(Said::Caption { at, text, seconds });
         }
     }
@@ -242,6 +246,8 @@ impl Gathered {
             breeds: breeds_of(world),
             hexes: world.hexes.iter().copied().collect(),
             title: world.title.clone(),
+            bout: world.bout_told(),
+            next_bout: world.bouts.next_in().round(),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
@@ -278,9 +284,10 @@ fn choices_of(world: &World) -> Option<Vec<(String, usize)>> {
 fn call_of(world: &World, hub: &Hub) -> Vec<String> {
     let sick = world.animals.iter().filter(|a| a.sick_until > world.time).count();
     let sight = Sight { counts: world.counts(), stage: world.stage as u8, burning: world.fires.len(), sick: sick as f32 / world.animals.len().max(1) as f32, ended: world.ended, brink: world.on_the_brink() };
-    let mut call = vec![call::act(&sight, |power| hub.price(power))];
+    let bout = world.bouts.on.as_ref().map(|bout| bout.phase);
+    let mut call = vec![bout.map_or_else(|| call::act(&sight, |power| hub.price(power)), |phase| call::bout(phase).to_owned())];
     if hub.chat_on.load(Ordering::Relaxed) {
-        call.push(call::chat(choices_of(world).as_deref()));
+        call.push(if bout.is_some() { call::TUG.to_owned() } else { call::chat(choices_of(world).as_deref()) });
     }
     call
 }
@@ -347,14 +354,29 @@ fn hush(events: &mut Vec<Event>, deck_off: bool) {
 fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
     match ask {
         Ask::Cast { order, power, kind, by, reply } => {
-            carry(world, data, order, reply, |world| world.cast(power, kind, &by, director.focus()));
+            let paid = !order.is_empty();
+            carry(world, data, order, reply, |world| {
+                world.cast(power, kind, &by, director.focus())?;
+                // Within the same act, so it is saved with it and an order asked again does not pull again.
+                if paid {
+                    world.paid_push(&by, power.good(), power.stars());
+                }
+                Ok(())
+            });
         }
-        Ask::Enact { order, deed, by, vetted, reply } => carry(world, data, order, reply, |world| {
-            if !vetted {
-                world.payable(&deed)?;
-            }
-            world.enact(&deed, &by)
-        }),
+        Ask::Enact { order, deed, by, vetted, reply } => {
+            let paid = !order.is_empty();
+            carry(world, data, order, reply, |world| {
+                if !vetted {
+                    world.payable(&deed)?;
+                }
+                world.enact(&deed, &by)?;
+                if paid {
+                    world.paid_push(&by, deed.good, deed.price);
+                }
+                Ok(())
+            });
+        }
         Ask::Deal { id, reply } => {
             let _ = reply.send(world.deck.find(&id).map(|deed| (Box::new(deed.clone()), world.payable(deed).map_err(|refused| format!("{refused:?}")))));
         }
@@ -372,6 +394,12 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             let _ = reply.send(world.vote(&viewer, choice));
         }
         Ask::Cheer { viewer, kind } => world.cheer(&viewer, kind),
+        Ask::Tug { viewer, shown, saves, reply } => {
+            let _ = reply.send(world.push(&viewer, &shown, saves));
+        }
+        Ask::Guess { viewer, shown, lives, reply } => {
+            let _ = reply.send(world.guess(&viewer, &shown, lives));
+        }
         Ask::Adopt { viewer, shown, id, reply } => {
             let taken = world.adopt(&viewer, &shown, id);
             if taken {
@@ -451,6 +479,8 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
     let mut next = Instant::now();
     let mut ended_for = 0.0;
     let mut kinds: BTreeSet<Kind> = BTreeSet::new();
+    // What goes by the clock on the wall: the feed, the numbers and the saves. The world itself may go slower.
+    let (mut wall, mut due) = (0_u64, 0.0_f32);
     println!("world №{} seed {} · {} animals · {} hexes", world.number, world.land.seed, world.animals.len(), world.hexes.len());
     loop {
         next += Duration::from_millis(1000 / TICKS);
@@ -470,7 +500,13 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         while let Ok(ask) = asks.try_recv() {
             answer(&mut world, &director, data, ask);
         }
-        world.step();
+        wall += 1;
+        world.bouts_step(DT);
+        due += world.pace();
+        if due >= 1.0 {
+            due -= 1.0;
+            world.step();
+        }
         let mut events = std::mem::take(&mut world.events);
         hush(&mut events, hub.deck_off.load(Ordering::Relaxed));
         director.update(&world, &events, DT);
@@ -480,16 +516,15 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if world.ended {
             ended_for += DT;
-            world.tick += 1;   // the dead world's clock still runs, so that its last pictures are sent
         }
-        if world.tick.is_multiple_of(LOOK_EVERY) {
+        if wall.is_multiple_of(LOOK_EVERY) {
             gathered.look(&world, &director);
         }
         if gathered.shots.len() >= LOOKS {
             n += 1;
             hub.push(gathered.stretch(n, &world, &director));
         }
-        if world.tick.is_multiple_of(TICKS) {
+        if wall.is_multiple_of(TICKS) {
             if let Ok(mut state) = hub.now.write() {
                 *state = now_of(&world, n, first, hub);
             }
@@ -502,7 +537,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
             }
             kinds.extend(Kind::ALL.iter().filter(|k| world.count(**k) > 0));
         }
-        if world.tick.is_multiple_of(TICKS * 60) && !world.ended {
+        if wall.is_multiple_of(TICKS * 60) && !world.ended {
             println!("{}", said_of_deck(&world));
             save(&world, data);
         }
@@ -600,6 +635,32 @@ mod tests {
         std::fs::create_dir_all(&data).expect("a folder");
         assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
         assert_eq!((world.tally.good, on_disk(&data).tally.good), (1, 1), "cast once, and now kept");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_paid_order_pulls_the_rope_once_however_often_it_is_asked() {
+        let data = folder("tug");
+        let mut world = World::new(7, 1);
+        let director = Director::new(&world);
+        for _ in 0..2400 {
+            world.bouts_step(DT);
+            world.step();
+            if world.bout_told().is_some_and(|bout| bout.phase == island_core::feed::STRUGGLE) {
+                break;
+            }
+        }
+        let odds = |world: &World| world.bout_told().map(|bout| (bout.phase, bout.odds, bout.push));
+        let before = odds(&world).expect("a bout");
+        // Its save fails: carried out, not answered, and the rope is pulled already.
+        assert_eq!(rain(&mut world, &director, &data, "a"), None);
+        let after = odds(&world).expect("a bout");
+        assert!(after.1 > before.1 && after.2 == Some(("Вася".to_owned(), true)), "{before:?} {after:?}");
+        std::fs::create_dir_all(&data).expect("a folder");
+        assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
+        let mut kept = on_disk(&data);
+        assert_eq!(rain(&mut kept, &director, &data, "a"), Some(Ok(())), "nor after a restart");
+        assert_eq!((odds(&world), odds(&kept)), (Some(after.clone()), Some(after)));
         let _ = std::fs::remove_dir_all(&data);
     }
 

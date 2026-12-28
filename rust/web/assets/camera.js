@@ -93,6 +93,6 @@ on('frame', now => {
 function onMap(at, land) {
   if (!at || !land) return null
   const [x0, y0, x1, y1] = land, w = canvas.width, h = canvas.height, across = w > h ? 1600 : 780
-  const zoom = Math.min(.2, Math.max(.012, Math.min(across / ((x1 - x0) * 1.12), across * h / (w * (y1 - y0) * 1.12)))), k = w / across * zoom
+  const zoom = Math.min(.1045 * across / w, .2, Math.max(.012, Math.min(across / ((x1 - x0) * 1.12), across * h / (w * (y1 - y0) * 1.12)))), k = w / across * zoom
   return [w / 2 + (at[0] - (x0 + x1) / 2) * k, h * .47 + (at[1] - (y0 + y1) / 2) * k]
 }

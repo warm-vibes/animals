@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn what_the_world_tells_in_gold_is_a_marvel_but_for_the_golden_age() {
         let stretch = |n: u64, told: &[(&str, &str)]| {
-            let said = told.iter().map(|(text, tone)| Said::News { at: 0.0, text: (*text).to_owned(), tone: (*tone).to_owned(), ring: 0 }).collect();
+            let said = told.iter().map(|(text, tone)| Said::News { at: 0.0, text: (*text).to_owned(), tone: (*tone).to_owned(), ring: 0, log: false }).collect();
             Arc::new(Stretch { n, beat: Beat { n, said, ..Beat::default() }, patches: Vec::new(), beat_json: Vec::new(), patch_json: HashMap::new() })
         };
         // The world's own words for the golden age are the ones passed by.

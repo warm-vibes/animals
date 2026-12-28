@@ -2,7 +2,7 @@
 //! page fetches the feed and hands it here; this draws each frame into its own memory, which the page puts on a
 //! canvas, and makes the sound the page plays. A viewer may follow the world's camera or go where they like.
 
-use island_core::feed::{Beat, Patch, Said, FELT, HEARD};
+use island_core::feed::{Beat, Bout, Patch, Said, FELT, HEARD};
 use island_core::{Kind, Land, Mark, Sector, Sort, Vec2, HEX, HEX_INNER, SECTOR};
 use island_draw::ground::Paint;
 use island_draw::hear::Listener;
@@ -24,6 +24,7 @@ struct Label<'a> {
     y: f32,
     name: &'a str,
     ward: &'a str,
+    sign: &'a str,
 }
 
 #[derive(Serialize, Default)]
@@ -32,7 +33,7 @@ struct Told {
     ahead: f32,
     labels: Vec<serde_json::Value>,
     /// What is due to be said: `["cap", text, seconds]`, `["news", text, tone]`, or `["line", text, tone]` for news
-    /// no phone is shaken for.
+    /// no phone is shaken for; and `["log", text, tone]` for what is kept in the chronicle only.
     said: Vec<(String, String, String)>,
     /// The camera is the viewer's own.
     free: bool,
@@ -40,6 +41,9 @@ struct Told {
     far: bool,
     /// How near the camera is: 0 an animal, 1 a herd, 2 a valley, 3 the whole land.
     scale: u8,
+    /// The bout that is on, as of this frame, and else the seconds till the next.
+    bout: Option<Bout>,
+    next: f32,
 }
 
 /// The viewer's camera on its way somewhere: from, to, and how far along, of 1.
@@ -240,10 +244,11 @@ impl Viewer {
         self.rate += (wanted - self.rate) * (seconds * 1.5).min(1.0);
         self.head = (self.head + f64::from(seconds * self.rate)).min((self.line.laid - 0.001).max(0.0));
         let (said, blows) = self.line.advance(self.head);
-        let mut told = Told { ahead, free: self.free.is_some(), ..Told::default() };
+        let mut told = Told { ahead, free: self.free.is_some(), bout: self.line.bout.clone(), next: self.line.next_bout, ..Told::default() };
         for one in caption.into_iter().chain(said) {
             match one {
                 Said::Caption { text, seconds, .. } => told.said.push(("cap".to_owned(), text, seconds.to_string())),
+                Said::News { text, tone, log: true, .. } => told.said.push(("log".to_owned(), text, tone)),
                 Said::News { text, tone, ring, .. } => {
                     if ring >= HEARD {
                         self.listener.news(&tone);
@@ -285,7 +290,7 @@ impl Viewer {
             _ => 0,
         };
         self.drawn = self.scene.draw(&mut self.frame, &self.line, self.head, seconds, self.view, art, 0);
-        told.labels = self.drawn.labels.iter().map(|l| serde_json::json!(Label { x: l.at.x, y: l.at.y, name: &l.name, ward: &l.ward })).collect();
+        told.labels = self.drawn.labels.iter().map(|l| serde_json::json!(Label { x: l.at.x, y: l.at.y, name: &l.name, ward: &l.ward, sign: l.sign })).collect();
         serde_json::to_string(&told).unwrap_or_default()
     }
 
@@ -402,7 +407,8 @@ impl Viewer {
         let across = if w > h { 1600.0 } else { 780.0 };
         let (_, size) = self.spread();
         let fit = (across / (size.x * 1.12)).min(across * h / (w * size.y * 1.12));
-        fit.clamp(0.012, 0.2)
+        // And always so far that the herds are dots: a small land on a sharp screen is a map too, not a valley.
+        fit.clamp(0.012, 0.2).min(FAR * 0.95 * across / w)
     }
 
     /// The middle of the open land, and how far it is across and down, in world units.
@@ -525,7 +531,7 @@ mod tests {
 
     fn stretch(n: u64) -> String {
         let shot = |at: f32| Shot { at, x: 1500.0, y: 1500.0, zoom: 1.0, cut: false };
-        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2 }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
+        let said = vec![Said::News { at: 0.5, text: format!("news {n}"), tone: "good".into(), ring: 2, log: false }, Said::Caption { at: 0.6, text: format!("caption {n}"), seconds: 4.0 }];
         serde_json::to_string(&Beat { n, long: 2.0, seed: 5, number: 1, shots: vec![shot(0.0), shot(1.0)], said, ..Beat::default() }).expect("a beat")
     }
 

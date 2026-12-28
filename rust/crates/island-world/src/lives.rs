@@ -42,13 +42,15 @@ pub enum Moment {
     Rainbow,
     Moonlit,
     Hundredth,
+    /// It came out of a bout alive; what had come for it, last.
+    Stood { from: String },
 }
 
 impl Moment {
     /// How much it says of a life: the heaviest is told first, the lightest let go first.
     const fn weight(&self) -> u8 {
         match self {
-            Self::LostMother { .. } | Self::Hundredth => 9,
+            Self::LostMother { .. } | Self::Hundredth | Self::Stood { .. } => 9,
             Self::Healed { .. } | Self::Oldest => 8,
             Self::LostYoung { .. } | Self::Meteor { .. } | Self::Last | Self::Rainbow | Self::Moonlit => 7,
             Self::Fire { .. } => 6,
@@ -245,6 +247,8 @@ impl Passed {
             Moment::Moonlit => format!("{} Лунного Оленя, {when}", she("Видела", "Видел")),
             // Of a hundred or of two: which, the child does not know.
             Moment::Hundredth => "Юбилейный малыш в большом роду".to_owned(),
+            Moment::Stood { from } if self.times == 1 => format!("{} из схватки со шрамом, {when}. Противник: {}", she("Вышла", "Вышел"), from.to_lowercase()),
+            Moment::Stood { .. } => format!("Схваток за спиной: {}, последняя {when}", self.times),
             Moment::Last => format!("{} из {}, но род ожил", she("Оставалась последней", "Оставался последним"), kind.of_many),
         }
     }

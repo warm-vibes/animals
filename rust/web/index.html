@@ -40,6 +40,7 @@
 <link rel="modulepreload" href="/assets/letters.js">
 <link rel="modulepreload" href="/assets/ton.js">
 <link rel="modulepreload" href="/assets/desk.js">
+<link rel="modulepreload" href="/assets/bout.js">
 <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -59,6 +60,7 @@
   <nav id="railL" class="rail" aria-label="Моё">
     <button id="ward" class="own" hidden><span id="wardFace" class="face-round"></span><b id="wardLine" hidden></b><small id="wardName"></small></button>
     <button id="patrons" class="b3 tool" aria-label="Чей остров" hidden><i data-ic="crown"></i></button>
+    <button id="annals" class="b3 tool annals" aria-label="Летопись острова"><i data-ic="eye"></i><small>Летопись</small></button>
     <button id="admin" class="b3 tool" aria-label="Эфир" hidden><i data-ic="mast"></i><small>Эфир</small></button>
   </nav>
   <nav id="railR" class="rail" aria-label="Звук и камера">
@@ -76,13 +78,24 @@
     <span class="words"><small id="offerName"></small><b id="offerLine"></b></span>
     <span class="tag"><canvas id="offerPrice" class="pt"></canvas></span>
   </button>
-  <div id="ticker" class="ticker" aria-hidden="true" hidden></div>
+  <small id="boutNext" class="plaque" hidden></small>
   <footer id="dock">
     <div id="auction" class="auction" hidden>
       <button id="bidOpen" aria-label="Торг: выбрать ставку"><i id="bidIcon"></i><span class="words"><b id="bidLot"></b><small id="bidWho"></small></span><span class="sums"><canvas id="bidNow" class="pt"></canvas><canvas id="bidClock" class="pt"></canvas></span></button>
       <button id="bidRaise" class="b3 gd" aria-label="Перебить ставку"><canvas id="bidVerb" class="pt"></canvas><canvas id="bidNext" class="pt"></canvas></button>
       <i class="time"><i id="bidFill"></i></i>
     </div>
+    <section id="bout" class="boutBox" aria-label="Схватка" hidden>
+      <div class="boutHead"><button id="boutFace" class="face-round" aria-label="К герою"></button><span class="words"><b id="boutName"></b><small id="boutLine"></small><small id="boutMine" class="plaque gold" hidden>Твой зверь</small></span><canvas id="boutClock" class="pt"></canvas></div>
+      <div class="tug"><b id="oddsGood"></b><span class="rope"><span class="ropeIn"><i id="tugGood"></i></span><span id="tugKnot"><i></i></span></span><b id="oddsIll"></b></div>
+      <div id="boutActs" class="boutActs">
+        <button id="pushGood" class="b3 face jd" aria-label="Спаси"><i data-ic="leaf"></i><span><canvas id="pushGoodWord" class="pt"></canvas><small id="manyGood"></small></span></button>
+        <button id="boutCard" class="b3 orb gd" aria-label="Силы"><b>Сила</b></button>
+        <button id="pushIll" class="b3 face em cx" aria-label="Сожги"><i data-ic="flame"></i><span><canvas id="pushIllWord" class="pt"></canvas><small id="manyIll"></small></span></button>
+      </div>
+      <p id="boutRight" class="boutRight" hidden></p>
+      <small id="boutHow" class="boutHow"></small>
+    </section>
     <div class="faces">
       <button id="faceGood" class="b3 face jd" aria-label="Спаси: добрые силы"><i data-ic="leaf"></i><span><canvas class="pt" data-t="Спаси" data-s="3" data-narrow="2.5"></canvas><canvas id="priceGood" class="pt"></canvas></span><i class="glint"></i></button>
       <button id="orb" class="b3 orb" aria-label="Голосование за погоду" aria-expanded="false"><canvas id="voteRing"></canvas><i id="voteIcon"></i><canvas id="voteClock" class="pt"></canvas><small id="voteName" class="plaque">Погода</small><small id="voteFree" class="plaque gold" hidden>Даром</small></button>

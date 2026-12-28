@@ -76,6 +76,12 @@ impl Director {
         self.at
     }
 
+    /// Whether what stands under the picture is the name of a viewer who did something.
+    #[must_use]
+    pub fn credits(&self, world: &World) -> bool {
+        world.time < self.credit
+    }
+
     fn scene(&mut self, world: &World, id: u32, weight: u8, seconds: f32, caption: String) {
         (self.follow, self.weight, self.since, self.until) = (Some(id), weight, world.time, world.time + f64::from(seconds));
         (self.wide, self.held, self.fight) = (1.0, HELD, false);
@@ -225,6 +231,11 @@ impl Director {
             self.next(world);
         }
         self.turn(world);
+        // A bout is the one thing on: the camera is with its hero, and nothing is written under it.
+        if let Some((at, wide, hero)) = world.bout_view() {
+            self.waiting.clear();
+            (self.follow, self.hold, self.weight, self.caption) = (Some(hero), Some((at, wide, time + 1.0)), 3, None);
+        }
         let (target, wide) = match (self.hold, self.follow.and_then(|id| world.animals.iter().find(|a| a.id == id))) {
             (Some((at, wide, _)), _) => (at, wide),
             (None, Some(a)) => (a.at, self.wide),

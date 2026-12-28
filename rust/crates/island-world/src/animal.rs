@@ -464,6 +464,13 @@ impl World {
                 return;
             }
         }
+        // One in a bout does what the bout has it do, before its fears and its thirst.
+        if self.bouts.holds(a.id)
+            && let Some(led) = a.tale.led.filter(|led| time < led.until)
+        {
+            (a.doing, a.goal, a.prey) = (if led.run { Doing::Flee } else { Doing::Roam }, led.to, None);
+            return;
+        }
         if let Some(from) = self.fright(a) {
             let away = (a.at - from).normalize_or(Vec2::X);
             (a.doing, a.goal, a.prey, a.busy_until) = (Doing::Flee, a.at + away * 520.0, None, time + 2.5 / f64::from(a.genes.nature.bold));

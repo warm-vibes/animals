@@ -388,7 +388,10 @@ impl World {
 
     /// The cards that can be bought at this moment, each sure to be carried out if it were.
     pub fn offers(&self) -> impl Iterator<Item = &Deed> {
-        self.deck.cards.iter().map(|card| &card.deed).filter(|deed| deed.expires_at > self.time && self.fits(deed).is_ok())
+        let cards = &self.deck.cards;
+        // Two that read alike are one card to whoever looks: the first of them is shown.
+        let twin = move |index: usize, deed: &Deed| cards[..index].iter().any(|other| other.deed.good == deed.good && other.deed.name == deed.name && other.deed.expires_at > self.time && self.fits(&other.deed).is_ok());
+        cards.iter().enumerate().filter(move |(index, card)| card.deed.expires_at > self.time && self.fits(&card.deed).is_ok() && !twin(*index, &card.deed)).map(|(_, card)| &card.deed)
     }
 
     /// Whether a card may be paid for now: it can be carried out, its time was not up long ago, and one made

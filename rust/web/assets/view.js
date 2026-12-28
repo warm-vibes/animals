@@ -52,7 +52,7 @@ function draw(t) {
   if (++frames % 120 === 0 && slow > 13 && view.scale > 1) { view.scale = Math.max(1, view.scale - .5); size() }
   const now = JSON.parse(told)
   name(now.labels)
-  for (const [kind, text, extra] of now.said) if (kind === 'cap') tell('caption', text, +extra); else tell('news', text, extra, kind === 'line')
+  for (const [kind, text, extra] of now.said) if (kind === 'cap') tell('caption', text, +extra); else if (kind === 'log') tell('log', text, extra); else tell('news', text, extra, kind === 'line')
   tell('frame', now)
 }
 function name(list) {
@@ -61,7 +61,8 @@ function name(list) {
     const l = list[i]; if (s.hidden !== !l) s.hidden = !l
     if (!l) return
     s.style.transform = `translate(${l.x / view.scale}px,${l.y / view.scale - 4}px) translate(-50%,-100%)`; s.className = l.ward ? 'ward' : ''
-    if (s.dataset.t !== l.name + l.ward) { s.dataset.t = l.name + l.ward; s.textContent = l.name; if (l.ward) { const w = document.createElement('small'); w.textContent = l.ward; s.prepend(w) } }
+    const over = l.ward || l.sign, key = `${l.name}|${over}`
+    if (s.dataset.t !== key) { s.dataset.t = key; s.textContent = l.name; if (over) { const w = document.createElement('small'); w.textContent = over; s.prepend(w) } }
   })
 }
 export const start = () => requestAnimationFrame(draw)

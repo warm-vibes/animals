@@ -4,7 +4,7 @@
 
 use crate::scene::View;
 use crate::timeline::{Spot, Timeline};
-use island_core::feed::{COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, RESTING, YOUNG};
+use island_core::feed::{COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, OUTCOME, RESTING, STRUGGLE, YOUNG};
 use island_core::{Ground, Kind, Land, Vec2, CELL, SECTOR_CELLS};
 use island_sound::{Age, Feel, Mood, Music, Scene, Source, SourceKind, Sting};
 use std::collections::BTreeMap;
@@ -260,12 +260,14 @@ pub struct Listener {
     /// The animal the camera is with, and for how long; the last whose tune was played, and how long ago.
     with: Option<(u32, f32)>,
     tuned: (Option<u32>, f32),
+    /// The bout heard of last, its phase, and how many of its last seconds have been struck.
+    bout: (u32, u8, u8),
 }
 
 impl Listener {
     #[must_use]
     pub fn new(seed: u64) -> Self {
-        Self { seed, music: Music::new(seed), unheard: f32::INFINITY, unlooked: LOOK, with: None, tuned: (None, f32::INFINITY) }
+        Self { seed, music: Music::new(seed), unheard: f32::INFINITY, unlooked: LOOK, with: None, tuned: (None, f32::INFINITY), bout: (0, 0, 0) }
     }
 
     /// A line of the news in its tone.
@@ -287,10 +289,28 @@ impl Listener {
         }
     }
 
+    /// A bout is heard to begin, to come to its last seconds, and to end.
+    fn bout(&mut self, line: &Timeline) {
+        let Some(bout) = &line.bout else { return };
+        let struck = if bout.phase == STRUGGLE && bout.left <= 15.0 { 3 - (bout.left / 5.0).min(2.0) as u8 } else { 0 };
+        let now = (bout.n, bout.phase, struck);
+        if now == self.bout {
+            return;
+        }
+        self.bout = now;
+        self.sting(match bout.phase {
+            OUTCOME if bout.lives => Sting::Gold,
+            OUTCOME => Sting::Loss,
+            STRUGGLE if struck > 0 => Sting::Hell,
+            _ => Sting::Ill,
+        });
+    }
+
     /// The picture has gone on by so many seconds.
     pub fn pass(&mut self, line: &Timeline, head: f64, view: View, size: (usize, usize), seconds: f32) {
         self.unheard += seconds;
         self.tuned.1 += seconds;
+        self.bout(line);
         let met = met(line, head, &Ear::of(view, size));
         self.with = met.map(|id| (id, self.with.filter(|(known, _)| *known == id).map_or(0.0, |(_, long)| long + seconds)));
         let Some((id, long)) = self.with else { return };

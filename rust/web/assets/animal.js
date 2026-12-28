@@ -4,7 +4,7 @@ import { $, burst, capital, el, game, move, on, pop, stars, tell, toast } from '
 import { card, enliven, RARE, sprite, write } from './pixel.js'
 import { drawer, layer, mind } from './sheet.js'
 import { play } from './sound.js'
-import { ask, buzz, readMe } from './tg.js'
+import { ask, buzz, post, readMe, tg } from './tg.js'
 
 
 const box = $('animal'), story = $('animalStory'), act = $('animalAct'), gift = $('animalGift')
@@ -116,8 +116,11 @@ own.onclick = () => { const w = game.me.ward; play('tap'); buzz(); pop(own); if 
 // How it fares is asked anew once a minute, of a server that tells of it.
 let since = 0
 on('second', () => { if (game.wards && ++since >= 60) { since = 0; readMe() } })
-// The news names whoever's animal has died; when it is one's own, the button goes until the server names an heir.
-on('news', text => {
+// Whether anything threatens it, asked now and then: that alone of all that befalls it is said aloud.
+let unasked = 20
+on('second', async () => { if (!tg || ++unasked < 40) return; unasked = 0; const r = await post('mine', {}); if (r.danger) tell('danger', r.danger) })
+// The chronicle names whoever's animal has died; when it is one's own, the button goes until the server names an heir.
+on('log', text => {
   const w = game.me.ward
   if (w && game.me.name && text.startsWith(`Погиб подопечный ${w.name} (${game.me.name})`)) { game.me.ward = null; tell('me'); if (game.wards) setTimeout(readMe, 3000) }
 })

@@ -75,6 +75,11 @@ pub struct Tale {
     pub(crate) noted_until: f64,
     #[serde(skip_serializing_if = "nothing")]
     pub led: Option<Led>,
+    /// Bouts it came out of alive; and whom it has not forgotten: one that got away from it, or its mother's hunter.
+    #[serde(skip_serializing_if = "nothing")]
+    pub scars: u16,
+    #[serde(skip_serializing_if = "nothing")]
+    pub grudge: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -377,7 +382,7 @@ impl World {
     /// Whether an animal's name is written over it. A riddle is not answered so.
     #[must_use]
     pub fn noted(&self, a: &Animal) -> bool {
-        !self.riddle(a) && (!a.tale.title.is_empty() || a.tale.orphan || a.tale.noted_until > self.time)
+        !self.riddle(a) && (!a.tale.title.is_empty() || a.tale.orphan || a.tale.scars > 0 || a.tale.noted_until > self.time)
     }
 
     /// The light under an animal: gold for a legend, pale for an orphan, a mark's own while few of the kind bear it, and

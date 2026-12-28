@@ -22,7 +22,8 @@ export const wideScreen = () => innerWidth >= 900
 /** What is left just now of the seconds a thing had when `/now` told of it. */
 export const left = seconds => Math.max(0, seconds - (performance.now() - game.at) / 1000)
 
-// The parts speak to each other by a few words: 'state' and 'me' when either is heard anew, 'news' (text, tone) and
+// The parts speak to each other by a few words: 'state' and 'me' when either is heard anew, 'log' (text, tone) for what
+// is only kept in the chronicle, 'danger' (text) to one's own animal, 'bout' (whether one is on), 'news' (text, tone) and
 // 'caption' (text, seconds) as they fall due, 'frame' (what was drawn) after each frame, 'second' once a second while
 // the page is seen, 'loud' (what) when another thing on the screen becomes the loudest. And they ask of each other:
 // 'fly' (an animal) and 'home' take the camera to it and back to the live one, 'power' (id, kind) opens its card,

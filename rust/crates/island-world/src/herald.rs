@@ -55,10 +55,13 @@ pub struct Line {
     pub text: String,
     pub tone: &'static str,
     pub ring: Ring,
+    /// Not for the screen: it goes to the chronicle, for whoever opens it.
+    pub log: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Waiting {
+    log: bool,
     text: String,
     tone: &'static str,
     weight: Weight,
@@ -96,6 +99,11 @@ pub struct Herald {
 }
 
 impl Herald {
+    /// What is shown over the picture: the end of a world, and what was born new to it. All else is for the chronicle.
+    const fn loud(event: &Event) -> bool {
+        matches!(event, Event::End | Event::Turn(Turn::Epitaph(_)) | Event::Risen { .. } | Event::Saga(Told::Breed { .. } | Told::Legend { .. } | Told::Strain { .. }))
+    }
+
     fn weight(event: &Event) -> Weight {
         match event {
             Event::End | Event::Turn(Turn::Epitaph(_)) => Weight::End,
@@ -158,7 +166,7 @@ impl Herald {
                 continue;
             }
             let legend = matches!(event, Event::Saga(Told::Legend { .. } | Told::LegendDied { .. }));
-            self.waiting.push_back(Waiting { text, tone, weight: Self::weight(event), legend, took, since: self.clock });
+            self.waiting.push_back(Waiting { log: !Self::loud(event), text, tone, weight: Self::weight(event), legend, took, since: self.clock });
         }
         while self.waiting.len() > WAITING_AT_MOST {
             let least = self.waiting.iter().enumerate().filter(|(_, w)| w.weight < Weight::Deed).min_by_key(|(_, w)| w.weight).map(|(index, _)| index);
@@ -203,7 +211,7 @@ impl Herald {
         } else {
             Ring::Seen
         };
-        Some(Line { text: line.text, tone: line.tone, ring })
+        Some(Line { text: line.text, tone: line.tone, ring, log: line.log })
     }
 }
 

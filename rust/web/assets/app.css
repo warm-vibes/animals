@@ -163,11 +163,6 @@ canvas{display:block}
 .offer small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8}
 .offer b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px;font:700 13px/15px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .tag{flex:none;min-width:48px;height:38px;display:grid;place-items:center;padding:0 7px;border-radius:10px;background:linear-gradient(#fff3a0,#ffbf2e 60%,#e09a14);box-shadow:0 0 0 2px var(--line),0 3px 0 2px #6a3f05,inset 0 1px 0 #fffc}
-.ticker{position:relative;height:22px;overflow:hidden}
-.deed{position:absolute;left:2px;top:1px;max-width:calc(100% - 4px);display:flex;align-items:center;gap:7px;height:20px;padding:0 9px 0 7px;border-radius:7px;background:rgba(24,16,11,.82)}
-.deed b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
-.deed i{flex:none;width:8px;height:8px;border-radius:50%;background:#d9c9aa;box-shadow:0 0 0 1.5px #000}
-.deed.good i{background:var(--jade)}.deed.ill i{background:var(--ember);border-radius:0;transform:rotate(45deg)}
 #dock{position:relative;pointer-events:auto}
 #dock:not(:first-child){margin-top:12px}
 .faces{display:grid;grid-template-columns:minmax(0,1fr) 62px minmax(0,1fr);gap:9px;align-items:center}
@@ -213,6 +208,40 @@ canvas{display:block}
 .time{position:absolute;left:12px;right:12px;bottom:5px;height:5px;overflow:hidden;background:#0008}
 .time i{position:absolute;inset:0;background:linear-gradient(90deg,#ffab1f,#fff3a0);transform-origin:0 50%;transition:transform 1s linear}
 .hot .time i{background:#ff5a4e}
+
+/* ---- a bout: while one is on it is the one loud thing */
+#boutNext{align-self:center;color:var(--gold)}
+.boutBox{padding:9px 10px 8px;margin:0 0 4px;border-radius:18px;background:var(--grain) 0 0/var(--weave),linear-gradient(#4a3524,#21160e);box-shadow:0 0 0 2px var(--line),inset 0 0 0 2px rgba(255,210,94,.5),0 6px 14px rgba(0,0,0,.45);animation:rise .45s var(--settle)}
+@keyframes rise{from{transform:translateY(60px);opacity:0}}
+.boutHead{display:flex;align-items:center;gap:12px;min-height:54px}
+.boutHead .face-round{flex:none;width:46px;height:46px;margin:0 0 0 5px}
+.boutHead .words b{display:block;font-size:var(--t2);color:var(--gold);text-shadow:var(--outline)}
+.boutHead .words small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin-top:3px;overflow-wrap:anywhere}
+.boutHead .words small.ill{color:#ff9a80}
+.boutHead .words .plaque{display:inline-block}
+[data-phase="3"] .boutHead .words b{color:#8ff0aa}.lost .boutHead .words b{color:#ff9a80}
+.tug{display:flex;align-items:center;gap:4px;margin:8px 0 12px}
+.tug b{flex:none;width:42px;text-align:center;color:#8ff0aa;text-shadow:var(--outline)}.tug b:last-child{color:#ff9a80}
+.tug .rope{height:26px;margin:0 6px}
+#tugGood{position:absolute;inset:0;background:linear-gradient(#c9ffd4,#3fcb74 55%,#178f49);transform-origin:0 50%;transition:transform 1.8s linear}
+#tugKnot{position:absolute;z-index:2;inset:0;transition:transform 1.8s linear}
+#tugKnot i{position:absolute;left:-7px;top:-6px;width:14px;height:38px;border-radius:5px;background:linear-gradient(#fff,#eadcbd 45%,#a08a62);box-shadow:0 0 0 2px var(--line)}
+.tug .ropeIn::after{display:none}
+.last .boutBox{background:linear-gradient(#8f1f16,#2c0a08);animation:pant .5s ease-in-out infinite alternate}
+.last #tugGood,.last #tugKnot{transition-duration:.9s}
+.boutActs{display:grid;grid-template-columns:minmax(0,1fr) 54px minmax(0,1fr);gap:8px;align-items:center;margin-bottom:9px}
+.boutActs .face{height:66px}.boutActs .orb{width:54px;height:54px}
+.boutActs .face.chosen{outline:4px solid var(--gold);outline-offset:3px}
+.boutActs .face small{text-shadow:var(--outline)}
+.rest{position:absolute;left:10px;right:10px;bottom:6px;height:4px;background:#fff9;transform-origin:0 50%}
+.boutHow,.boutRight{display:block;text-align:center;opacity:.85}
+.boutRight{font-family:var(--word);font-size:var(--t);padding:6px 0;opacity:1}
+.bout .faces,.bout .offer,.bout .auction,.bout .caption,.bout .voteFan,.bout .counts,.bout .harmony,.bout .banner,.bout .annals,.bout #boutNext{display:none}
+.annals{width:auto;min-width:50px;padding:0 6px}
+.annalsList li{display:flex;align-items:baseline;gap:9px;padding:9px 2px;border-bottom:1px solid rgba(255,236,200,.14);line-height:1.35}
+.annalsList li span{flex:1;min-width:0;overflow-wrap:anywhere}.annalsList small{flex:none;opacity:.6}
+.annalsList i{flex:none;width:8px;height:8px;border-radius:50%;background:#d9c9aa}
+.annalsList .good i{background:var(--jade)}.annalsList .ill i{background:var(--ember);border-radius:0;transform:rotate(45deg)}
 
 /* ---- the cards */
 .card{position:relative;display:block;flex:none;width:calc(var(--u)*36);height:calc(var(--u)*50)}
@@ -392,6 +421,8 @@ button.card:active .lift{transform:scale(.95)}
 .rail{top:calc(var(--toph) + 18px)}#railL{left:20px}#railR{right:20px}
 .caption{font-size:var(--t2);max-width:100%}
 #bottom{padding-bottom:22px}
+/* In a bout they keep their places in the row, or what is beside them would move. */
+.bout .counts{display:grid;visibility:hidden}.bout .harmony{display:flex;visibility:hidden}
 .tray{max-width:760px;bottom:16px;border-radius:24px;transform:translateY(110%)}
 .animal{bottom:16px;border-radius:22px;transform:translateY(120%)}
 .tray::after,.animal::after,.slab::after{display:none}

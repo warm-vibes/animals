@@ -189,12 +189,12 @@ free.onclick = () => press(async body => { const r = await post('gift', body); i
 
 /** The card flies off to the rope that good and ill pull. */
 function cast(host, fair, rank) {
-  const from = host.getBoundingClientRect(), to = $('knot').firstElementChild.getBoundingClientRect(), ghost = copyOf(host)
+  const from = host.getBoundingClientRect(), rope = $(document.body.classList.contains('bout') ? 'tugKnot' : 'knot'), to = rope.firstElementChild.getBoundingClientRect(), ghost = copyOf(host)
   ghost.className = 'ghost'; ghost.style.cssText = `left:${from.left}px;top:${from.top}px;width:${from.width}px;height:${from.height}px`
   $('fx').append(ghost)
   const dx = to.left + to.width / 2 - from.left - from.width / 2, dy = to.top + to.height / 2 - from.top - from.height / 2
   const flight = move(ghost, [{ transform: 'none', opacity: 1 }, { transform: 'scale(1.14)', opacity: 1, offset: .28 }, { transform: `translate(${dx}px,${dy}px) scale(.08) rotate(24deg)`, opacity: .3 }], { duration: 650, easing: 'cubic-bezier(.5,0,.8,.4)' })
-  const hit = () => { const gem = $('knot').firstElementChild.firstElementChild; ghost.remove(); pop(gem, 1.4); burst(gem, fair, 6 + rank * 4) }
+  const hit = () => { const gem = rope.firstElementChild.firstElementChild || rope.firstElementChild; ghost.remove(); pop(gem, 1.4); burst(gem, fair, 6 + rank * 4) }
   if (flight) flight.onfinish = hit; else hit()
 }
 

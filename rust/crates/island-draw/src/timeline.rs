@@ -2,7 +2,7 @@
 //! the ground, the sky and the news as last told. The clock is in seconds as `f64`: it runs for months, and an
 //! `f32` cannot tell one frame from the next after a day and a half.
 
-use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky};
+use island_core::feed::{Beat, Bout, Card, Patch, Said, Shot, Sky};
 use island_core::rng::mix;
 use island_core::{Hex, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -164,6 +164,10 @@ pub struct Timeline {
     /// What is to be said and the blows to come, each with its time on the clock.
     said: VecDeque<(f64, Said)>,
     flashes: VecDeque<(f64, Vec2)>,
+    /// The bout as each stretch tells of it, by when that is so, with the seconds till the next; and as it is now.
+    bouts: VecDeque<(f64, Option<Bout>, f32)>,
+    pub bout: Option<Bout>,
+    pub next_bout: f32,
     /// Where the feed ends.
     pub laid: f64,
     /// A count that moves whenever some sector's painted ground has changed; it goes on through a new world,
@@ -243,6 +247,8 @@ impl Timeline {
         }
         self.flashes.extend(beat.flashes.iter().map(|(at, x, y)| (from + f64::from(*at), Vec2::new(*x, *y))));
         self.laid += f64::from(beat.long);
+        // Told at the end of the stretch, and so of that moment.
+        self.bouts.push_back((self.laid, beat.bout.clone(), beat.next_bout));
         anew
     }
 
@@ -261,6 +267,15 @@ impl Timeline {
         let mut due = Vec::new();
         while self.said.front().is_some_and(|(at, _)| *at <= head) {
             due.extend(self.said.pop_front().map(|(_, said)| said));
+        }
+        // Of two tellings the later is shown a little before its time rather than the earlier long after its own.
+        while self.bouts.len() > 1 && self.bouts[1].0 <= head + 0.05 {
+            self.bouts.pop_front();
+        }
+        if let Some((at, bout, next)) = self.bouts.front().filter(|(at, ..)| *at <= head + 0.05) {
+            let gone = (head - at) as f32;
+            self.next_bout = (next - gone).max(0.0);
+            self.bout = bout.clone().map(|bout| Bout { left: (bout.left - gone).max(0.0), ..bout });
         }
         let mut blows = Vec::new();
         while self.flashes.front().is_some_and(|(at, _)| *at <= head) {
@@ -377,7 +392,7 @@ mod tests {
             seed,
             number: 1,
             shots: vec![shot(0.0, 0.0), shot(1.0, 100.0)],
-            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into(), ring: 2 }],
+            said: vec![Said::News { at: 1.0, text: "Вася: Ливень".into(), tone: "good".into(), ring: 2, log: false }],
             flashes: vec![(0.5, 7.0, 8.0)],
             ..Beat::default()
         }

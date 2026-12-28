@@ -75,6 +75,9 @@ pub struct Card {
     pub age: u8,
     #[serde(default, skip_serializing_if = "nothing")]
     pub feel: u8,
+    /// It came out of a bout alive.
+    #[serde(default, skip_serializing_if = "no")]
+    pub scar: bool,
 }
 
 /// A marking over a coat: its colour, and where it is: 1 the back, 2 the legs, 3 the head; 0 for none. Sent as those
@@ -178,8 +181,43 @@ pub enum Said {
         tone: String,
         #[serde(default = "felt")]
         ring: u8,
+        /// Kept in the chronicle and not shown over the picture.
+        #[serde(default, skip_serializing_if = "no")]
+        log: bool,
     },
 }
+
+/// A bout: one animal, what comes for it, and the rope that viewers pull.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bout {
+    pub n: u32,
+    /// `OMEN`, `STRUGGLE` or `OUTCOME`, and the seconds it has left as the stretch ends.
+    pub phase: u8,
+    pub left: f32,
+    pub hero: u32,
+    pub name: String,
+    pub kind: u8,
+    pub line: String,
+    pub threat: String,
+    /// How likely it is to live, of 100: where the knot of the rope is.
+    pub odds: u8,
+    /// How many pulled for its life and against it, and how many guessed the one and the other.
+    pub people: [u32; 2],
+    pub guessed: [u32; 2],
+    /// Who pulled last, and whether for its life.
+    #[serde(skip_serializing_if = "nothing")]
+    pub push: Option<(String, bool)>,
+    /// How it came out: in words, whose hand it was, and who had guessed it.
+    pub lives: bool,
+    pub title: String,
+    pub decided: String,
+    pub right: String,
+}
+
+pub const OMEN: u8 = 1;
+pub const STRUGGLE: u8 = 2;
+pub const OUTCOME: u8 = 3;
 
 /// How a line of the news is told: only shown; with a sound; and with a phone shaken for it as well, as every line
 /// was before this was told.
@@ -230,6 +268,11 @@ pub struct Beat {
     /// Of a world that has died: that it did, and by whose hand. Empty while it lives.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// The bout that is on, and else the seconds till the next.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub bout: Option<Bout>,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub next_bout: f32,
 }
 
 impl Beat {

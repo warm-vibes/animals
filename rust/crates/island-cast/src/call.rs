@@ -3,6 +3,7 @@
 //! tells both at `/call`, so that a server that only makes the video shows the same.
 
 use island_core::Kind;
+use island_world::bout::Phase;
 use island_world::tell::capital;
 use island_world::Power;
 
@@ -49,6 +50,18 @@ pub fn act(sight: &Sight, price: impl Fn(Power) -> u32) -> String {
         1 if !sight.brink => "Золотой век. Сохрани или сожги".to_owned(),
         _ if sight.brink => format!("Остров на краю — спаси: {} ⭐", price(Power::Rain)),
         _ => "Сканируй: спаси остров".to_owned(),
+    }
+}
+
+/// What to do in a bout, and how to do it from the chat.
+pub const TUG: &str = "Тяни в чате Twitch:  !спаси  или  !сожги";
+
+#[must_use]
+pub const fn bout(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Omen => "Наведи камеру и угадай: выживет или погибнет",
+        Phase::Struggle => "Наведи камеру и тяни: спаси или сожги",
+        Phase::Outcome => "Следующая схватка через несколько минут",
     }
 }
 

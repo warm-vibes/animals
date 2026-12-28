@@ -5,6 +5,7 @@ use crate::prices::{price, Prices};
 use crate::wards::Wards;
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector, Vec2};
+use island_world::bout::Pushed;
 use island_world::deed::Deed;
 use island_world::lives::Story;
 use island_world::secrets::Found;
@@ -41,6 +42,9 @@ pub enum Ask {
     Carried { order: String, reply: oneshot::Sender<bool> },
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
+    /// A free push of the rope in a bout, for its hero's life or against it; and a guess whether it lives.
+    Tug { viewer: String, shown: String, saves: bool, reply: oneshot::Sender<Pushed> },
+    Guess { viewer: String, shown: String, lives: bool, reply: oneshot::Sender<bool> },
     Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
     /// A viewer is here: their line does not sleep, or wakes.
     Here { viewer: String },

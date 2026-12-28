@@ -3,7 +3,7 @@
 import { $, burst, clock, el, game, left, move, on, pop, spaced, tell, toast, wideScreen } from './core.js'
 import { castOf, strike } from './impact.js'
 import { dress, iconOf, look, ring, write } from './pixel.js'
-import { layer, mind } from './sheet.js'
+import { layer, mind, openSheet } from './sheet.js'
 import { play } from './sound.js'
 import { loud } from './stage.js'
 import { ask, buzz } from './tg.js'
@@ -48,7 +48,7 @@ function showEnd(state) {
   $('fallen').hidden = !title
   if (!title) { ended = false; return }
   $('fallenWhat').textContent = what; $('fallenWho').textContent = who.join('. ')
-  if (!ended) { ended = true; play('bad'); buzz('bad') }
+  if (!ended) { ended = true; play('bad') }
 }
 
 // ---------------------------------------------------------------- the animals
@@ -151,26 +151,37 @@ const FAIR = { good: 'good', gold: 'good', evolve: 'good', wonder: 'good', bad: 
 // These three have a sound of their own in the music, and look like the rest.
 const WEARS = { evolve: 'gold', wonder: 'gold', loss: 'bad' }
 
-// News comes in bursts, and each is to be read: what comes while one is up waits its turn, a few at most, and only
-// the viewer's own deed goes before all. What has been up goes down into the line of late deeds.
+// Only a few things are said over the picture: what was born new to the world, a danger to one's own animal; the end of
+// the world has a sheet of its own, and a bout its own place. One at a time. All else goes to the chronicle, which the
+// viewer opens; a power is still seen to strike.
 const banner = $('banner'), waiting = []
-let showing = null, bannerTimer = 0
+let showing = null, bannerTimer = 0, busy = false
+function hear(text, tone) {
+  const cast = castOf(text); if (cast) strike(cast)
+  keep(text, tone); return cast
+}
+on('log', hear)
 on('news', (text, tone, quiet) => {
-  // A vote's outcome is told of twice in the same words: as the choice, and as the deed.
   if ([showing, ...waiting].some(one => one && one.text === text)) return
-  const cast = castOf(text), item = { text, tone, cast, quiet, at: 0 }
-  if (cast) strike(cast)
-  if (!showing || cast && cast.mine) return raise(item)
-  waiting.push(item); while (waiting.length > 3) tellOf(waiting.shift())
-  hold()
+  const cast = hear(text, tone)
+  if (!(game.state && game.state.ended)) say({ text, tone, cast, quiet, at: 0 })
 })
+const warned = {}
+on('danger', text => { if (performance.now() - (warned[text] ?? -1e9) < 300000 || busy) return; warned[text] = performance.now(); say({ text, tone: 'bad', cast: null, quiet: true, at: 0 }) })
+function say(item) {
+  if (busy) return
+  if (!showing) return raise(item)
+  waiting.push(item); if (waiting.length > 2) waiting.shift()
+  hold()
+}
+// A bout begins: whatever is up goes down, and nothing goes up till it is over.
+on('bout', on => { busy = on; if (on) { waiting.length = 0; if (showing) lower() } })
 function hold() {
   const stay = showing.cast && showing.cast.mine ? 4500 : waiting.length ? 2600 : 6000
   clearTimeout(bannerTimer); bannerTimer = setTimeout(lower, Math.max(0, showing.at + stay - performance.now()))
 }
 function raise(item) {
   const { text, tone, cast, quiet } = item, side = FAIR[tone], wears = WEARS[tone] || tone
-  if (showing) tellOf(showing)
   showing = item; item.at = performance.now()
   banner.hidden = true; void banner.offsetWidth
   banner.className = `banner ${wears}${cast && cast.mine ? ' mine' : ''}`
@@ -178,14 +189,12 @@ function raise(item) {
   banner.querySelector('span').textContent = text; $('bannerTag').hidden = !(cast && cast.mine); banner.hidden = false
   makeWay(wideScreen() ? 0 : banner.offsetHeight + 14)
   loud('news', true)
-  // The island's own story is only shown: no phone shakes for it every half a minute.
   if (!cast && !quiet) play('drop', .6)
-  if (tone !== 'plain' && !quiet) buzz(side === 'good' ? 'ok' : 'bad')
   hold()
 }
 function lower() {
   if (waiting.length) return raise(waiting.shift())
-  tellOf(showing); showing = null; banner.hidden = true; makeWay(0); loud('news', false)
+  showing = null; banner.hidden = true; makeWay(0); loud('news', false)
 }
 /** The rails and whatever is said go down by the banner's own height. They are laid out there at once and seen to
  *  glide. */
@@ -197,21 +206,21 @@ function makeWay(by) {
   for (const rail of [$('railL'), $('railR')]) move(rail, [{ transform: `translateY(${from}px)` }, { transform: 'none' }], { duration: 350, easing: 'cubic-bezier(.2,1.2,.4,1)' })
 }
 
-// The deeds of late, one line at a time: the newest as it comes, and then the last eight round and round. Before
-// the first of them there is no line at all.
-const deeds = []; let deed = 0, sinceDeed = 0
-const tellOf = ({ text, tone }) => { deeds.unshift([text, FAIR[tone] || 'plain']); deeds.length = Math.min(deeds.length, 8); deed = 0; tellDeed() }
-function tellDeed() {
-  sinceDeed = 0
-  const line = el('span', `deed ${deeds[deed][1]}`), box = $('ticker'), old = box.lastChild
-  line.append(el('i'), el('b', '', deeds[deed][0])); box.append(line); box.hidden = false
-  if (line.animate) line.animate([{ transform: 'translateY(100%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 300, easing: 'cubic-bezier(.2,1.3,.4,1)' })
-  while (box.childElementCount > 2) box.firstElementChild.remove()
-  if (!old) return
-  const gone = old.animate && old.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-100%)', opacity: 0 }], { duration: 180, fill: 'forwards' })
-  if (gone) gone.onfinish = () => old.remove(); else old.remove()
+// ---------------------------------------------------------------- the chronicle
+const annals = []; let book = null
+function keep(text, tone) {
+  if (annals.length && annals[0].text === text) return
+  annals.unshift({ text, side: FAIR[tone] || 'plain', at: Date.now() }); annals.length = Math.min(annals.length, 80)
+  if (book && book.isConnected && !$('sheet').hidden) fill()
 }
-on('second', () => { if (deeds.length > 1 && ++sinceDeed >= 5) { deed = (deed + 1) % deeds.length; tellDeed() } })
+function fill() {
+  book.replaceChildren(...annals.map(one => {
+    const row = el('li', one.side), ago = Math.floor((Date.now() - one.at) / 60000)
+    row.append(el('i'), el('span', '', one.text), el('small', '', ago ? `${ago} мин` : 'сейчас')); return row
+  }))
+  if (!annals.length) book.append(el('li', '', 'Пока тихо. Всё, что случится, останется здесь'))
+}
+$('annals').onclick = () => { play('tap'); buzz(); const box = el('div', 'annalsBox'); book = el('ol', 'annalsList'); box.append(book); fill(); openSheet(box, 'Летопись') }
 
 // ---------------------------------------------------------------- the camera's buttons
 let seen = ''

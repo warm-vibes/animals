@@ -291,7 +291,7 @@ mod tests {
     use serde_json::json;
 
     fn tale() -> Tale {
-        Tale { id: 3, world: 1, kind: Kind::Deer, name: "Ласка".to_owned(), female: true, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, moment: None }
+        Tale { id: 3, world: 1, kind: Kind::Deer, name: "Ласка".to_owned(), female: true, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, weak: false, moment: None }
     }
 
     /// Half past seven in the evening in Moscow, today.

@@ -82,6 +82,8 @@ enum Wish {
     Choice(usize),
     Weather(Power),
     Cheer(Kind),
+    /// To pull the rope of a bout, for its hero's life or against it.
+    Tug(bool),
 }
 
 /// The wish in a message, which begins with `!` and is one word; whatever comes after it is not read.
@@ -92,6 +94,8 @@ fn wish(text: &str) -> Option<Wish> {
         return Some(Wish::Cheer(kind));
     }
     Some(match word {
+        "спаси" | "спасай" => Wish::Tug(true),
+        "сожги" | "жги" => Wish::Tug(false),
         "1" | "2" | "3" => Wish::Choice(usize::from(word.as_bytes()[0] - b'1')),
         "дождь" | "ливень" => Wish::Weather(Power::Rain),
         "трава" | "траву" => Wish::Weather(Power::Bloom),
@@ -106,6 +110,7 @@ fn wish(text: &str) -> Option<Wish> {
 enum Deed {
     Vote(String, usize),
     Cheer(String, Kind),
+    Tug(String, bool),
 }
 
 /// Who has had their say this round. A weather named between two votes is not lost: it waits for the next vote,
@@ -140,6 +145,8 @@ impl Booth {
 
     fn hear(&mut self, who: &str, wish: Wish, offer: Option<&[Power]>, now: Instant) -> Option<Deed> {
         let choice = match (wish, offer) {
+            // How often one may pull is the world's to say, the same for everyone.
+            (Wish::Tug(saves), _) => return Some(Deed::Tug(who.to_owned(), saves)),
             (Wish::Cheer(kind), _) => {
                 if self.cheers_since.is_none_or(|since| now.duration_since(since) >= CHEER_EVERY) {
                     self.cheered.clear();
@@ -177,6 +184,10 @@ fn carry(hub: &Hub, deed: Deed) {
             // Nobody waits for the answer: there is no one in a chat we could tell it to.
             let (reply, _) = oneshot::channel();
             hub.send(Ask::Vote { viewer: format!("tw:{who}"), choice, reply });
+        }
+        Deed::Tug(who, saves) => {
+            let (reply, _) = oneshot::channel();
+            hub.send(Ask::Tug { viewer: format!("tw:{who}"), shown: who, saves, reply });
         }
         Deed::Cheer(who, kind) => {
             hub.send(Ask::Cheer { viewer: format!("tw:{who}"), kind });
@@ -308,7 +319,7 @@ mod tests {
         for (text, meant) in [
             ("!дождь", Wish::Weather(Power::Rain)), (" !ДОЖДЬ!!! давай", Wish::Weather(Power::Rain)), ("! ливень", Wish::Weather(Power::Rain)), ("!трава", Wish::Weather(Power::Bloom)),
             ("!сушь", Wish::Weather(Power::Drought)), ("!мороз", Wish::Weather(Power::Frost)), ("!1", Wish::Choice(0)), ("!3 пожалуйста", Wish::Choice(2)),
-            ("!олени", Wish::Cheer(Kind::Deer)), ("!Волк", Wish::Cheer(Kind::Wolf)), ("!тетерева", Wish::Cheer(Kind::Grouse)),
+            ("!спаси", Wish::Tug(true)), ("!Сожги!", Wish::Tug(false)), ("!олени", Wish::Cheer(Kind::Deer)), ("!Волк", Wish::Cheer(Kind::Wolf)), ("!тетерева", Wish::Cheer(Kind::Grouse)),
         ] {
             assert_eq!(wish(text), Some(meant), "{text}");
         }
@@ -367,7 +378,9 @@ mod tests {
         assert_eq!(offer(&hub), Some(vec![Power::Frost, Power::Rain]));
         carry(&hub, Deed::Vote("vasya".to_owned(), 1));
         carry(&hub, Deed::Cheer("vasya".to_owned(), Kind::Hare));
+        carry(&hub, Deed::Tug("vasya".to_owned(), true));
         assert!(matches!(asked.try_recv(), Ok(Ask::Vote { viewer, choice: 1, .. }) if viewer == "tw:vasya"));
         assert!(matches!(asked.try_recv(), Ok(Ask::Cheer { viewer, kind: Kind::Hare }) if viewer == "tw:vasya"));
+        assert!(matches!(asked.try_recv(), Ok(Ask::Tug { viewer, shown, saves: true, .. }) if viewer == "tw:vasya" && shown == "vasya"));
     }
 }
