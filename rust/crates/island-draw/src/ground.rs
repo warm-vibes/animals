@@ -7,6 +7,7 @@
 use crate::frame::Frame;
 use crate::scene::View;
 use crate::timeline::Field;
+use island_core::noise::fbm;
 use island_core::feed::Sky;
 use island_core::land::Fields;
 use island_core::rng::{at as hash, mix as stir, unit};
@@ -478,7 +479,13 @@ impl Ground {
         let cover = paint.cover;
         match cover.season {
             2 => colour = mix(colour, [200.0, 152.0, 62.0], 0.24 * cover.come),
-            3 if grain < cover.come * 1.25 => colour = mix(colour, [236.0, 241.0, 247.0], 0.8),
+            3 => {
+                // Snow lies in drifts, blue in their hollows, and the ground shows between them: one white sheet over
+                // everything tired the eye and hid the land.
+                let drift = fbm(0x5_70E, place.x / 520.0, place.y / 360.0, 3) + (grain - 0.5) * 0.16;
+                let deep = ease((drift - 0.62 + 0.34 * cover.come) / 0.3) * cover.come.min(1.0);
+                colour = mix(colour, mix([168.0, 188.0, 214.0], [222.0, 231.0, 241.0], (drift - 0.42) * 2.6), 0.78 * deep);
+            }
             _ => {}
         }
         colour
@@ -526,7 +533,7 @@ mod tests {
         (sky.season, sky.through) = (3, 0.5);
         let before = frame.px.clone();
         assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &open, &sky, 0.0), 99), painted);
-        let white = |px: &[[u8; 4]]| px.iter().filter(|p| p[0] > 200 && p[2] > 200).count();
+        let white = |px: &[[u8; 4]]| px.iter().filter(|p| p[0] > 150 && p[2] > 170).count();
         assert!(white(&frame.px) > white(&before) + 1000, "snow");
         // Deep in a season its cover stands still.
         sky.through = 0.6;
@@ -534,7 +541,7 @@ mod tests {
 
         let closed = HashMap::new();
         assert_eq!(ground.draw(&mut frame, view, &Paint::new(&fields, &closed, &sky, 0.0), 99), painted);
-        let grey = frame.px.iter().filter(|p| p[0] > 165 && p[2] > 190 && p[0].abs_diff(p[2]) < 40).count();
+        let grey = frame.px.iter().filter(|p| p[0] > 150 && p[2] > 175 && p[0].abs_diff(p[2]) < 40).count();
         assert!(grey > frame.px.len() * 9 / 10, "mist over what is not open: {grey} of {}, such as {:?} {:?}", frame.px.len(), frame.px[0], frame.px[60_200]);
     }
 
