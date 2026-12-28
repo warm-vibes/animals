@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/island-core", "crates/island-world", "crates/island-draw", "crates/island-sound", "crates/island-cast", "crates/island-web", "crates/sea-world", "crates/sea-cast"]
+members = ["crates/island-core", "crates/island-world", "crates/island-draw", "crates/island-sound", "crates/island-cast", "crates/island-web", "crates/sea-world", "crates/sea-cast", "crates/sea-draw"]
 
 [workspace.package]
 edition = "2024"

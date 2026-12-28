@@ -476,6 +476,71 @@ fn shade(frame: &mut Frame) {
     }
 }
 
+/// What stands over the lagoon.
+#[derive(Debug, Default)]
+pub struct Deep {
+    /// Names over their creatures: the name, where (of 1 across and down), whether a player's.
+    pub tags: Vec<(String, f32, f32, bool)>,
+    pub news: Option<(String, f32)>,
+    /// How many live there, and what the water is called.
+    pub creatures: u64,
+    pub place: String,
+    /// The strongest lines, and how many each has beaten.
+    pub top: Vec<(String, u64)>,
+}
+
+/// A window onto the other world, and its name under it: its left upper corner and its size.
+pub const WINDOW: (usize, usize, usize, usize) = (992, 100, 272, 153);
+
+/// The rim of that window, laid before it is drawn, and its name.
+pub fn window(frame: &mut Frame, name: &str, art: &Art, pen: &mut Pen, kit: &mut Kit) {
+    let (x, y, w, h) = (WINDOW.0 as i32, WINDOW.1 as i32, WINDOW.2, WINDOW.3);
+    let size = (frame.w as i32, frame.h as i32);
+    kit.slab(frame, x - 8, y - 8, (w + 16, h + 50), Cloth::Wood);
+    Desk { frame, pen, kit, art, w: size.0, h: size.1 }.middle(name, x + w as i32 / 2, y + h as i32 + 25, SMALL, GOLD, 2);
+}
+
+/// The panels over the lagoon. `words` holds the way into it.
+pub fn deep(frame: &mut Frame, deep: &Deep, words: &Words, art: &Art, pen: &mut Pen, kit: &mut Kit) {
+    let (w, h) = (frame.w as i32, frame.h as i32);
+    shade(frame);
+    let mut desk = Desk { frame, pen, kit, art, w, h };
+    for (name, x, y, owned) in &deep.tags {
+        let name = cut(desk.pen, name, SMALL, 420.0);
+        let (half, x, y) = (desk.pen.width(&name, SMALL) as i32 / 2, (x * w as f32) as i32, (y * h as f32) as i32);
+        // Under the panels at the two sides it would be read in part.
+        if y < 130 && x - half < 360 || x + half > WINDOW.0 as i32 - 16 && !(300..400).contains(&y) || y > h - 170 && x - half < 460 {
+            continue;
+        }
+        desk.middle(&name, x, y, SMALL, if *owned { GOLD } else { INK }, 2);
+    }
+    desk.kit.slab(desk.frame, 16, 10, (330, 88), Cloth::Wood);
+    desk.left("ЛАГУНА", 34, 48, LARGE, GOLD, 2);
+    let told = cut(desk.pen, &format!("{}: {}", deep.place, deep.creatures), SMALL, 296.0);
+    desk.left(&told, 34, 80, SMALL, INK, 2);
+    if let Some((text, _)) = &deep.news {
+        let text = cut(desk.pen, text, SMALL, 560.0);
+        let wide = desk.pen.width(&text, SMALL) as i32 + 40;
+        desk.kit.slab(desk.frame, 670 - wide / 2, 14, (wide as usize, 50), Cloth::Dark);
+        desk.middle(&text, 670, 47, SMALL, JADE, 2);
+    }
+    if !deep.top.is_empty() {
+        let tall = 48 + 32 * deep.top.len();
+        let y = h - 12 - tall as i32;
+        desk.kit.slab(desk.frame, 16, y, (430, tall), Cloth::Dark);
+        desk.left("Сильнейшие роды", 32, y + 32, SMALL, GOLD, 2);
+        for (n, (name, beaten)) in deep.top.iter().enumerate() {
+            let y = y + 64 + 32 * n as i32;
+            let name = cut(desk.pen, name, SMALL, 310.0);
+            desk.left(&name, 32, y, SMALL, INK, 2);
+            desk.right(&beaten.to_string(), 428, y, SMALL, EMBER, 2);
+        }
+    }
+    desk.gate(words);
+    desk.middle("Собери своего зверя", 760, h - 52, LARGE, GOLD, 2);
+    desk.middle(&words.invite, 760, h - 18, SMALL, INK, 2);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw(frame: &mut Frame, view: View, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen, kit: &mut Kit) {
     let (w, h) = (frame.w as i32, frame.h as i32);

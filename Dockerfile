@@ -10,6 +10,8 @@ ENV CARGO_BUILD_JOBS=$JOBS
 ARG WASM_BINDGEN=0.2.131
 RUN --mount=type=cache,id=island-registry,target=/usr/local/cargo/registry \
     cargo install wasm-bindgen-cli --locked --version "$WASM_BINDGEN"
+# The server's processor and any of the last ten years knows these; the video is drawn in two thirds of the time.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=x86-64-v3"
 # Only what cargo reads: a change to the page alone compiles nothing.
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/crates crates

@@ -781,6 +781,7 @@ name = "island-cast"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "hex",
  "hmac",
  "icu_normalizer",
@@ -793,11 +794,13 @@ dependencies = [
  "qrcode",
  "reqwest",
  "rusqlite",
+ "sea-draw",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "webpki-roots",
@@ -1376,6 +1379,13 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "sea-draw"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

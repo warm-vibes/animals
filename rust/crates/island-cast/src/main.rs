@@ -15,7 +15,8 @@
 //! Video may be made by a second server that only follows the first, so that a stream lives through the first
 //! one's restarts: the world's server is started with `VIDEO=off`, the other with `FOLLOW=<the first's address>`
 //! and the same `DATA_DIR`. A follower keeps no world, takes no payments and speaks to no bot: it opens the book
-//! only to read it, and a token given to it is not used.
+//! only to read it, and a token given to it is not used. With `LAGOON=ws://<its server>/sea` its video goes between
+//! the island and the lagoon.
 
 mod art;
 mod call;
@@ -25,6 +26,7 @@ mod faces;
 mod follow;
 mod herald;
 mod hub;
+mod lagoon;
 mod link;
 mod nudge;
 mod outbox;
@@ -251,6 +253,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             (tokio::spawn(pay::bot(hub.clone(), book.clone(), bot.clone(), origin, told.clone())), tokio::spawn(pay::settle(hub.clone(), book, bot, told)))
         } else {
+            // Without the lagoon the video is of the island alone.
+            let lagoon = var("LAGOON", "");
+            if lagoon.starts_with("ws://") {
+                tokio::spawn(lagoon::run(hub.clone(), lagoon));
+            }
             (tokio::spawn(std::future::pending::<()>()), tokio::spawn(follow::run(hub.clone(), book, follow)))
         };
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;

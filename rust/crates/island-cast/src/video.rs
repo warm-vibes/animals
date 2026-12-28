@@ -29,6 +29,7 @@
 
 use crate::art;
 use crate::hub::Hub;
+use crate::lagoon::Word;
 use island_core::feed::{Said, HEARD};
 use island_core::Vec2;
 use island_draw::ground::Paint;
@@ -40,6 +41,8 @@ use island_draw::scene::Art;
 use island_draw::text::Pen;
 use island_draw::{Frame, Scene, Timeline, View};
 use island_sound::Sting;
+use sea_draw::film::Film;
+use sea_draw::stage::Stage;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -594,6 +597,94 @@ fn shown(line: &Timeline, words: &Words) -> String {
     line.play().and_then(|(play, _)| card(&play.icon)).or_else(|| words.held().and_then(|face| card(&face.icon))).or_else(|| line.follow.filter(|id| *id > 0).map(|id| format!("a_{}_{id}", line.number))).unwrap_or_else(|| "shop".to_owned())
 }
 
+/// How long the video stays with each world when nothing calls it away, in seconds; the least it stays with the island
+/// though something happens to a player's creature in the lagoon, and with the lagoon though the island calls; and
+/// the most it stays below while things go on happening there.
+const ISLE: f32 = 70.0;
+const DEEP: f32 = 55.0;
+const LEAST: (f32, f32) = (40.0, 6.0);
+const LONGEST: f32 = 80.0;
+/// A change of worlds comes out of the dark in so many seconds.
+const VEIL: f32 = 0.4;
+/// The lagoon is drawn at half the size of the video, and stretched.
+const DEEP_SIZE: (usize, usize) = (SIZE.0 / 2, SIZE.1 / 2);
+
+/// Which of the two worlds has the screen; the other one goes on in a window.
+#[derive(Debug, Default)]
+struct Turn {
+    deep: bool,
+    held: f32,
+}
+
+impl Turn {
+    /// `calls`: something happens on the island that all must see; `away`: its feed is not there. `ready` and `hot`
+    /// are the lagoon's. Gives back whether the worlds have changed places.
+    fn pass(&mut self, seconds: f32, (calls, away): (bool, bool), (ready, hot): (bool, bool)) -> bool {
+        self.held += seconds;
+        let deep = if !ready {
+            false
+        } else if away {
+            true
+        } else if self.deep {
+            if calls { self.held < LEAST.1 } else { self.held < if hot { LONGEST } else { DEEP } }
+        } else {
+            !calls && self.held >= if hot { LEAST.0 } else { ISLE }
+        };
+        let turned = deep != self.deep;
+        if turned {
+            *self = Self { deep, held: 0.0 };
+        }
+        turned
+    }
+}
+
+/// The lagoon as the video shows it.
+struct Below {
+    film: Film,
+    panels: hud::Deep,
+    words: Words,
+}
+
+impl Below {
+    fn new() -> Self {
+        Self { film: Film::new(DEEP_SIZE.0, DEEP_SIZE.1), panels: hud::Deep::default(), words: Words::default() }
+    }
+
+    fn take(&mut self, hub: &Hub) {
+        for word in hub.lagoon.take() {
+            match word {
+                Word::Frame(frame) => self.film.take(&frame),
+                Word::Text(text) => self.film.hear(&text),
+                Word::Door(door) => guide(&mut self.words, "", &|_| format!("{door}tv")),
+            }
+        }
+    }
+
+    /// The size it is drawn at from now on; what it knows stays.
+    fn size(&mut self, (w, h): (usize, usize)) {
+        if (self.film.stage.w, self.film.stage.h) != (w, h) {
+            let (air, deep) = (self.film.stage.air, self.film.stage.deep);
+            self.film.stage = Stage::new(w, h);
+            (self.film.stage.air, self.film.stage.deep) = (air, deep);
+        }
+    }
+
+    /// The whole picture of it, with its panels.
+    fn whole(&mut self, frame: &mut Frame, art: &Art, pen: &mut Pen, kit: &mut Kit, seconds: f32) {
+        self.size(DEEP_SIZE);
+        self.film.draw(seconds);
+        self.film.stage.enlarge(&mut frame.px, SIZE.0, (0, 0, SIZE.0, SIZE.1));
+        let panels = &mut self.panels;
+        panels.news = self.film.news().map(|text| (text, 6.0)).or_else(|| panels.news.take().map(|(text, left)| (text, left - seconds)).filter(|news| news.1 > 0.0));
+        panels.tags = self.film.tags().into_iter().map(|tag| (tag.name, tag.x, tag.y, tag.owned)).collect();
+        let world = &self.film.world;
+        panels.creatures = world["creatures"].as_u64().unwrap_or(0);
+        panels.place = world["bay"].as_str().unwrap_or("Тёплая бухта").to_owned();
+        panels.top = world["top"].as_array().map(|all| all.iter().take(3).filter_map(|one| Some((one["name"].as_str()?.to_owned(), one["kills"].as_u64().filter(|beaten| *beaten > 0)?))).collect()).unwrap_or_default();
+        hud::deep(frame, panels, &self.words, art, pen, kit);
+    }
+}
+
 /// One run of the encoder: from its start until video is no longer wanted, or it stops or hangs. `private` is
 /// whether a sender can be told its key otherwise than on its command line.
 fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invite: &dyn Fn(&str) -> String, private: bool) {
@@ -659,7 +750,14 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
     guide(&mut words, &thing, invite);
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
+    // The other world, and the island as it goes on in the window while the lagoon has the screen.
+    let (mut below, mut turn) = (Below::new(), Turn::default());
+    let mut small = Scene::new(0);
+    small.crisp = true;
+    let mut pane = Frame::new(hud::WINDOW.2, hud::WINDOW.3);
     loop {
+        below.take(hub);
+        below.film.pass(step as f32);
         reel.take(hub);
         reel.roll(step);
         let (said, blows) = reel.line.advance(reel.head);
@@ -686,8 +784,15 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
         }
         let camera = reel.line.camera(reel.head).map(|own| opening::camera(&reel.line, own, SIZE.0, SIZE.1));
         let view = camera.map_or(View { left: 0.0, top: 0.0, k: 1.0 }, |(at, zoom)| View::of(at, zoom, SIZE.0, SIZE.1));
-        listener.pass(&reel.line, reel.head, view, SIZE, step as f32);
-        listener.play(&reel.line, reel.head, view, SIZE, &mut samples);
+        let line = &reel.line;
+        let calls = line.bout.is_some() || line.land.is_some() || line.play().is_some() || !line.title.is_empty();
+        if turn.pass(step as f32, (calls, away || camera.is_none()), (below.film.ready(), below.film.hot())) {
+            before = None;
+        }
+        // From below the island is not heard, only the music.
+        let ear = if turn.deep { View { left: -1e7, top: -1e7, k: 1.0 } } else { view };
+        listener.pass(&reel.line, reel.head, ear, SIZE, step as f32);
+        listener.play(&reel.line, reel.head, ear, SIZE, &mut samples);
         let volume = opening::volume(&reel.line);
         samples.iter_mut().for_each(|sample| *sample *= volume);
         if to_sound.send(pcm(&samples)).is_err() {
@@ -695,7 +800,19 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
             break;
         }
         words.pass(step as f32);
-        if camera.is_some() {
+        if turn.deep {
+            below.whole(&mut frame, art, pen, kit, step as f32);
+            // The island goes on in the window, at half the pace of the picture.
+            if let Some(own) = reel.line.camera(reel.head).filter(|_| !away) {
+                if frames.is_multiple_of(2) {
+                    let (at, zoom) = opening::camera(&reel.line, own, pane.w, pane.h);
+                    let view = View::of(at, zoom * 0.85, pane.w, pane.h);
+                    small.draw(&mut pane, &reel.line, reel.head, step as f32 * 2.0, view, art, 1);
+                }
+                hud::window(&mut frame, "ОСТРОВ", art, pen, kit);
+                paste(&mut frame, &pane);
+            }
+        } else if camera.is_some() {
             // A cut shows a new place whole: all its ground is painted in that one frame.
             let tiles = if before.is_some_and(|before| near(before, view)) { TILES } else { usize::MAX };
             before = Some(view);
@@ -709,10 +826,21 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
             }
             let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, tiles);
             hud::draw(&mut frame, view, &reel.line, art, &words, &drawn.labels, pen, kit);
+            if !calls && below.film.ready() {
+                below.size((pane.w, pane.h));
+                if frames.is_multiple_of(2) {
+                    below.film.draw(step as f32 * 2.0);
+                }
+                hud::window(&mut frame, "ЛАГУНА", art, pen, kit);
+                below.film.stage.enlarge(&mut frame.px, SIZE.0, hud::WINDOW);
+            }
         } else if away {
             // Nothing of the world has come since the video began: there is only the word to show.
             frame.rect(0, 0, SIZE.0 as i32, SIZE.1 as i32, [18, 24, 32, 255]);
             pen.middle(&mut frame, AWAY_SAID, SIZE.0 as f32 / 2.0, SIZE.1 as f32 / 2.0, 34, [255; 4], 2);
+        }
+        if turn.held < VEIL && below.film.ready() {
+            frame.tint([turn.held / VEIL; 3]);
         }
         // Where the video hangs if ffmpeg does: the watcher then stops ffmpeg, and this fails.
         if pipe.write_all(frame.bytes()).is_err() {
@@ -758,6 +886,14 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
     drop(encoder);
     let _ = singer.join();
     let _ = watcher.join();
+}
+
+/// The other world's picture, into its window.
+fn paste(frame: &mut Frame, pane: &Frame) {
+    let (left, top, w, h) = hud::WINDOW;
+    for y in 0..h {
+        frame.px[(top + y) * SIZE.0 + left..(top + y) * SIZE.0 + left + w].copy_from_slice(&pane.px[y * w..(y + 1) * w]);
+    }
 }
 
 /// Whether a view is much the one before it: the camera went, and did not leap.
@@ -808,6 +944,30 @@ mod tests {
     use crate::hub::Stretch;
     use island_core::feed::{Beat, Shot};
     use std::collections::HashMap;
+
+    /// Goes on second by second for so long, and tells at which seconds the worlds changed places.
+    fn turns(turn: &mut Turn, seconds: u32, island: (bool, bool), lagoon: (bool, bool)) -> Vec<u32> {
+        (1..=seconds).filter(|_| turn.pass(1.0, island, lagoon)).collect()
+    }
+
+    #[test]
+    fn the_worlds_take_turns_and_the_island_calls_when_it_must() {
+        let (calm, calls, away) = ((false, false), (true, false), (false, true));
+        let mut turn = Turn::default();
+        assert!(turns(&mut turn, 600, calm, (false, true)).is_empty(), "with no lagoon there is the island alone");
+        turn = Turn::default();
+        assert_eq!(turns(&mut turn, 200, calm, (true, false)), [70, 125, 195]);
+        turn = Turn::default();
+        assert_eq!(turns(&mut turn, 160, calm, (true, true)), [40, 120, 160], "sooner and longer while things happen below");
+        turn = Turn::default();
+        assert!(turns(&mut turn, 300, calls, (true, true)).is_empty(), "a chase is seen to its end");
+        turn = Turn { deep: true, held: 2.0 };
+        assert_eq!(turns(&mut turn, 10, calls, (true, true)), [4], "and is gone to from below, after a breath");
+        turn = Turn::default();
+        assert_eq!(turns(&mut turn, 5, away, (true, false)), [1], "while the island is renewed the lagoon has the screen");
+        turn = Turn { deep: true, held: 9.0 };
+        assert_eq!(turns(&mut turn, 5, calm, (false, false)), [1], "and the island when the lagoon is");
+    }
 
     /// The code on the video leads to what is on it, by words a link is read by; never to the bare front page.
     #[test]

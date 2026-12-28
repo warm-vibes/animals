@@ -196,6 +196,8 @@ pub struct Hub {
     pub faces: Faces,
     /// The most generous of the day, as the video names them; empty for nobody.
     pub hall: RwLock<String>,
+    /// What the other world of the stream has said, for the video of a server that follows.
+    pub lagoon: crate::lagoon::Lagoon,
     /// The server has been told to stop: the world saves itself and ends its thread.
     pub stop: AtomicBool,
     /// The admins have put the living deck away: no page shows it, so no card may be held to have been seen,
@@ -231,6 +233,7 @@ impl Hub {
             wards: Mutex::new(Wards::default()),
             faces: Faces::default(),
             hall: RwLock::default(),
+            lagoon: crate::lagoon::Lagoon::default(),
             stop: AtomicBool::new(false),
             deck_off: AtomicBool::new(false),
         }
