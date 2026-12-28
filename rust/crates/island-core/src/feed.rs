@@ -235,6 +235,17 @@ pub struct Play {
     pub kind: Option<u8>,
 }
 
+/// New land being shown: which, what is written over it, how many seconds of it have gone as the stretch ends, and how
+/// many it has.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Opening {
+    pub hex: Hex,
+    pub title: String,
+    pub gone: f32,
+    pub long: f32,
+}
+
 pub const OMEN: u8 = 1;
 pub const STRUGGLE: u8 = 2;
 pub const OUTCOME: u8 = 3;
@@ -295,6 +306,8 @@ pub struct Beat {
     pub next_bout: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plays: Vec<Play>,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub land: Option<Opening>,
 }
 
 impl Beat {

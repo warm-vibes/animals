@@ -258,7 +258,7 @@ impl World {
     pub fn pace(&self) -> f32 {
         match &self.bouts.on {
             Some(bout) if bout.phase == Phase::Struggle && bout.left(self.bouts.clock) <= LAST => SLOW,
-            _ => 1.0,
+            _ => self.openings.pace(),
         }
     }
 
@@ -313,7 +313,7 @@ impl World {
         self.bouts.clock += f64::from(seconds);
         let now = self.bouts.clock;
         if self.bouts.on.is_none() {
-            if now >= self.bouts.next && !self.bout_begins() {
+            if now >= self.bouts.next && self.openings.idle() && !self.bout_begins() {
                 self.bouts.next = now + AGAIN;
             }
             return;

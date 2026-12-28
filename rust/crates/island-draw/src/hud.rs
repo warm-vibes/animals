@@ -4,7 +4,8 @@
 
 use crate::frame::{Frame, Picture};
 use crate::kit::{Cloth, Face, Kit, CARD};
-use crate::scene::{Art, Label};
+use crate::opening;
+use crate::scene::{Art, Label, View};
 use crate::text::Pen;
 use crate::timeline::{Timeline, PLAYED};
 use island_core::feed::{Bout, Play, OMEN, OUTCOME, STRUGGLE};
@@ -338,6 +339,16 @@ impl Desk<'_> {
         }
     }
 
+    /// The name of new land, written over it as large as it goes.
+    fn land(&mut self, line: &Timeline, view: View) {
+        let Some((text, at, seen)) = opening::title(line, view, (self.w as usize, self.h as usize)) else { return };
+        let tall = [90, 80, 70, 60, 50, 40].into_iter().find(|tall| self.pen.width(text, *tall) < self.w as f32 * 0.8).unwrap_or(SMALL);
+        let half = (self.pen.width(text, tall) / 2.0) as i32 + 24;
+        let x = (at.x as i32).clamp(half.min(self.w / 2), (self.w - half).max(self.w / 2));
+        let ink = GOLD.map(|[r, g, b, _]| [r, g, b, (255.0 * seen) as u8]);
+        self.middle(text, x, at.y as i32, tall, ink, if seen >= 1.0 { 4 } else { 0 });
+    }
+
     /// The end of a world: all goes dark, and it is said who did it.
     fn mourning(&mut self, title: &str) {
         self.frame.rect(0, 0, self.w, self.h, [10, 6, 10, 175]);
@@ -361,11 +372,12 @@ fn shade(frame: &mut Frame) {
     }
 }
 
-pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen, kit: &mut Kit) {
+#[allow(clippy::too_many_arguments)]
+pub fn draw(frame: &mut Frame, view: View, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen, kit: &mut Kit) {
     let (w, h) = (frame.w as i32, frame.h as i32);
     shade(frame);
     let mut desk = Desk { frame, pen, kit, art, w, h };
-    for label in labels {
+    for label in labels.iter().filter(|_| line.land.is_none()) {
         let (x, y) = (label.at.x.round() as i32, label.at.y.round() as i32 - 4);
         desk.middle(&label.name, x, y, SMALL, if label.ward.is_empty() { INK } else { GOLD }, 2);
         let over = if label.ward.is_empty() { label.sign } else { &label.ward };
@@ -376,6 +388,15 @@ pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels
     if !line.title.is_empty() {
         desk.mourning(&line.title);
         desk.gate(words);
+        return;
+    }
+    // While new land is shown all else steps aside, but the way in and whoever plays a card.
+    if line.land.is_some() {
+        desk.land(line, view);
+        desk.gate(words);
+        if let Some((play, since)) = line.play() {
+            desk.play(line, play, since, words);
+        }
         return;
     }
     if line.bout.is_none() {

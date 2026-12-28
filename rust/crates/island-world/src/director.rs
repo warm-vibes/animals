@@ -8,7 +8,7 @@ use crate::gift::Gift;
 use crate::saga::Told;
 use crate::tell::capital;
 use crate::{words, Event, Power, World, NATURE};
-use island_core::{Kind, Land, Rng, Vec2};
+use island_core::{Kind, Rng, Vec2};
 use std::collections::VecDeque;
 
 /// Farther than this the camera does not glide: it cuts.
@@ -182,10 +182,6 @@ impl Director {
                     self.hold = Some((*at, 1.1, time + 9.0));
                     self.follow = None;
                     self.caption = Some((what.first(*kind).1.to_owned(), 8.0));
-                }
-                Event::NewLand { hex, .. } => {
-                    self.hold = Some((Land::hex_middle(*hex), 0.4, time + 12.0));
-                    self.follow = None;
                 }
                 Event::Saga(Told::LegendDied { at, title, .. }) if self.hold.is_none() && time >= self.credit => {
                     self.hold = Some((*at, 1.2, time + 9.0));

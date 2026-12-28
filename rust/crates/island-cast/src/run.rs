@@ -154,7 +154,8 @@ impl Gathered {
         let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
         let index = self.shots.len();
         self.shots.push(Shot { at, x: director.at.x.round(), y: director.at.y.round(), zoom: (director.zoom * 1000.0).round() / 1000.0, cut: director.cut });
-        for a in &world.animals {
+        // Nobody is seen on land that is still under its mist.
+        for a in world.animals.iter().filter(|a| !world.veiled(Land::hex_of(a.at))) {
             let sector = Land::sector_of(a.at);
             let looks = self.looks.entry(sector).or_default();
             looks.resize(index + 1, Vec::new());
@@ -274,10 +275,11 @@ impl Gathered {
             flashes: std::mem::take(&mut self.flashes),
             herds: n.is_multiple_of(3).then(|| herds_of(world)),
             breeds: breeds_of(world),
-            hexes: world.hexes.iter().copied().collect(),
+            hexes: world.hexes.iter().filter(|hex| !world.veiled(**hex)).copied().collect(),
             title: world.title.clone(),
             bout: world.bout_told(),
             next_bout: world.bouts.next_in().round(),
+            land: world.opening_told(),
             plays: std::mem::take(&mut self.plays),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
@@ -289,7 +291,7 @@ impl Gathered {
 fn herds_of(world: &World) -> Vec<[i32; 4]> {
     let quarter = island_core::SECTOR / 4.0;
     let mut sums: BTreeMap<(i32, i32, u8), (f32, f32, i32)> = BTreeMap::new();
-    for a in &world.animals {
+    for a in world.animals.iter().filter(|a| !world.veiled(Land::hex_of(a.at))) {
         let sum = sums.entry(((a.at.x / quarter).floor() as i32, (a.at.y / quarter).floor() as i32, a.kind as u8)).or_default();
         *sum = (sum.0 + a.at.x, sum.1 + a.at.y, sum.2 + 1);
     }
@@ -536,6 +538,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
             answer(&mut world, &director, data, ask);
         }
         wall += 1;
+        world.openings_step(DT);
         world.bouts_step(DT);
         due += world.pace();
         if due >= 1.0 {

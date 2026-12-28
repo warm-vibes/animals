@@ -11,6 +11,7 @@ pub mod hud;
 #[cfg(feature = "text")]
 pub mod kit;
 pub mod omens;
+pub mod opening;
 pub mod scene;
 pub mod sites;
 #[cfg(feature = "text")]

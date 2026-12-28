@@ -17,6 +17,7 @@ pub mod herald;
 mod legacy;
 pub mod lines;
 pub mod lives;
+pub mod opening;
 pub mod places;
 pub mod power;
 pub mod saga;
@@ -319,6 +320,9 @@ pub struct World {
     pub glut: glut::Glut,
     #[serde(default)]
     pub bouts: bout::Bouts,
+    /// New land that is still to be shown.
+    #[serde(default)]
+    pub openings: opening::Openings,
     /// What is written over the world once it has died: that it did, and by whose hand.
     #[serde(default)]
     pub title: String,
@@ -370,6 +374,7 @@ impl World {
             deck: deck::Deck::default(),
             glut: glut::Glut::default(),
             bouts: bout::Bouts::default(),
+            openings: opening::Openings::default(),
             title: String::new(),
             events: Vec::new(),
             scratch: Scratch::default(),
@@ -673,6 +678,7 @@ impl World {
         for kind in Kind::ALL {
             self.settle(kind, (kind.life().founders * gained).round() as usize, Some(Land::hex_middle(hex)));
         }
+        self.land_opens(hex, by);
         self.events.push(Event::NewLand { hex, by: by.map(str::to_owned) });
         Some(hex)
     }

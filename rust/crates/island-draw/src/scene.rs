@@ -5,7 +5,7 @@ use crate::frame::{Frame, Picture};
 use crate::ground::{Ground, Paint, LIFT};
 use crate::sites;
 use crate::timeline::{curve, Herd, Spot, Timeline};
-use crate::{omens, weather};
+use crate::{omens, opening, weather};
 use island_core::feed::{Card, Dress, DYING, EATING, HURRYING, HURT, LAST, NEWBORN, ORPHAN, RESTING};
 use island_core::land::Prop;
 use island_core::rng::{mix, unit};
@@ -232,6 +232,7 @@ impl Scene {
         let far = view.k < FAR;
         let paint = Paint::new(&line.fields, &line.hexes, &line.sky, head);
         let mut drawn = Drawn { painted: self.ground.draw(frame, view, &paint, tiles), ..Drawn::default() };
+        opening::sweep(frame, line, view);
         // How far the animals themselves have come in, of 1, and the trees: neither leaps into sight.
         let come = ((view.k / FAR - 1.0) / (MEET - 1.0)).clamp(0.0, 1.0);
         let wooded = alpha((view.k / BARE - 1.0) * 2.0);

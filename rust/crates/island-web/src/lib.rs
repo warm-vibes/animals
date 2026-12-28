@@ -3,9 +3,10 @@
 //! canvas, and makes the sound the page plays. A viewer may follow the world's camera or go where they like.
 
 use island_core::feed::{Beat, Bout, Patch, Said, FELT, HEARD};
-use island_core::{Kind, Land, Mark, Sector, Sort, Vec2, HEX, HEX_INNER, SECTOR};
+use island_core::{Kind, Land, Mark, Sector, Sort, Vec2, SECTOR};
 use island_draw::ground::Paint;
 use island_draw::hear::Listener;
+use island_draw::opening;
 use island_draw::scene::{Drawn, FAR};
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
 use island_sound::Sting;
@@ -27,6 +28,14 @@ struct Label<'a> {
     sign: &'a str,
 }
 
+#[derive(Serialize)]
+struct Shown {
+    x: f32,
+    y: f32,
+    seen: f32,
+    title: String,
+}
+
 #[derive(Serialize, Default)]
 struct Told {
     /// Seconds of the feed ahead of the picture.
@@ -44,6 +53,8 @@ struct Told {
     /// The bout that is on, as of this frame, and else the seconds till the next.
     bout: Option<Bout>,
     next: f32,
+    /// New land being shown: what is written over it, where, and how much of it is seen.
+    land: Option<Shown>,
 }
 
 /// The viewer's camera on its way somewhere: from, to, and how far along, of 1.
@@ -158,6 +169,7 @@ impl Viewer {
         let mut places = self.bound_for();
         if places.is_empty() {
             places.extend(beat.shots.iter().map(|shot| (Vec2::new(shot.x, shot.y), shot.zoom)));
+            places.extend(beat.land.iter().map(|land| (Land::hex_middle(land.hex), opening::NEAR)));
         }
         let mut wanted = self.seen_from_all(&places);
         wanted.retain(|sector| beat.alive.contains(sector));
@@ -173,6 +185,8 @@ impl Viewer {
         let own = self.bound_for();
         let mut lacks = self.line.missing(&self.seen_from_all(&own), 12);
         if own.is_empty() {
+            // A scene takes it to the new land.
+            lacks.extend(opening::over(&self.line).map(|(at, zoom)| self.line.missing(&self.seen_from(at, zoom), 12)).unwrap_or_default());
             // The world's camera is known for each stretch: of each only what it sees then is wanted.
             for look in &self.line.looks {
                 let seen = self.seen_from(Vec2::new(look.shot.x, look.shot.y), look.shot.zoom);
@@ -263,11 +277,7 @@ impl Viewer {
         }
         if let Some(flight) = &mut self.flight {
             flight.along = (flight.along + seconds / FLIGHT).min(1.0);
-            let eased = flight.along * flight.along * (3.0 - 2.0 * flight.along);
-            // The way is covered evenly as it is seen: quickly while far off, slowly at the end.
-            let zoom = flight.from.1 * (flight.to.1 / flight.from.1).powf(eased);
-            let gone = if (flight.to.1 - flight.from.1).abs() < 1e-4 { eased } else { (1.0 / flight.from.1 - 1.0 / zoom) / (1.0 / flight.from.1 - 1.0 / flight.to.1) };
-            self.free = Some((flight.from.0 + (flight.to.0 - flight.from.0) * gone.clamp(0.0, 1.0), zoom));
+            self.free = Some(opening::between(flight.from, flight.to, flight.along));
             if flight.along >= 1.0 {
                 self.flight = None;
             }
@@ -279,9 +289,15 @@ impl Viewer {
         };
         self.going += (gone - self.going) * (seconds * 8.0).min(1.0);
         self.was = self.free.map(|(at, _)| at);
-        let (at, zoom) = self.free.or_else(|| self.line.camera(self.head)).unwrap_or_default();
+        let size = (self.frame.w, self.frame.h);
+        // Whoever has a camera of their own is not moved by a scene.
+        let (at, zoom) = self.free.or_else(|| self.line.camera(self.head).map(|own| opening::camera(&self.line, own, size.0, size.1))).unwrap_or_default();
         self.view = View::of(at, zoom, self.frame.w, self.frame.h);
         self.listener.pass(&self.line, self.head, self.view, (self.frame.w, self.frame.h), seconds);
+        told.land = self.line.land.as_ref().map(|land| {
+            let (at, seen) = opening::title(&self.line, self.view, size).map_or((Vec2::ZERO, 0.0), |(_, at, seen)| (at, seen));
+            Shown { x: at.x, y: at.y, seen, title: land.title.clone() }
+        });
         told.far = self.view.k < FAR;
         told.scale = match self.view.k {
             k if k < FAR => 3,
@@ -403,20 +419,7 @@ impl Viewer {
 
     /// How near a camera is when all the open land is on the screen.
     fn widest(&self) -> f32 {
-        let (w, h) = (self.frame.w as f32, self.frame.h as f32);
-        let across = if w > h { 1600.0 } else { 780.0 };
-        let (_, size) = self.spread();
-        let fit = (across / (size.x * 1.12)).min(across * h / (w * size.y * 1.12));
-        // And always so far that the herds are dots: a small land on a sharp screen is a map too, not a valley.
-        fit.clamp(0.012, 0.2).min(FAR * 0.95 * across / w)
-    }
-
-    /// The middle of the open land, and how far it is across and down, in world units.
-    fn spread(&self) -> (Vec2, Vec2) {
-        let mut middles = self.line.hexes.keys().map(|hex| Land::hex_middle(*hex));
-        let first = middles.next().unwrap_or_default();
-        let (least, most) = middles.fold((first, first), |(least, most), middle| (least.min(middle), most.max(middle)));
-        ((least + most) / 2.0, most - least + 2.0 * Vec2::new(HEX_INNER, HEX))
+        opening::widest(&self.line, self.frame.w, self.frame.h)
     }
 
     fn fly(&mut self, to: Vec2, zoom: f32) {
@@ -427,8 +430,15 @@ impl Viewer {
 
     /// Up to where the whole land is seen at once, its herds as dots.
     pub fn map(&mut self) {
-        let (middle, _) = self.spread();
+        let (middle, _) = opening::spread(&self.line);
         self.fly(middle, self.widest());
+    }
+
+    /// To the new land being shown, for a viewer who looks elsewhere.
+    pub fn land(&mut self) {
+        if let Some((at, zoom)) = opening::over(&self.line) {
+            self.fly(at, zoom);
+        }
     }
 
     /// Twice as near, to the point of the screen that was tapped twice.
@@ -465,6 +475,8 @@ impl Viewer {
     pub fn sound(&mut self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0; frames.min(48_000) * 2];
         self.listener.play(&self.line, self.head, self.view, (self.frame.w, self.frame.h), &mut out);
+        let volume = opening::volume(&self.line);
+        out.iter_mut().for_each(|sample| *sample *= volume);
         out
     }
 }

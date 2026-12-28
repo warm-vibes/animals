@@ -246,6 +246,13 @@ canvas{display:block}
 .annalsList i{flex:none;width:8px;height:8px;border-radius:50%;background:#d9c9aa}
 .annalsList .good i{background:var(--jade)}.annalsList .ill i{background:var(--ember);border-radius:0;transform:rotate(45deg)}
 
+/* ---- new land: its name over it, and all else steps aside */
+.landName{position:fixed;left:0;top:0;z-index:2;max-width:90vw;pointer-events:none;text-align:center;font-size:clamp(26px,9vw,54px);line-height:1;color:#ffeca0;text-shadow:var(--outline),0 3px 14px #000}
+.landGo{align-self:center;padding:10px 18px;pointer-events:auto}
+#top,#labels{transition:opacity .4s}
+.opening #top,.opening #labels,.opening .caption,.opening #boutNext{opacity:0;pointer-events:none}
+.opening #top button{pointer-events:none}
+
 /* ---- the cards */
 .card{position:relative;display:block;flex:none;width:calc(var(--u)*36);height:calc(var(--u)*50)}
 .lift{position:absolute;inset:0;display:block;transition:transform .22s var(--spring)}

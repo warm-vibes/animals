@@ -32,6 +32,7 @@ use crate::hub::Hub;
 use island_core::feed::{Said, HEARD};
 use island_draw::hear::Listener;
 use island_draw::hud::{self, Words};
+use island_draw::opening;
 use island_draw::kit::Kit;
 use island_draw::scene::Art;
 use island_draw::text::Pen;
@@ -662,10 +663,12 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
             // Said anew every frame, so that it goes within half a second of the feed's return.
             words.caption = Some((AWAY_SAID.to_owned(), 0.5));
         }
-        let camera = reel.line.camera(reel.head);
+        let camera = reel.line.camera(reel.head).map(|own| opening::camera(&reel.line, own, SIZE.0, SIZE.1));
         let view = camera.map_or(View { left: 0.0, top: 0.0, k: 1.0 }, |(at, zoom)| View::of(at, zoom, SIZE.0, SIZE.1));
         listener.pass(&reel.line, reel.head, view, SIZE, step as f32);
         listener.play(&reel.line, reel.head, view, SIZE, &mut samples);
+        let volume = opening::volume(&reel.line);
+        samples.iter_mut().for_each(|sample| *sample *= volume);
         if to_sound.send(pcm(&samples)).is_err() {
             eprintln!("video: the sound stopped");
             break;
@@ -676,7 +679,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
             let tiles = if before.is_some_and(|before| near(before, view)) { TILES } else { usize::MAX };
             before = Some(view);
             let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, tiles);
-            hud::draw(&mut frame, &reel.line, art, &words, &drawn.labels, pen, kit);
+            hud::draw(&mut frame, view, &reel.line, art, &words, &drawn.labels, pen, kit);
         } else if away {
             // Nothing of the world has come since the video began: there is only the word to show.
             frame.rect(0, 0, SIZE.0 as i32, SIZE.1 as i32, [18, 24, 32, 255]);

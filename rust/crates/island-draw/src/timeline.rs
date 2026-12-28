@@ -2,7 +2,7 @@
 //! the ground, the sky and the news as last told. The clock is in seconds as `f64`: it runs for months, and an
 //! `f32` cannot tell one frame from the next after a day and a half.
 
-use island_core::feed::{Beat, Bout, Card, Play, Patch, Said, Shot, Sky};
+use island_core::feed::{Beat, Bout, Opening, Card, Play, Patch, Said, Shot, Sky};
 use island_core::rng::mix;
 use island_core::{Hex, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -171,6 +171,9 @@ pub struct Timeline {
     flashes: VecDeque<(f64, Vec2)>,
     /// The bout as each stretch tells of it, by when that is so, with the seconds till the next; and as it is now.
     bouts: VecDeque<(f64, Option<Bout>, f32)>,
+    lands: VecDeque<(f64, Opening)>,
+    /// New land being shown at this moment.
+    pub land: Option<Opening>,
     pub bout: Option<Bout>,
     pub next_bout: f32,
     /// Cards played, by when; and the one being shown, with when that began: one at a time, each its whole time.
@@ -261,6 +264,9 @@ impl Timeline {
         while self.plays.len() > PLAYS_AT_MOST {
             self.plays.pop_front();
         }
+        if let Some(land) = &beat.land {
+            self.lands.push_back((self.laid, land.clone()));
+        }
         self.bouts.push_back((self.laid, beat.bout.clone(), beat.next_bout));
         anew
     }
@@ -301,6 +307,12 @@ impl Timeline {
         if self.playing.is_none() && self.plays.front().is_some_and(|(at, _)| *at <= head) {
             self.playing = self.plays.pop_front().map(|(_, play)| (head, play));
         }
+        // What is told of a scene at one moment says of every other when it began and ends.
+        let gone = |at: f64, land: &Opening| land.gone + (head - at) as f32;
+        while self.lands.front().is_some_and(|(at, land)| gone(*at, land) > land.long) {
+            self.lands.pop_front();
+        }
+        self.land = self.lands.front().map(|(at, land)| Opening { gone: gone(*at, land), ..land.clone() }).filter(|land| land.gone >= 0.0);
         let mut blows = Vec::new();
         while self.flashes.front().is_some_and(|(at, _)| *at <= head) {
             blows.extend(self.flashes.pop_front().map(|(_, place)| place));

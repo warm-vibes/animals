@@ -65,10 +65,10 @@ const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 const MANY_BILLS: &str = "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут";
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 28] = [
+const PAGE: [&str; 29] = [
     "assets/app.js", "assets/core.js", "assets/stage.js", "assets/pixel.js", "assets/view.js", "assets/feed.js", "assets/sound.js", "assets/tg.js", "assets/door.js", "assets/sheet.js",
     "assets/hud.js", "assets/animal.js", "assets/camera.js", "assets/deck.js", "assets/impact.js", "assets/offers.js", "assets/auction.js", "assets/patrons.js", "assets/admin.js",
-    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
+    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/land.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
 ];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
