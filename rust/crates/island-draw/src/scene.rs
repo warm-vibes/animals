@@ -6,7 +6,7 @@ use crate::ground::{Ground, Paint, LIFT};
 use crate::sites;
 use crate::timeline::{curve, Herd, Spot, Timeline};
 use crate::{omens, opening, weather};
-use island_core::feed::{Card, Dress, DYING, EATING, HURRYING, HURT, LAST, NEWBORN, ORPHAN, RESTING};
+use island_core::feed::{Sky, Card, Dress, DYING, EATING, HURRYING, HURT, LAST, NEWBORN, ORPHAN, RESTING};
 use island_core::land::Prop;
 use island_core::rng::{mix, unit};
 use island_core::{Kind, Land, Mark, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
@@ -14,6 +14,11 @@ use std::collections::HashMap;
 
 /// World units in a pixel of the game's art, and the side of an animal's frame in its sheet.
 const ART: f32 = 3.0;
+/// The room a body of scale 1 takes in the picture, in world units; the cells those near each other are found by; and how
+/// far aside of its place one is drawn at most.
+const BODY: f32 = 46.0;
+const ROOM: f32 = 96.0;
+const ASIDE: f32 = 90.0;
 const SIDE: usize = 32;
 /// Farther than this between two looks an animal did not walk.
 const LEAP: f32 = 300.0;
@@ -142,6 +147,11 @@ fn sign(card: &Card) -> &'static str {
     }
 }
 
+/// How much of the land's snow lies, of 1: it comes over a winter's first fifth and goes over its last.
+fn snow(sky: &Sky) -> f32 {
+    if sky.season == 3 { (sky.through.min(1.0 - sky.through) * 5.0).clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// A share of 1 as an alpha.
 fn alpha(share: f32) -> u32 {
     (share.clamp(0.0, 1.0) * 255.0).round() as u32
@@ -173,6 +183,8 @@ struct Gait {
     gone: f32,
     phase: f32,
     fresh: bool,
+    /// How far aside of its place it is drawn, among many who stand on one.
+    aside: Vec2,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -242,7 +254,7 @@ impl Scene {
         let clear = |p: Vec2| line.hexes.get(&Land::hex_of(p)).is_some_and(|opened| head >= opened + LIFT * 0.4);
         let mut things: Vec<(f32, Thing)> = Vec::new();
         if !far {
-            sites::paths(frame, view, &line.fields, &mut self.paths);
+            sites::paths(frame, view, (&line.fields, snow(&line.sky)), &mut self.paths);
         }
         let land = Land { seed: line.seed };
         for sx in (view.left / SECTOR).floor() as i32..=(right / SECTOR).floor() as i32 {
@@ -277,7 +289,9 @@ impl Scene {
                 }
             }
         }
-        let near = if far { Vec::new() } else { self.animals(line, head, seconds) };
+        let mut near = if far { Vec::new() } else { self.animals(line, head, seconds) };
+        near.retain(|(_, at, _)| inside(*at, 160.0));
+        self.part(&mut near, line, seconds);
         for (id, at, moving) in near {
             let Some(card) = line.who.get(&id) else { continue };
             let Some(kind) = Kind::of(usize::from(card.kind)) else { continue };
@@ -516,7 +530,7 @@ impl Scene {
             // Each begins somewhere of its own in its step, by its number; the number is cut short first, for
             // an animal born late in a long world has one so large that a step added to it would be lost.
             let own = (id % 1000) as f32;
-            let gait = self.gaits.entry(id).or_insert(Gait { at, face: 0, gone: own * 9.7, phase: own * 0.37, fresh: true });
+            let gait = self.gaits.entry(id).or_insert(Gait { at, face: 0, gone: own * 9.7, phase: own * 0.37, fresh: true, aside: Vec2::ZERO });
             gait.gone += gait.at.distance(at).min(60.0);
             // Only which of four pictures it is on is ever asked of the phase, so it may turn over.
             gait.phase = (gait.phase + seconds * if to.doing == RESTING { 1.5 } else { 4.0 }).rem_euclid(PHASES);
@@ -540,6 +554,38 @@ impl Scene {
         }
         self.gaits.retain(|_, gait| std::mem::take(&mut gait.fresh));
         out
+    }
+
+    /// Makes room among those the picture would lay on each other: each is drawn a little aside of its place, away from
+    /// whoever is nearer than a body's length, and comes back to it when they part. The world knows nothing of it.
+    fn part(&mut self, near: &mut [(u32, Vec2, Moving)], line: &Timeline, seconds: f32) {
+        let body = |id: u32| line.who.get(&id).and_then(|card| Kind::of(usize::from(card.kind)).map(|kind| BODY * kind.life().scale * f32::from(card.size) / 100.0)).unwrap_or(BODY);
+        let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let cell = |p: Vec2| ((p.x / ROOM).floor() as i32, (p.y / ROOM).floor() as i32);
+        let drawn: Vec<(Vec2, f32)> = near.iter().map(|(id, at, _)| (*at + self.gaits[id].aside, body(*id))).collect();
+        for (n, (at, _)) in drawn.iter().enumerate() {
+            cells.entry(cell(*at)).or_default().push(n);
+        }
+        let ease = (seconds * 4.0).min(0.5);
+        for (n, (id, at, _)) in near.iter_mut().enumerate() {
+            let (here, own) = drawn[n];
+            let (x, y) = cell(here);
+            let mut push = Vec2::ZERO;
+            for other in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))).filter_map(|cell| cells.get(&cell)).flatten().filter(|other| **other != n) {
+                let (there, theirs) = drawn[*other];
+                let (from, room) = (here - there, (own + theirs) / 2.0);
+                let far = from.length();
+                if far < room {
+                    // Two on one spot part each its own way.
+                    let way = if far > 0.5 { from / far } else { Vec2::from_angle(*id as f32 * 2.4) };
+                    push += way * (room - far) * 0.5;
+                }
+            }
+            let Some(gait) = self.gaits.get_mut(id) else { continue };
+            gait.aside += if push == Vec2::ZERO { -gait.aside * ease * 0.3 } else { push.clamp_length_max(24.0) * ease };
+            gait.aside = gait.aside.clamp_length_max(ASIDE);
+            *at += gait.aside;
+        }
     }
 }
 
@@ -595,6 +641,30 @@ mod tests {
         assert!(look(0.12).2 == 0 && look(0.12).1 > 20, "then a figure alone: {looks:?}");
         assert!(look(0.4).2 > 900, "near by its picture: {looks:?}");
         assert!(looks.iter().all(|look| look.1 > 8), "and at no distance nothing: {looks:?}");
+    }
+
+    #[test]
+    fn many_on_one_spot_are_drawn_beside_each_other_and_one_alone_where_it_is() {
+        let (mut line, at) = line(12);
+        let card = line.who[&0].clone();
+        (1..12).for_each(|id| drop(line.who.insert(id, card.clone())));
+        let (art, view) = (art(), View::of(at, 1.0, 600, 600));
+        let mut scene = Scene::new(5);
+        let mut frame = Frame::new(600, 600);
+        let mut drawn = Drawn::default();
+        for _ in 0..60 {
+            drawn = scene.draw(&mut frame, &line, 1.0, 0.04, view, &art, 1);
+        }
+        let places: Vec<Vec2> = drawn.animals.iter().map(|(_, place, _)| *place / view.k).collect();
+        let nearest = |n: usize| places.iter().enumerate().filter(|(m, _)| *m != n).map(|(_, other)| other.distance(places[n])).fold(f32::MAX, f32::min);
+        let heaped = (0..places.len()).filter(|n| nearest(*n) < 18.0).count();
+        assert!(places.len() == 12 && heaped <= 1, "{heaped}: {places:?}");
+        let (one, at) = super::tests::line(1);
+        let mut scene = Scene::new(5);
+        for _ in 0..10 {
+            drawn = scene.draw(&mut frame, &one, 1.0, 0.04, view, &art, 1);
+        }
+        assert!(drawn.animals[0].1.distance(view.place(at)) < 1.5);
     }
 
     #[test]

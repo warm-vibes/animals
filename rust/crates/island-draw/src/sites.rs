@@ -207,10 +207,12 @@ pub struct Paths {
 
 /// A worn square is one dot of the art.
 const WORN: f32 = ART * 3.0;
+/// A path in the snow, and how much of its earth's share it is seen by.
+const HOLLOW: [f32; 4] = [176.0, 192.0, 214.0, 0.5];
 
 /// The paths on the screen: ground worn by feet from each trodden cell to those beside it, bare in the middle and
 /// giving way to the grass dot by dot. Reckoned anew only when what is trodden has changed.
-pub fn paths(frame: &mut Frame, view: View, fields: &HashMap<Sector, Field>, kept: &mut Paths) {
+pub fn paths(frame: &mut Frame, view: View, (fields, snow): (&HashMap<Sector, Field>, f32), kept: &mut Paths) {
     let cells: BTreeMap<(i32, i32), f32> = fields
         .iter()
         .flat_map(|(sector, field)| field.paths.iter().map(move |&(column, row, worn)| ((sector.0 * SECTOR_CELLS + i32::from(column), sector.1 * SECTOR_CELLS + i32::from(row)), f32::from(worn >> 3) / 31.0)))
@@ -226,7 +228,9 @@ pub fn paths(frame: &mut Frame, view: View, fields: &HashMap<Sector, Field>, kep
             // To where the next one begins, so that there is neither a gap nor a seam between two.
             let to = from + side;
             let (x, y) = (from.x.round() as i32, from.y.round() as i32);
-            frame.rect(x, y, to.x.round() as i32 - x, to.y.round() as i32 - y, *ink);
+            // Under snow a path is a hollow trodden in it: a little bluer than what lies about, and no bare earth.
+            let ink = [0, 1, 2, 3].map(|c| (f32::from(ink[c]) + (HOLLOW[c] * if c == 3 { f32::from(ink[3]) } else { 1.0 } - f32::from(ink[c])) * snow) as u8);
+            frame.rect(x, y, to.x.round() as i32 - x, to.y.round() as i32 - y, ink);
         }
     }
 }
@@ -328,7 +332,7 @@ mod tests {
     fn a_path_joins_its_cells() {
         let path = |cells: Vec<(u8, u8, u8)>| {
             let fields = HashMap::from([((0, 0), Field { paths: cells, ..Field::default() })]);
-            a_frame(|frame, view| paths(frame, view, &fields, &mut Paths::default()))
+            a_frame(|frame, view| paths(frame, view, (&fields, 0.0), &mut Paths::default()))
         };
         let (one, long) = (path(vec![(5, 5, 255)]), path(vec![(4, 5, 255), (5, 5, 255), (6, 5, 255)]));
         assert!(one == 0 && long > 300, "{one} and {long}");
