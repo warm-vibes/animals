@@ -211,6 +211,12 @@ canvas{display:block}
 
 /* ---- a bout: while one is on it is the one loud thing */
 #boutNext{align-self:center;color:var(--gold)}
+.boutShut{flex:none;width:44px;height:44px;margin:-6px -6px -6px 0;display:grid;place-items:center;background:none;border:0}
+.boutShut i{width:26px;height:26px;border-radius:8px;background:linear-gradient(#6b4c34,#3a2618);box-shadow:0 0 0 2px var(--line),inset 0 1px 0 rgba(255,236,200,.35);position:relative}
+.boutShut i::after{content:"";position:absolute;left:7px;right:7px;bottom:8px;height:3px;background:var(--gold)}
+.boutChip{align-self:center;display:flex;gap:9px;align-items:center;min-height:44px;padding:0 14px;margin:0 0 6px;border:0;border-radius:14px;color:#fff3d6;font:inherit;background:linear-gradient(#4a3524,#21160e);box-shadow:0 0 0 2px var(--line),inset 0 0 0 2px rgba(255,210,94,.5)}
+.boutChip[hidden]{display:none}
+.boutChip b{color:var(--gold)}.boutChip #chipOdds{color:#8ff0aa}.boutChip.ill #chipOdds,.boutChip.ill b{color:#ff9a80}
 .boutBox{padding:9px 10px 8px;margin:0 0 4px;border-radius:18px;background:var(--grain) 0 0/var(--weave),linear-gradient(#4a3524,#21160e);box-shadow:0 0 0 2px var(--line),inset 0 0 0 2px rgba(255,210,94,.5),0 6px 14px rgba(0,0,0,.45);animation:rise .45s var(--settle)}
 @keyframes rise{from{transform:translateY(60px);opacity:0}}
 .boutHead{display:flex;align-items:center;gap:12px;min-height:54px}
