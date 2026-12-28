@@ -24,8 +24,9 @@ const VALLEY: [&str; VALLEYS] = ["Тихая", "Сырая", "Медная", "Д
 const WILD: [&str; 5] = ["Старый Гул", "Дрёма", "Мшара", "Кривой Горб", "Седая"];
 /// What each tribe is to a herd grown together, by the tribe's number.
 pub const ORGANS: [&str; 5] = ["Сердце", "Голос", "Зубы", "Глаза", "Уши"];
-/// So many organs, and the herd can grow together; so many valleys, and the mountain can close into a world.
+/// So many organs and so much done for the land, and the herd can grow together; so many valleys, and the mountain can close into a world.
 pub const NEED: usize = 3;
+pub const DEEDS: f32 = 100.0;
 const GREEN: usize = 4;
 /// How long a choice waits for its player, and after how long without a look their mountain chooses by itself at once.
 const WAITS: u32 = 40 * SECOND;
@@ -423,7 +424,7 @@ impl Heights {
             What::Sleep => {
                 let ate = m.moss.min(1.0);
                 m.moss -= ate;
-                let grew = 0.135 * (0.35 + 0.65 * ate) * blood * k;
+                let grew = 0.072 * (0.35 + 0.65 * ate) * blood * k;
                 m.share[at] = (m.share[at] + grew).min(1.0);
                 m.size = (m.size + 0.09 * ate * k).min(6.0);
                 self.green[at] = (self.green[at] + grew * 0.7).min(1.0);
@@ -432,7 +433,7 @@ impl Heights {
             }
             What::Join => {
                 let with = m.with;
-                m.roots = (m.roots + 0.075 * k * if voice { 1.25 } else { 1.0 }).min(1.0);
+                m.roots = (m.roots + 0.04 * k * if voice { 1.25 } else { 1.0 }).min(1.0);
                 m.size = (m.size + 0.04 * k).min(6.0);
                 m.said = format!("{}: корни сплелись, сок теперь общий", name(players, with));
                 if with > 0 {
@@ -441,7 +442,7 @@ impl Heights {
                         m.riders.push(with);
                     }
                     if let Some(o) = self.all.get_mut(&with).and_then(|c| c.mount.as_mut()) {
-                        o.roots = (o.roots + 0.03).min(1.0);
+                        o.roots = (o.roots + 0.015).min(1.0);
                         if !o.riders.contains(&who) {
                             o.riders.push(who);
                             note(players, with, format!("{mine}: ваши горы срослись корнями, его стадо живёт на твоей спине"));
@@ -533,7 +534,7 @@ impl Heights {
     fn begin(m: &mut Mount, n: usize, tick: u32, led: bool) {
         let Some(way) = m.ways.get(n).copied() else { return };
         m.ways.clear();
-        let long = if way.what.walks() { 11 + 4 * apart(usize::from(m.at), usize::from(way.to)) as u32 } else if way.what == What::Sleep { 18 } else { 8 };
+        let long = if way.what.walks() { 16 + 5 * apart(usize::from(m.at), usize::from(way.to)) as u32 } else if way.what == What::Sleep { 26 } else { 12 };
         (m.doing, m.to, m.with, m.from, m.till, m.led) = (way.what, way.to, way.with, tick, tick + long * SECOND, led);
     }
 }
@@ -556,7 +557,7 @@ impl Sea {
         if self.players.get(&who).is_none_or(|p| p.guest) {
             return;
         }
-        let organs = self.organs(who);
+        let (organs, deeds) = (self.organs(who), self.land.bonds.get(&who).map_or(0.0, |b| b.deeds));
         let small = self.land.bonds.get(&who).map_or(0, |b| b.follow.len() as u8) * 2 + 2;
         let body = self.players.get(&who).and_then(|p| self.find(p.creature)).map(|c| c.genes.clone());
         let up = &mut self.heights;
@@ -567,7 +568,7 @@ impl Sea {
             Act::See => {}
             Act::Rise => {
                 let Some(c) = up.all.get(&who).filter(|c| c.mount.is_some()) else {
-                    if free || organs.iter().filter(|o| **o).count() >= NEED {
+                    if free || organs.iter().filter(|o| **o).count() >= NEED && deeds >= DEEDS {
                         up.gather_up(who, tick, small);
                         up.all.entry(who).or_default().looked = tick;
                         let name = name(&self.players, who);
@@ -732,7 +733,7 @@ impl Sea {
         let organs = self.organs(who);
         let c = self.heights.all.get(&who);
         let calls = c.is_some_and(|c| c.world.as_ref().is_some_and(World::tips) || c.spores > 0 || !c.mutants.is_empty() || c.world.is_none() && c.mount.as_ref().is_some_and(|m| m.near() >= 1.0));
-        json!([organs.iter().filter(|o| **o).count(), c.map_or(0, |c| if c.world.is_some() { 2 } else { u8::from(c.mount.is_some()) }), calls, ORGANS.iter().zip(organs).filter(|(_, o)| *o).map(|(n, _)| n).collect::<Vec<_>>()])
+        json!([organs.iter().filter(|o| **o).count(), c.map_or(0, |c| if c.world.is_some() { 2 } else { u8::from(c.mount.is_some()) }), calls, ORGANS.iter().zip(organs).filter(|(_, o)| *o).map(|(n, _)| n).collect::<Vec<_>>(), self.land.bonds.get(&who).map_or(0, |b| whole((b.deeds / DEEDS).min(1.0)))])
     }
 
     /// What a player sees at a scale: 1 the mountain, 2 the world, 3 the sky. Of the sky all is told only to a page

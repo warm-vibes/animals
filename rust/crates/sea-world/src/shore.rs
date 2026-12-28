@@ -157,6 +157,9 @@ impl Land {
 
     /// Something was done for the land; of enough such it grows.
     pub(crate) fn deed(&mut self, who: i64, much: f32, players: &HashMap<i64, Player>) {
+        if let Some(b) = self.bonds.get_mut(&who) {
+            b.deeds += much;
+        }
         let grown = usize::from(self.grown());
         if grown >= DEEDS.len() {
             return;

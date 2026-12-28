@@ -463,7 +463,8 @@ mod tests {
             let done = sea.cast(power, me, "Вася").unwrap();
             assert!(done.text.starts_with("Вася: "));
             (0..100 * SECOND).for_each(|_| sea.step());
-            assert!(sea.mods.is_empty() && sea.all.iter().all(|c| c.guest || c.big == 1.0), "{label} ends");
+            let odd: Vec<_> = sea.all.iter().filter(|c| !c.guest && c.big != 1.0).map(|c| (c.id, c.owner, c.rung, c.big)).collect();
+            assert!(sea.mods.is_empty() && odd.is_empty(), "{label} ends: {odd:?} {}", sea.mods.len());
         }
     }
 

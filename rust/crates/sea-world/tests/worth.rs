@@ -176,7 +176,8 @@ fn every_act_that_is_sold_changes_what_it_says_it_does() {
         (Power::Giant, "crumbs in the water", |s| s.stock, 1.1),
         (Power::Wave, "bodies changed", |s| s.changed, 0.0),
     ];
-    assert!(Power::ALL.iter().all(|p| looks.iter().any(|l| l.0 == *p)));
+    // What is of use on the land and above it is measured there.
+    assert!(Power::ALL.iter().filter(|p| p.of_place() == "sea").all(|p| looks.iter().any(|l| l.0 == *p)));
     let mut weak = Vec::new();
     for (power, what, of, least) in looks {
         let (without, with) = both(power, &seas, of);

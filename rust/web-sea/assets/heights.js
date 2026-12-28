@@ -142,15 +142,15 @@ const act = (what, more) => { how.buzz('light'); how.wake(); send(what, more) }
 
 /** The sign of the way up, under the name: how many organs the herd has, and whether something waits above. */
 export function sign(me) {
-  const [organs, has, calls, names] = me.up || [0, 0, false, []]; reached = has; land = !!me.land; steps[3][1].textContent = land ? 'Берег' : 'Лагуна'
-  door.hidden = !(has || land || organs || how.free); door.classList.toggle('calls', !!calls || !has && organs >= 3); door.names = names; door.organs = organs
-  door.textContent = has ? `▲ ${has > 1 ? 'К миру' : 'К горе'}` : organs >= 3 ? '▲ Срастись в гору' : `▲ Гора: органов ${organs} из 3`
+  const [organs, has, calls, names, done] = me.up || [0, 0, false, [], 0]; reached = has; land = !!me.land; steps[3][1].textContent = land ? 'Берег' : 'Лагуна'
+  door.hidden = !(has || land || organs || how.free); door.classList.toggle('calls', !!calls || !has && organs >= 3 && done >= 100); door.names = names; door.organs = organs; door.done = done; door.ripe = organs >= 3 && done >= 100
+  door.textContent = has ? `▲ ${has > 1 ? 'К миру' : 'К горе'}` : door.ripe ? '▲ Срастись в гору' : organs >= 3 ? `▲ Гора: дела для суши ${done}%` : `▲ Гора: органов ${organs} из 3`
 }
-door.onclick = () => { if (!reached && door.organs < 3 && !how.free) return how.note(`Подружись с тремя племенами: каждое даст будущей горе орган.${door.names && door.names.length ? ` Уже есть: ${door.names.join(', ').toLowerCase()}` : ''}`, 7); open() }
+door.onclick = () => { if (!reached && door.organs >= 3 && !door.ripe && !how.free) return how.note('Органы есть. Теперь помоги суше: пожары, гиганты, потопы. Каждое дело приближает гору', 7); if (!reached && !door.ripe && !how.free) return how.note(`Подружись с тремя племенами: каждое даст будущей горе орган.${door.names && door.names.length ? ` Уже есть: ${door.names.join(', ').toLowerCase()}` : ''}`, 7); open() }
 export const active = () => on
 /** Up, from wherever one is. */
 export function open(to) {
-  if (on) return; if (!reached && door.organs < 3 && !how.free) return void door.onclick()
+  if (on) return; if (!reached && !door.ripe && !how.free) return void door.onclick()
   on = true; box.hidden = false; document.body.classList.add('up'); level = 0; star = null; look.yaw = 2.45; look.near = 1; how.hand(true); how.say({ l: 1 }); told = null; rev = heaven ? rev : 0; loosen(); $('sheet').hidden = true
   goal = min(to || max(1, reached), reached > 1 ? 3 : 1); if (!reached) { how.sound('birth'); send('rise') } else send('see'); draw()
 }

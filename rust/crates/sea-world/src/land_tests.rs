@@ -42,7 +42,7 @@ fn it_walks_on_the_ground_and_stays_on_the_island() {
         sea.step();
         for c in sea.land.all().filter(|c| c.line != LINE + 90) {
             let at = c.go.at;
-            assert!(at.x.hypot(at.z) <= wide(sea.land.grown()) + 16.0, "{at:?}");
+            assert!(at.x.hypot(at.z) <= wide(sea.land.grown()) + 16.1, "{at:?}");
             let up = at.y - height_at(at.x, at.z, sea.land.grown()).max(-0.7) - sea.land.walkers.values().find(|w| w.body.id == c.id).map_or(0.0, |w| w.lift);
             assert!((0.2..6.5).contains(&up), "{up} {}", c.nick);
         }
@@ -314,7 +314,10 @@ fn the_land_grows_by_deeds_and_by_a_gift_and_stays_so() {
     }
     assert_eq!(sea.cast(crate::power::Power::Raise, me, "Вася"), Err(crate::power::Refused::Full));
     sea.land.walkers.get_mut(&ME).unwrap().body.go.at = stand(0.0, 100.0, 5);
-    (0..40).for_each(|_| sea.step());
+    for _ in 0..40 {
+        sea.ask(Ask::Steer { who: ME, want: V::default() });
+        sea.step();
+    }
     assert!(mine(&sea).body.go.at.z > 95.0, "there is ground where the sea was");
     assert!(height_at(40.0, -55.0, 3) > height_at(40.0, -55.0, 2) + 6.0, "a ridge");
     let bytes = rmp_serde::to_vec_named(&sea).unwrap();

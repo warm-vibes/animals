@@ -174,6 +174,8 @@ pub struct Bond {
     pub rounds: u16,
     /// The organs its friends have given the herd, by the tribe: kept even when a friendship ends. See `heights`.
     pub organs: [bool; TRIBES],
+    /// How much one has done for the land: a mountain grows of a herd only where it is at home.
+    pub deeds: f32,
 }
 
 impl Bond {
@@ -1484,7 +1486,7 @@ impl Sea {
             p.gems += 100;
         }
         if let Some(b) = self.land.bonds.get_mut(&who) {
-            *b = Bond { organs: b.organs, rounds: b.rounds + 1, friends: std::mem::take(&mut b.friends), feel: b.feel.map(|f| (f * 0.3).clamp(-20.0, 20.0)), best: b.best, ..Bond::default() };
+            *b = Bond { organs: b.organs, deeds: b.deeds, rounds: b.rounds + 1, friends: std::mem::take(&mut b.friends), feel: b.feel.map(|f| (f * 0.3).clamp(-20.0, 20.0)), best: b.best, ..Bond::default() };
         }
         self.fresh(who, calling);
         if let Some(p) = self.players.get_mut(&who) {
@@ -1517,6 +1519,10 @@ impl Sea {
         for b in self.land.bonds.values_mut() {
             b.follow.truncate(FOLLOW);
             (0..TRIBES).filter(|t| b.done[*t] == 1).for_each(|t| b.organs[t] = true);
+            // Whoever stood high before there were deeds has done theirs.
+            if b.deeds <= 0.0 && b.rank >= 6 {
+                b.deeds = crate::heights::DEEDS;
+            }
             b.feel = b.feel.map(|f| if f.is_finite() { f.clamp(-100.0, 100.0) } else { 0.0 });
         }
         let mut luck = Luck(u64::from(self.tick) + 78);

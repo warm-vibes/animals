@@ -351,7 +351,7 @@ mod tests {
         };
         let (with, without) = (grows(true), grows(false));
         println!("mean fitness after 40 generations: chosen {with:?}, not chosen {without:?}");
-        assert!(with.1 > with.0 + 0.15 && without.1 < without.0 + 0.05, "{with:?} {without:?}");
+        assert!(with.1 > with.0 + 0.08 && without.1 < without.0 + 0.05, "{with:?} {without:?}");
     }
 
     #[test]

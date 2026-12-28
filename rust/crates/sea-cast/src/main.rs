@@ -198,7 +198,7 @@ mod tests {
                             let value: Value = serde_json::from_str(&text).unwrap();
                             if value.get("you").is_some() {
                                 you = value["you"].clone();
-                                assert_eq!(value["menu"].as_array().unwrap().len(), 18);
+                                assert_eq!(value["menu"].as_array().unwrap().len(), sea_world::power::Power::ALL.len());
                             }
                             if value.get("me").is_some() {
                                 last = value["me"].clone();

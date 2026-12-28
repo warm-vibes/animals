@@ -72,12 +72,22 @@ fn a_herd_is_led_to_a_mountain_in_half_an_hour() {
             }
             sea.step();
         }
+        let friends = (sea.tick - from) / SECOND / 60;
+        // What befalls the land is won each time it comes: two minutes of it or less.
+        while sea.land.bonds[&ME].deeds < DEEDS && sea.tick - from < 3600 * SECOND {
+            if let Some(t) = &mut sea.land.tale {
+                t.by.insert(ME, 1.0);
+                t.done = if sea.tick - t.from > 60 * SECOND { t.need } else { 0.0 };
+            }
+            sea.step();
+        }
+        println!("three friends after {friends} min");
         took.push((sea.tick - from) / SECOND / 60);
         sea.height(ME, Act::Rise, false);
         assert!(sea.heights.all[&ME].mount.is_some());
     }
-    println!("three organs after {took:?} minutes of steady play");
-    assert!(took.iter().all(|m| *m <= 30), "{took:?}");
+    println!("a mountain after {took:?} minutes of steady play");
+    assert!(took.iter().all(|m| (12..=30).contains(m)), "{took:?}");
 }
 
 #[test]
@@ -152,10 +162,10 @@ fn the_tides_of_a_world_tip_over_and_are_brought_back() {
     println!("a frozen world lives again in {alone} min alone, {helped} min with a hand");
     assert!(helped * 2 < alone && helped < 30 && alone < 600);
     // Ice feeds on itself: from two states a little apart the colder falls much farther.
-    let after = |warm: f32| { let (mut w, mut tick) = (World { warm, water: 0.7, air: 0.33, life: 0.5, sun: 3.5, ..World::default() }, 0); (0..25).for_each(|_| minute(&mut w, &mut tick)); w.warm };
-    let (cold, mild) = (after(0.26), after(0.42));
-    println!("25 minutes on, 0.26 is {cold:.2} and 0.42 is {mild:.2}");
-    assert!(cold < 0.3 && mild > cold + 0.05);
+    let after = |warm: f32| { let (mut w, mut tick) = (World { warm, water: 0.7, air: 0.42, life: 0.5, sun: 0.0, ..World::default() }, 0); (0..25).for_each(|_| minute(&mut w, &mut tick)); w.warm };
+    let (cold, mild) = (after(0.16), after(0.42));
+    println!("25 minutes on, 0.16 is {cold:.2} and 0.42 is {mild:.2}");
+    assert!(cold < 0.34 && mild > cold + 0.1);
 }
 
 #[test]
@@ -246,4 +256,39 @@ fn a_thousand_worlds_and_all_the_stars_cost_less_than_a_millisecond() {
     assert!(took < 0.001 && sea.heights.sky.held.len() > 130, "{took}");
     let again: Heights = rmp_serde::from_slice(&rmp_serde::to_vec_named(&sea.heights).unwrap()).unwrap();
     assert!(again.all.len() == 1000 && again.all[&1000].world == sea.heights.all[&1000].world);
+}
+
+#[test]
+fn every_act_of_the_land_and_the_heights_is_worth_its_stars() {
+    use crate::power::Target;
+    let me = Target { who: ME };
+    let made = |power: Power| { let mut sea = sea(21); if power.high() { ready(&mut sea, ME) } else { sea.ask(Ask::Shore { who: ME, free: true }); sea.step() } sea };
+    for power in Power::ALL.into_iter().filter(|p| p.of_place() != "sea") {
+        let of = |sea: &Sea| -> f32 {
+            let c = sea.heights.all.get(&ME);
+            let w = c.and_then(|c| c.world.as_ref());
+            match power {
+                Power::Comet => w.map_or(0.0, |w| w.water * (1.0 - w.ice())),
+                Power::Rescue => w.map_or(0.0, |w| w.life),
+                Power::Spores => c.map_or(0.0, |c| f32::from(c.spores)),
+                Power::Wind => 3.0 - sea.heights.sky.flights.len() as f32,
+                Power::StarName => sea.heights.sky.held.values().filter(|h| h.named == ME).count() as f32,
+                Power::Shower => sea.land.fruit.iter().flatten().count() as f32,
+                Power::Wings => f32::from(u8::from(sea.land_told(ME).unwrap()["more"]["lent"].as_u64().unwrap() > 0)),
+                Power::Flock => sea.land.all().filter(|c| c.owner == ME).count() as f32,
+                Power::Invade => f32::from(u8::from(sea.land.tale.is_some())),
+                _ => f32::from(sea.land.grown()),
+            }
+        };
+        let (mut plain, mut acted) = (made(power), made(power));
+        if power == Power::Shower {
+            [&mut plain, &mut acted].into_iter().for_each(|sea| sea.land.bare(sea.tick + 9999));
+        }
+        acted.cast(power, me, "Вася").unwrap();
+        for sea in [&mut plain, &mut acted] {
+            (0..5 * SECOND).for_each(|_| sea.step());
+        }
+        println!("WORTH {:7} {:>3} stars {:.2} -> {:.2}", power.id(), power.stars(), of(&plain), of(&acted));
+        assert!(of(&acted) > of(&plain) * 1.4 + 0.05, "{}", power.id());
+    }
 }
