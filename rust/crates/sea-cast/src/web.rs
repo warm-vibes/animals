@@ -41,7 +41,7 @@ const FOR_EVER: &str = "public, max-age=31536000, immutable";
 /// Unpaid invoices a player may hold at once.
 const BILLS: u32 = 20;
 const ASLEEP: &str = "Вода задремала, попробуй через минуту";
-const PAGE: [&str; 12] = ["silt.js", "grove.js", "living.js", "app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js"];
+const PAGE: [&str; 15] = ["silt.js", "grove.js", "living.js", "app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js", "skins.js"];
 
 /// A file as it is and as it is sent: packed once.
 pub struct File {
@@ -210,6 +210,7 @@ struct Ware {
     label: String,
     note: String,
     free: bool,
+    target: Target,
 }
 
 /// What a page asks for, once the sea has said that it can be done now: a power, a living card so strong, or a stake.
@@ -223,21 +224,22 @@ async fn ware(app: &Arc<App>, who: i64, body: &Value) -> Result<Ware, Response> 
             refused => return Err(no(refused.and_then(Result::err))),
         };
         let note = if deed.side.is_some() { "Ставка в споре. Больше звёзд: сбудется большое. Меньше: эта сторона получит малое".to_owned() } else { format!("{}. {}", deed.reason, deed.note()) };
-        return Ok(Ware { power: DEED.to_owned(), stars: deed.stars(), label: deed.name.chars().take(32).collect(), note: note.chars().take(250).collect(), free: deed.own && deed.strength == 1, deed: Some(deed) });
+        return Ok(Ware { power: DEED.to_owned(), stars: deed.stars(), label: deed.name.chars().take(32).collect(), note: note.chars().take(250).collect(), free: deed.own && deed.strength == 1, deed: Some(deed), target: Target { who, n: 0 } });
     }
     let Some(power) = body["power"].as_str().and_then(Power::of) else { return Err(say(StatusCode::BAD_REQUEST, "Такой силы нет")) };
-    match asked(app, |reply| Ask::Fits { power, target: Target { who }, reply }).await {
+    let target = Target { who, n: body["n"].as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0) };
+    match asked(app, |reply| Ask::Fits { power, target, reply }).await {
         Some(Ok(())) => {}
         refused => return Err(no(refused.and_then(Result::err))),
     }
-    let (label, note, hope) = power.words();
-    Ok(Ware { power: power.id().to_owned(), deed: None, stars: power.stars(), label: label.to_owned(), note: format!("{note}. {hope}"), free: power.own() && power != Power::Return })
+    let (_, note, hope) = power.words();
+    Ok(Ware { power: power.id().to_owned(), deed: None, stars: power.price(target), label: power.title(target), note: format!("{note}. {hope}"), free: power.own() && !matches!(power, Power::Return | Power::Skin), target })
 }
 
 /// Sells a power or a card, or takes it as a gift of whoever may give. The price, what it does and whose it is are
 /// written into the order before the invoice is made, and are what is carried out.
 async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
-    let Ware { power, deed, stars, label, note, free } = match ware(app, person.id, body).await {
+    let Ware { power, deed, stars, label, note, free, target } = match ware(app, person.id, body).await {
         Ok(ware) => ware,
         Err(said) => return said,
     };
@@ -255,7 +257,7 @@ async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
     }
     let uid = person.id;
     let id = hex::encode(&Sha256::digest(format!("{uid}{}{:?}{power}", unix(), std::time::Instant::now()))[..8]);
-    let order = Order { id: id.clone(), uid, name: person.name, username: person.username, power, target: Some(Target { who: uid }), deed, stars, gift, charge: None };
+    let order = Order { id: id.clone(), uid, name: person.name, username: person.username, power, target: Some(target), deed, stars, gift, charge: None };
     if own {
         return match aside(app, move |book| book.spend(&order)).await.flatten() {
             Some(true) => done(json!({"ok": true, "order": id, "balance": true})),
@@ -366,7 +368,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
 /// The acts as the page shows them; none when nobody could ask for them.
 pub fn menu(app: &App) -> Vec<Value> {
     let open = app.gate.preview() || !app.bot.off();
-    let shown = |p: &Power| json!({"id": p.id(), "label": p.words().0, "note": p.words().1, "hope": p.words().2, "own": p.own(), "stars": p.stars()});
+    let shown = |p: &Power| json!({"id": p.id(), "label": p.words().0, "note": p.words().1, "hope": p.words().2, "own": p.own(), "of": p.of_place(), "stars": p.stars()});
     Power::ALL.iter().filter(|_| open).map(shown).collect()
 }
 

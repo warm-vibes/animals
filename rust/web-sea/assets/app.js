@@ -11,6 +11,7 @@ import * as self from './self.js'
 import * as people from './people.js'
 import { told as edited } from './editor.js'
 import * as land from './land.js'
+import * as up from './heights.js'
 import { card, el, enliven, write, written } from './cards.js'
 
 const $ = id => document.getElementById(id), { min, max, abs, hypot, sin, cos, exp, floor, round, random } = Math
@@ -47,12 +48,13 @@ let me = null, you = null, world = null, bot = null, door = null, line = null, t
 const own = { id: 0, at: null, vel: [0, 0, 0], head: [0, 0, 1], want: [0, 0, 0] }
 
 // On land, or null: the ground, what is told of it, and how high the creature is above its place in a hop.
-let L = null, isle = null
+let L = null, isle = null, hand = () => {}
 /** Out of the water or back into it: nothing seen in the one is in the other. */
 function cross(now) {
-  if (!!now === !!L) return void (L = now)
-  L = now; creatures.clear(); crumbs.clear(); motes.length = clouds.length = 0; own.at = null; own.lift = own.fall = 0; lock = null; view.set = false; stage.isle = L ? isle || (isle = new land.Isle(stage)) : null
-  write($('dash').querySelector('canvas'), L ? 'Бег' : 'Рывок', { size: 2 }); if (!L) stage.air.night = stage.air.blood = 0
+  if (!!now === !!L) { L = now; if (L && land.regrown(L)) { stage.isle = isle = new land.Isle(stage); own.jolt = 1.6; buzz('heavy'); sound('grow') } return }
+  if (land.regrown(now)) isle = null
+  L = now; hand(L ? 'land' : 'sea'); creatures.clear(); crumbs.clear(); motes.length = clouds.length = 0; own.at = null; own.lift = own.fall = 0; lock = null; view.set = false; stage.isle = L ? isle || (isle = new land.Isle(stage)) : null
+  write($('dash').querySelector('canvas'), L ? L.more.wings ? 'Полёт' : 'Бег' : 'Рывок', { size: 2 }); if (!L) stage.air.night = stage.air.blood = 0
   const veil = $('water'); if (veil.animate) veil.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 900, easing: 'ease-out' })
 }
 
@@ -104,8 +106,9 @@ function dive() {
   line.onmessage = e => {
     if (typeof e.data !== 'string') { read(e.data); if (!$('wait').classList.contains('off') && creatures.size) { $('wait').classList.add('off'); setTimeout(() => { $('wait').hidden = $('wait').classList.contains('off') }, 700); first() } return }
     const m = JSON.parse(e.data)
-    if ('you' in m) { you = m.you; bot = m.bot; door = m.door; earned = m.earned; if (!you) invite(); land.begin({ tone, sound, buzz, spray, say, wake }); self.begin({ shore: !!you && (you.admin || you.dev), ladder: m.ladder, ways: m.ways, say, offer: acts.offer, price: acts.price, note, sound, organs: CELLS, does, spray: () => { if (own.at) for (let n = 0; n < 4; n++) setTimeout(() => own.at && spray(own.at, 30, hue(random() * 256, .9, .65), { speed: 9, size: .24, life: 1.6 }), n * 180) } }); people.begin({ ranks: m.ranks, hidden: !!you && you.hidden, admin: !!you && you.admin, able: !!you && !you.guest, tg, say, note, sound, ask: init, door: invite, offer: acts.offer, shop: acts.shop, buy: acts.buy, kin: () => $('kin').click(), land: () => { if (world && world.bay) bay() }, world: () => world }); acts.begin({ shown: people.shown, did: (id, paid, name) => { if (id === 'leap') self.await3(); if (paid) people.thanks(name) }, menu: m.menu || [], ask: init, admin: !!you && you.admin, buzz, sound, tg, note, door: invite }) }
+    if ('you' in m) { you = m.you; bot = m.bot; door = m.door; earned = m.earned; if (!you) invite(); land.begin({ tone, sound, buzz, spray, say, wake, note }); self.begin({ pay: { ask: init, tg, admin: !!you && you.admin, door: invite }, shore: !!you && (you.admin || you.dev), ladder: m.ladder, ways: m.ways, say, offer: acts.offer, price: acts.price, note, sound, organs: CELLS, does, spray: () => { if (own.at) for (let n = 0; n < 4; n++) setTimeout(() => own.at && spray(own.at, 30, hue(random() * 256, .9, .65), { speed: 9, size: .24, life: 1.6 }), n * 180) } }); people.begin({ ranks: m.ranks, hidden: !!you && you.hidden, admin: !!you && you.admin, able: !!you && !you.guest, tg, say, note, sound, ask: init, door: invite, offer: acts.offer, shop: acts.shop, buy: acts.buy, up: up.open, kin: () => $('kin').click(), land: () => { if (world && world.bay) bay() }, world: () => world }); hand = of => acts.begin({ shown: people.shown, did: (id, paid, name) => { if (id === 'leap') self.await3(); if (paid) people.thanks(name) }, menu: (m.menu || []).filter(it => it.of === of), ask: init, admin: !!you && you.admin, buzz, sound, tg, note, door: invite }); hand(L ? 'land' : 'sea'); up.begin({ say, note, sound, buzz, wake, hand: high => hand(high ? 'high' : L ? 'land' : 'sea'), offer: acts.offer, price: acts.price, free: !!you && (you.admin || you.dev), body: () => (creatures.get(own.id) || {}).body }) }
     if (m.me) { mine(m.me); if (!came) { came = true; people.arrive(tg) } }
+    if (m.height) up.hear(m.height)
     if ('fed' in m) { note(m.fed ? `${m.fed[0]} сыт: +${m.fed[1]}` : 'Обед ещё не готов'); if (m.fed) sound('grow'); if ($('sheet').dataset.of === 'kin') $('sheet').hidden = true }
     if (m.lab) self.told(m.lab)
     if (m.edit) edited(m.edit, me)
@@ -145,7 +148,7 @@ function mine(now) {
   // Eaten a moment ago: who did it, who goes on, and the way back while it lasts. A touch of the water is a choice too.
   if (was && me.lives > was.lives) dead()
   if (!me.fallen && $('sheet').dataset.of === 'dead') $('sheet').hidden = true
-  land.told(me, was)
+  land.told(me, was); up.sign(me); if (L) write($('dash').querySelector('canvas'), L.more.wings ? 'Полёт' : 'Бег', { size: 2 })
   // The body's sheet, while it is open, says what is true now.
   if (was && !$('sheet').hidden && $('sheet').dataset.of === 'self' && (was.rung !== me.rung || was.cells !== me.cells || was.gems !== me.gems || !was.land !== !me.land || !was.shore !== !me.shore)) { say({ lab: 1 }); self.sheet(me) }
   if (me.shore && !me.land && !kept('sea-shore')) { keep('sea-shore', 1); marvel('Суша открыта: у тебя будут ноги. Нажми на своё имя и выйди на берег') }
@@ -331,9 +334,9 @@ let press = null
 document.addEventListener('pointerdown', e => { press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), on: e.target } }, true)
 document.addEventListener('pointerup', e => {
   const p = press; press = null; if (p && p.id === e.pointerId && performance.now() - p.at < 300 && hypot(e.clientX - p.x, e.clientY - p.y) < 12 && !p.on.closest('#offer') && living.away()) return; if (!p || bare || p.id !== e.pointerId || performance.now() - p.at > 300 || hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.on.closest('button, a, .s-sheet, .s-tray, .s-editor')) return
-  for (const id of ['wonder', 'rise', 'note', 'hint', 'doom', 'show', 'pickTitle', 'want']) {
-    const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
-    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'doom') box.dataset.off = box.dataset.of; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
+  for (const id of ['wonder', 'rise', 'note', 'hint', 'doom', 'tale', 'show', 'pickTitle', 'want']) {
+    const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || up.active() && (id === 'want' || id === 'pickTitle') || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
+    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'doom' || id === 'tale') box.dataset.off = box.dataset.of; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
     return
   }
 }, true)
@@ -344,7 +347,7 @@ let second = null
 const BURNS = .42, FILLS = .11, SLIDES = 2.2, ASIDE = .86
 function burn(on) {
   // On land a tap of it is a hop, and held it is a run.
-  if (!on) { if (own.burn) { own.burn = false; say({ b: false }); if (L && performance.now() - own.lit < 230 && !own.lift) { own.fall = 8; own.lift = .01 } } return }
+  if (!on) { if (own.burn) { own.burn = false; say({ b: false }); if (L && performance.now() - own.lit < 230 && !own.lift) { own.fall = L.more.jump; own.lift = .01 } } return }
   if (!me || me.rung < 3 && !L || own.burn) return
   if ((own.nitro || 0) < .13) { buzz('light'); return }
   own.burn = true; own.lit = performance.now(); own.jolt = L ? .4 : 1; say({ b: true }); dashed = hinted >= 3 || dashed; buzz('medium'); sound('dash'); wake()
@@ -354,7 +357,7 @@ for (const up of ['pointerup', 'pointercancel', 'lostpointercapture']) $('dash')
 /** What the nitro does to the creature this frame: how well it holds the water, and the slide. */
 function nitro(dt, pace) {
   own.nitro = own.nitro ?? me.nitro ?? 0
-  if (own.burn) { own.nitro -= BURNS * dt; if (own.nitro <= 0) burn(false) } else own.nitro += (me.rung >= 7 ? 1.6 : 1) * FILLS * dt
+  const beats = L && L.more.wings && own.burn && performance.now() - own.lit > 230; if (own.burn) { own.nitro -= BURNS * (beats ? .5 : 1) * dt; if (own.nitro <= 0) burn(false) } else own.nitro += (me.rung >= 7 ? 1.6 : 1) * FILLS * dt
   if (!own.burn) own.nitro += ((me.nitro ?? 0) - own.nitro) * min(1, dt * .8)
   const fast = hypot(...own.vel), way = unit(own.want), going = unit(own.vel), aside = way[0] * going[0] + way[1] * going[1] + way[2] * going[2]
   if (nose.on && (own.burn || own.slide > 0) && hypot(...own.want) > .3 && fast > 7 && aside < ASIDE) { own.slide = min(1.6, (own.slide || 0) + dt); own.nitro += .6 * dt } else {
@@ -514,7 +517,8 @@ function camera(at, head, reach, dt) {
   const ahead = [sin(view.yaw) * cos(view.tilt), sin(view.tilt), cos(view.yaw) * cos(view.tilt)], right = [cos(view.yaw), 0, -sin(view.yaw)], up = [ahead[1] * right[2] - ahead[2] * right[1], ahead[2] * right[0] - ahead[0] * right[2], ahead[0] * right[1] - ahead[1] * right[0]]
   // While the cards are out the creature stands above them.
   view.lift += ((!$('sheet').hidden && $('sheet').dataset.of === 'self' ? -.3 : easy && me ? $('pick').hidden ? 0 : .1 : $('pick').hidden ? L ? -.12 : .1 : .2) - view.lift) * (1 - exp(-dt * 2.5))
-  const eye = plus(plus(view.on, ahead, -view.back), up, view.back * view.lift); eye[1] = max(.8, eye[1]); if (L) eye[1] = max(eye[1], land.floorAt(eye[0], eye[2]) + 1.3)
+  const eye = plus(plus(view.on, ahead, -view.back), up, view.back * view.lift); eye[1] = max(self.open() && !L ? 12 : .8, eye[1]); // over the sand while bodies are on show, or it would hide their bellies
+  if (L) eye[1] = max(eye[1], land.floorAt(eye[0], eye[2]) + 1.3)
   stage.close = view.back * .62
   // Speed is seen: the view widens, and a start or a throw shakes it a little.
   const rush = me ? own.rush || 0 : 0, jolt = me ? (own.jolt || 0) ** 2 * .22 : 0; if (jolt > .002) { eye[0] += (random() - .5) * jolt; eye[1] += (random() - .5) * jolt; eye[2] += (random() - .5) * jolt }
@@ -560,6 +564,7 @@ function frame(now) {
     if (tried) { if (took > tried * .86) { set(max(0, rung - 1)); enough = max(enough, took * 1.25) } tried = 0 } else if (took > enough && rung < RUNGS.length - 1) { tried = took; set(rung + 1) }
     frames = spent = 0
   }
+  if (up.active()) { motes.length = clouds.length = 0; return up.frame(stage, time, dt) }
   const when = (now - lag) / 125 - 2.4
   for (const c of creatures.values()) {
     if (c.gone && now - c.gone > 900) { creatures.delete(c.id); continue }
@@ -582,7 +587,7 @@ function frame(now) {
       // What else moves it there moves it here: bodies that are in the way, the round edge, the floor under a large one.
       const wide = lead.body ? lead.body.reach * lead.big : .5
       for (const c of creatures.values()) if (c !== lead && c.shown && c.body && !c.gone && c.big <= lead.big * 2) { const gap = far(c.shown, own.at), room = (c.body.reach * c.big + wide) * .55; if (gap < room && gap > .01) own.at = plus(own.at, unit(sub(own.at, c.shown)), (room - gap) * (1 - exp(-1.8 * dt))) }
-      if (world && world.wide) { const wide = L ? L.wide : world.wide, out = hypot(own.at[0], own.at[2]); if (out > wide) { own.at = [own.at[0] * wide / out, own.at[1], own.at[2] * wide / out] } }
+      if (world && world.wide) { const wide = L ? L.wide + min((own.lift || 0) * 4, 16) : world.wide, out = hypot(own.at[0], own.at[2]); if (out > wide) { own.at = [own.at[0] * wide / out, own.at[1], own.at[2] * wide / out] } }
       own.at[1] = max(min(4, wide * .45) + .5, own.at[1])
       // What the server says is where the creature was a while ago, by as much as the way there and back takes. It is
       // held against the player's own past, not its present: along a way both agree on nothing is ever pulled back.
@@ -590,7 +595,7 @@ function frame(now) {
       if (newest.t !== own.heard) { own.heard = newest.t; let best = 1e9; for (const [, at] of trail) { const d = far(at, newest.at); if (d < best) { best = d; own.err = sub(newest.at, at) } } own.off = best }
       const part = (own.err || [0, 0, 0]).map(x => x * (1 - exp(-dt * (own.off > 3 ? 5 : 2)))); own.err = sub(own.err || [0, 0, 0], part); own.at = plus(own.at, part); for (const one of trail) one[1] = plus(one[1], part)
     } else { own.trail = null; own.err = null; const there = plus(newest.at, newest.vel, .125 * min(3, max(0, (now - lag) / 125 - newest.t + .8))); own.at = mix(own.at, there, 1 - exp(-dt * 3.5)) }
-    if (L) { if (own.lift || own.fall) { own.lift = (own.lift || 0) + own.fall * dt; own.fall -= 20 * dt; if (own.lift <= 0) own.lift = own.fall = 0 } own.ride = (own.ride || L.ride) + (L.ride - (own.ride || L.ride)) * min(1, dt * 4); own.at[1] = land.floorAt(own.at[0], own.at[2]) + own.ride + (own.lift || 0); lead.lift = own.lift || 0; lead.surge = own.rush }
+    if (L) { const beats = L.more.wings && own.burn && now - own.lit > 230; if (beats) own.fall = min(4.5, (own.fall || 0) + 30 * dt); if (own.lift || own.fall) { own.lift = min(9, (own.lift || 0) + own.fall * dt); if (!beats) own.fall = max(L.more.wings ? -2.2 : -40, own.fall - 20 * dt); if (own.lift <= 0) own.lift = own.fall = 0 } own.ride = (own.ride || L.ride) + (L.ride - (own.ride || L.ride)) * min(1, dt * 4); own.at[1] = land.floorAt(own.at[0], own.at[2]) + own.ride + (own.lift || 0); lead.lift = own.lift || 0; lead.surge = own.rush }
     else own.at[1] = max(.8, min(world && world.deep ? world.deep - 1 : 1e3, own.at[1]))
     const speed = hypot(...own.vel); if (flown ? hypot(own.want[0], own.want[2]) > .15 : speed > .8) own.head = unit(mix(own.head, flown ? unit([own.want[0], own.want[1] * .6, own.want[2]]) : own.vel.map(x => x / speed), 1 - exp(-dt * (flown ? 9 : 3))))
     lead.shown = own.at
@@ -601,7 +606,7 @@ function frame(now) {
   const reach = lead.body.reach * (lead.big || 1); sight += ((L ? 75 : (me ? me.sight : 40) + reach * 3) * (stage.air.night > .5 ? .8 : 1) - sight) * min(1, dt)
   const s = world && world.show; for (const what of ['blood', 'murk']) stage.air[what] += ((air[what] ? what === 'murk' ? .92 : 1 : 0) - stage.air[what]) * min(1, dt * 1.5)
   stage.air.night += ((s && s.on && s.id === 'night' ? 1 : 0) - stage.air.night) * min(1, dt * .8)
-  if (L) { const [dark, dusk] = land.hour(); stage.air.night = dark; stage.air.blood = dusk; stage.air.murk = 0 }
+  if (L) { const [dark, dusk] = land.hour(); stage.air.night = dark; stage.air.blood = dusk; stage.air.murk = land.flooded() }
   camera(lead.shown, me ? own.head : lead.head, reach, dt); steer(now, dt)
 
   const fogged = sight * 1.5, e = stage.eye, live = []
@@ -627,7 +632,7 @@ function frame(now) {
     if (c.marks & 8 && random() < .2) spray(c.shown, 1, [.6, 1, .3], { speed: 1.5, rise: 1.5 })
     if (!b.is.cells.length) stage.spark(...b.nodes[1].p, -3.2, ...b.tint, .3 + .08 * sin(time * 4))
   }
-  stage.ghost = 0; if (L) { if (!self.open()) isle.draw(stage, time, view.back); land.air(stage, dt, time); for (const c of crumbs.values()) land.fruit(stage, c.at, .36) } else { sand(time, sight); silt.draw(stage, time, sight, world ? world.wide : 80, view.back) }
+  stage.ghost = 0; if (L) { if (!self.open()) isle.draw(stage, time, view.back); land.air(stage, dt, time); land.tale(stage, time); land.stones(stage); for (const c of crumbs.values()) land.fruit(stage, c.at, .36) } else { sand(time, sight); silt.draw(stage, time, sight, world ? world.wide : 80, view.back) }
   if (!L) for (const c of crumbs.values()) { const d = far(c.at, e); if (d > fogged) continue; const w = sin(time * 1.6 + c.n) * .16, beat = .85 + .15 * sin(time * 3 + c.n * 1.7), y = c.at[1] + w; if (c.worth > 1) { stage.spark(c.at[0], y, c.at[2], .58, 1, .5, .38, beat, .8); stage.spark(c.at[0], y, c.at[2], -1.5, 1, .4, .3, .22) } else { stage.spark(c.at[0], y, c.at[2], max(.3, d * .0085), 1, .88, .42, beat, .8); stage.spark(c.at[0], y, c.at[2], -1.15, .95, .85, .4, .2) } }
   // Smoke and sparks over the vents.
   if (!L) for (const [n, [x, z]] of (world && world.vents || []).entries()) { if (hypot(x - e[0], z - e[2]) > fogged) continue

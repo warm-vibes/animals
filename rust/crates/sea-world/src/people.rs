@@ -18,7 +18,7 @@ pub const BIG: usize = 14;
 const BEST: f32 = 60.0;
 
 /// Where a letter's button may lead, by the words of a link.
-pub const THINGS: [&str; 5] = ["me", "kin", "edit", "shop", "hall"];
+pub const THINGS: [&str; 6] = ["me", "kin", "edit", "shop", "hall", "up"];
 
 /// Something that happened to a player's own, and what may be written of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +76,7 @@ impl Sea {
         if was == name {
             return;
         }
-        let said = self.news.iter_mut().map(|(_, text)| text).chain([&mut self.wonder.1, &mut self.patron]).chain(self.mods.iter_mut().map(|m| &mut m.by)).chain(self.top.iter_mut().map(|r| &mut r.name)).chain(self.deck.said());
+        let said = self.news.iter_mut().map(|(_, text)| text).chain([&mut self.wonder.1, &mut self.patron]).chain(self.mods.iter_mut().map(|m| &mut m.by)).chain(self.top.iter_mut().map(|r| &mut r.name)).chain(self.heights.words_mut()).chain(self.deck.said());
         said.for_each(|text| renamed(text, &was, name));
         self.done.iter_mut().filter(|d| d.who == who).for_each(|d| name.clone_into(&mut d.name));
         if self.best.who == who {
@@ -194,6 +194,22 @@ impl Sea {
             let by = hunter.map_or_else(String::new, |k| if k.name.is_empty() { format!("дикий хищник ({})", stage(k.cells.len()).to_lowercase()) } else { k.name.clone() });
             say("hunter", "me", [format!("Прямо сейчас за {name} гонится {by}!"), format!("{name} удирает: рядом {by}. Подхватишь?"), format!("Тревога у гнезда! {by} охотится на {name}.")]);
         }
+        if let Some(up) = self.heights.all.get(&who) {
+            let of = |n: u8| crate::stars::star(n).name;
+            if up.world.as_ref().is_some_and(|w| w.ill() == crate::heights::Ill::Ice) {
+                say("frost", "up", ["Твой мир замерзает: лёд ползёт от полюсов. Одно касание, и станет теплее.".into(), "Холодно! Лёд твоего мира отражает солнце, и жизнь прячется. Согреешь?".into(), "Моря твоего мира встают подо льдом. Загляни, пока там ещё кто-то дышит.".into()]);
+            } else if up.world.as_ref().is_some_and(crate::heights::World::tips) {
+                say("heat", "up", ["Твой мир перегрелся: моря уходят паром. Нагони туч, это одно касание.".into(), "Жарко! В твоём мире сохнут берега. Поможешь дождём?".into(), "Лесам твоего мира нечем напиться. Загляни на минутку.".into()]);
+            }
+            if let Some(m) = up.mutants.last().filter(|m| m.at > since) {
+                let (from, organ) = (of(m.star), &m.organ);
+                say("mutant", "up", [format!("Мутант вернулся! Звезда {from} вырастила ему {organ}. Примеришь?"), format!("Со звезды {from} прилетело тело: у него {organ}. Его можно надеть."), format!("Отбор на звезде {from} закончил работу: {organ}. Тело ждёт тебя.")]);
+            }
+            if up.rooted.1 > since {
+                let on = of(up.rooted.0);
+                say("rooted", "up", [format!("Спора долетела и прижилась: на звезде {on} теперь твой род!"), format!("Звезда {on} ожила. Там твои, и они шлют ДНК."), format!("Твой род пустил корни на звезде {on}. Посмотришь, какими они стали?")]);
+            }
+        }
         if let Some(k) = family.iter().rfind(|k| k.died == 0 && k.born > since) {
             let baby = &k.name;
             say("born", "kin", [format!("Пополнение! Родился малыш {baby}. Глянь, в кого он пошёл."), format!("В роду новенький: {baby}. Он уже ищет крошки."), format!("{baby} только что появился на свет и ждёт знакомства.")]);
@@ -250,7 +266,7 @@ mod tests {
     #[test]
     fn whoever_hides_is_nowhere_in_the_sea() {
         let mut sea = sea();
-        let me = crate::power::Target { who: 7 };
+        let me = crate::power::Target { who: 7, n: 0 };
         sea.cast(crate::power::Power::Huge, me, "Меценат Вася @vasya").unwrap();
         sea.cast(crate::power::Power::Giant, me, "Меценат Вася @vasya").unwrap();
         sea.thank("Меценат Вася @vasya", "Дождь еды");

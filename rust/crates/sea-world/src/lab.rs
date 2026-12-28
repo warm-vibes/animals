@@ -56,7 +56,7 @@ impl Sea {
     }
 
     /// Puts genes on a player's creature, with every gift of the rungs their line has reached.
-    fn wear(&mut self, who: i64, id: u16, genes: Genes) {
+    pub(crate) fn wear(&mut self, who: i64, id: u16, genes: Genes) {
         let Some(rung) = self.players.get(&who).map(|p| p.rung) else { return };
         let mut luck = self.luck;
         if let Some(c) = self.all.iter_mut().find(|c| c.id == id) {

@@ -1,6 +1,7 @@
 //! The sea's own thread: eight steps a second, the frames of the areas somebody looks at, and a save every minute.
 
 use crate::hub::{Ask, Hub, Mine, Packet, unix};
+use sea_world::skins;
 use sea_world::draft;
 use sea_world::body::{Cell, Edit, Genes, build, whole};
 use sea_world::rise::{self, RUNGS, TOP};
@@ -50,7 +51,7 @@ fn answer(sea: &mut Sea, folder: &Path, ask: Ask) {
             let _ = reply.send(sea.fits(power, target));
         }
         Ask::Cast { order, power, target, by, thanks, reply } => {
-            let thanks = thanks.then(|| (by.clone(), power.words().0.to_owned()));
+            let thanks = thanks.then(|| (by.clone(), power.title(target)));
             once(sea, folder, order, thanks, reply, |sea| sea.cast(power, target, &by));
         }
         Ask::Card { id, who, strength, stars, reply } => {
@@ -62,6 +63,10 @@ fn answer(sea: &mut Sea, folder: &Path, ask: Ask) {
         Ask::Carry { order, deed, by, thanks, reply } => {
             let thanks = thanks.then(|| (by.clone(), deed.name.clone()));
             once(sea, folder, order, thanks, reply, |sea| sea.carry(&deed, &by));
+        }
+        Ask::Height { who, act, free, view, rev, reply } => {
+            sea.height(who, act, free);
+            let _ = reply.send(json!({"height": sea.height_told(who, view, rev)}).to_string());
         }
         Ask::Feed { who, reply } => {
             let _ = reply.send(sea.feed(who));
@@ -158,6 +163,9 @@ fn edit(sea: &Sea, who: i64, no: Option<&str>) -> Value {
     json!({
         "no": no, "anew": d.anew.map(|c| c.words().0), "body": body(&d.genes, &cells, &can), "was": body(&d.base, &[], &draft::shown(&d.base).2)["can"],
         "of": of, "parts": parts, "tray": tray, "cells": cells.len(), "most": sea.budget(who), "gems": p.gems, "toll": if d.anew.is_some() { 0 } else { draft::toll(&d.base, &d.genes) },
+        // What each part would bring, what is sold already, and whether there is a step to take back.
+        "sells": (0..d.genes.parts.len()).map(|n| if n == 0 { 0 } else { draft::selling(&d.genes, n, d.sold).gems - d.sold.gems }).collect::<Vec<_>>(), "sold": d.sold.gems, "back": d.steps(), "same": d.base.parts == d.genes.parts,
+        "skin": p.skin.saturating_sub(skins::FIRST), "skins": skins::SKINS.iter().enumerate().map(|(n, (name, stars))| json!([name, stars, p.skins.contains(&(n as u8 + 1))])).collect::<Vec<_>>(), "throw": sea.throw_in(who), "throws": skins::THROW,
     })
 }
 
@@ -197,9 +205,10 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
     if sea.tick % SECOND < 2 {
         value["cards"] = sea.hand(who);
     }
+    value["up"] = sea.height_sign(who);
     value["shore"] = json!(p.rung >= sea_world::land::SHORE);
     // On land the water's dangers and offers are nothing to it.
-    if let Some(land) = sea.land.told(who) {
+    if let Some(land) = sea.land_told(who) {
         (value["cruise"], value["pace"], value["flow"]) = (land["pace"].clone(), land["pace"].clone(), json!([0, 0, 0]));
         (value["danger"], value["food_ids"], value["fear_ids"], value["offer"], value["deed"]) = (Value::Null, json!([]), json!([]), json!([]), Value::Null);
         value["land"] = land;
@@ -323,7 +332,7 @@ mod tests {
         let mut sea = Sea::new(4);
         let ask = |sea: &mut Sea, folder: &Path| {
             let (reply, mut answer_) = tokio::sync::oneshot::channel();
-            answer(sea, folder, Ask::Cast { order: "a".into(), power: Power::Ocean, target: Target { who: 1 }, by: "Аня".into(), thanks: true, reply });
+            answer(sea, folder, Ask::Cast { order: "a".into(), power: Power::Ocean, target: Target { who: 1, n: 0 }, by: "Аня".into(), thanks: true, reply });
             answer_.try_recv().ok()
         };
         let (was, seen) = (sea.air.mean(), sea.wonder.0);
@@ -382,10 +391,15 @@ mod tests {
             assert_eq!(sea.find(p.creature).map(|c| (c.owner, c.rung)), Some((who, rung)));
             assert!(p.opened.is_empty() && p.plan.is_none() && p.draft.is_none(), "it knew of no editor");
             (0..200).for_each(|_| sea.step());
+            // It knew of nothing above the land, and may go there.
+            assert!(sea.heights.all.is_empty());
+            (0..2).for_each(|_| sea.height(who, sea_world::heights::Act::Rise, true));
+            assert!(sea.height_told(who, 2, 0)["world"].is_object());
             // And what this version keeps of it opens again, no rung lost.
             assert!(save(&sea, &folder));
             let again = load(&folder).unwrap();
             assert_eq!((again.tick, &again.players[&who].name, again.players[&who].rung), (sea.tick, &name, sea.players[&who].rung));
+            assert!(again.heights.all[&who].world.is_some());
             let _ = std::fs::remove_dir_all(&folder);
         }
     }

@@ -1,6 +1,7 @@
 // A creature as the page keeps it. How its cells sway is the same rule the server swims it by, told by its rhythm
 // alone; the springs that make it soft, and the organs its cells carry, are made here, and all is told to the stage
 // as spheres.
+import { UNDER } from './skins.js'
 export const KINDS = ['flesh', 'eye', 'tail', 'jaw', 'spike', 'shell', 'light', 'gland', 'belly', 'bud', 'fin', 'gas', 'grip']
 const { sin, cos, min, max, hypot, abs, random, PI } = Math
 
@@ -57,12 +58,14 @@ export class Body {
     const { nodes, right: R, up: U, head: F, big } = this, first = stage.n, ready = nodes.filter(n => n.p)
     if (!ready.length) return
     const turn = v => [R[0] * v[0] + U[0] * v[1] + F[0] * v[2], R[1] * v[0] + U[1] * v[1] + F[1] * v[2], R[2] * v[0] + U[2] * v[1] + F[2] * v[2]]
+    // What it wears; a body so far off that no pattern is seen has only the colour of it.
+    const wear = this.is.skin > 10 && this.is.skin < 19 ? this.is.skin - 10 : 0, under = UNDER[wear]
     const breath = 1 + sin(this.phase * 2 * PI) * .015 + sin(time * 2) * .012, sore = this.hurt
     for (const [i, n] of nodes.entries()) {
-      const pop = n.grown < 1 ? n.grown * (1 + sin(n.grown * PI) * .5) : 1, r = n.r * big * breath * max(.05, pop), near = n.near, kind = n.kind === 'gland' ? 5 : n.kind === 'belly' ? 7 : n.kind === 'gas' ? 8 : 0
+      const pop = n.grown < 1 ? n.grown * (1 + sin(n.grown * PI) * .5) : 1, r = n.r * big * breath * max(.05, pop), near = n.near, kind = n.kind === 'gland' ? 5 : n.kind === 'belly' ? 7 : n.kind === 'gas' ? 8 : wear ? 10 + wear : 0
       n.o = turn(n.out); n.R = r
       const j = k => near[k] === undefined || first + near[k] >= 4090 ? -1 : first + near[k]
-      const c = n.kind === 'light' ? mix(n.tone, [1, .9, .5], .5) : n.kind === 'gland' ? mix(n.tone, [.65, .95, .25], .55) : n.kind === 'bud' ? mix(n.tone, [1, .6, .75], .5) : n.kind === 'gas' ? mix(n.tone, [.85, 1, 1], .6) : n.kind === 'fin' ? mix(n.tone, this.other, .6) : n.tone
+      const c = n.kind === 'light' ? mix(n.tone, [1, .9, .5], .5) : n.kind === 'gland' ? mix(n.tone, [.65, .95, .25], .55) : n.kind === 'bud' ? mix(n.tone, [1, .6, .75], .5) : n.kind === 'gas' ? mix(n.tone, [.85, 1, 1], .6) : n.kind === 'fin' ? mix(n.tone, this.other, .6) : !under || kind < 10 || wear === 6 ? n.tone : mix(under, n.tone, .1)
       stage.add(n.p[0], n.p[1], n.p[2], r, c[0], c[1], c[2], kind, j(0), j(1), j(2), j(3), n.o[0], n.o[1], n.o[2], sore > .15 ? sore : n.side || this.side || 0)
     }
     if (fine < 1) return this.eyes(stage, first, turn, 0)

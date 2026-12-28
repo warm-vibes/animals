@@ -112,6 +112,63 @@ fn caustic(x: f32, y: f32, time: f32) -> f32 {
     (c * 0.42 - 0.32).clamp(0.0, 1.6)
 }
 
+/// How far the nearest and the next of the spots scattered through space are.
+fn spots(p: P) -> (f32, f32) {
+    let i = p.map(floor);
+    let (mut a, mut b) = (9.0_f32, 9.0_f32);
+    for x in -1..2 {
+        for y in -1..2 {
+            for z in -1..2 {
+                let g = [i[0] + x as f32, i[1] + y as f32, i[2] + z as f32];
+                let k = hash(g[0] + g[2] * 7.3, g[1] + g[2] * 3.1);
+                let o = [k, part(k * 57.31), part(k * 113.7)];
+                let d = sub([g[0] + 0.15 + o[0] * 0.7, g[1] + 0.15 + o[1] * 0.7, g[2] + 0.15 + o[2] * 0.7], p);
+                let l = dot(d, d);
+                if l < a {
+                    (b, a) = (a, l);
+                } else if l < b {
+                    b = l;
+                }
+            }
+        }
+    }
+    (a.sqrt(), b.sqrt())
+}
+
+/// The patterns of the skins, as the page's `PELT` draws them.
+fn pelt(worn: u8, p: P, own: P, up: f32, beat: f32) -> P {
+    match worn {
+        1 => {
+            let (d, _) = spots(scaled(p, 2.1));
+            let ring = smooth(0.44, 0.39, d) * smooth(0.19, 0.25, d) * smooth(0.22, 0.36, noise(p[0] * 5.0 + p[2] * 4.0, p[1] * 5.0 + p[2] * 4.0));
+            mix(mix(own, [0.7, 0.4, 0.14], smooth(0.27, 0.2, d)), [0.13, 0.06, 0.04], ring)
+        }
+        2 | 4 => {
+            let tiger = worn == 2;
+            let (often, bent) = if tiger { (7.5, 5.0) } else { (8.5, 4.0) };
+            let w = wave(p[2] * often + noise(p[0] * 2.2 + p[2], p[1] * 2.2 + p[2]) * bent + p[0].abs() * 2.0);
+            let own = if tiger { mix(own, [1.0, 0.95, 0.85], smooth(-0.2, -0.7, up)) } else { own };
+            mix(own, [0.06, 0.045, 0.05], if tiger { smooth(0.35, 0.55, w) } else { smooth(-0.05, 0.12, w) })
+        }
+        3 => {
+            let cloud = noise(p[0] * 1.7 + p[2] * 1.3, p[1] * 1.7 + p[2] * 1.3);
+            let own = mix(own, mix([0.65, 0.2, 0.8], [0.15, 0.55, 0.95], noise(p[1] * 1.4, p[2] * 1.4)), smooth(0.45, 0.85, cloud));
+            let c = p.map(|x| floor(x * 9.0));
+            if hash(c[0] + c[2] * 7.3, c[1] + c[2] * 3.1) > 0.965 { plus(own, [1.1, 1.1, 1.0], 0.6 + 0.4 * beat) } else { own }
+        }
+        5 => {
+            let (a, b) = spots(scaled(p, 1.7));
+            mix(own, [0.6, 0.3, 0.1], smooth(0.06, 0.13, b - a))
+        }
+        6 => {
+            let v = (noise(p[0] * 2.6 + p[2] * 1.9, p[1] * 2.6 + p[2] * 1.9) - 0.5).abs();
+            plus([0.05, 0.07, 0.14], own, 1.5 * smooth(0.085, 0.02, v) * (0.75 + 0.35 * beat))
+        }
+        7 => mix(own, [1.0, 0.97, 0.92], smooth(0.36, 0.3, spots(scaled(p, 2.2)).0)),
+        _ => [0.0, 2.1, 4.2].map(|k| 0.58 + 0.42 * wave(p[2] * 2.6 + p[1] * 1.4 + k)),
+    }
+}
+
 fn times(a: P, b: P) -> P {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }
@@ -216,7 +273,19 @@ impl Seen {
         let mut shine = if glance > 0.9 { let s = glance * glance; let s = s * s; let s = s * s; let s = s * s; let s = s * s; s * s } else { 0.0 };
         let tint = by.water(n[1]);
         let mut web = if self.small > 12.0 && n[1] > 0.15 { caustic(world[0] + world[1] * 0.4, world[2] + world[1] * 0.4, by.time) * n[1] } else { 0.0 };
-        let mut out = match ball.kind {
+        let (mut kind, mut base) = (ball.kind, base);
+        if kind > 9 {
+            // About its own way, so that the pattern turns with the body.
+            if self.small > 3.0 {
+                let w = ball.way;
+                let a = if w[1].abs() > 0.97 { [1.0, 0.0, 0.0] } else { unit(cross([0.0, 1.0, 0.0], w)) };
+                let q = sub(p, ball.at);
+                let shift = ball.r * 7.0 + 20.0;
+                base = pelt(kind - 10, [dot(q, a) + shift, dot(q, cross(w, a)) + shift, dot(q, w) + shift], base, n[1], wave(by.time * 3.0 + ball.r * 9.0));
+            }
+            kind = FLESH;
+        }
+        let mut out = match kind {
             FLESH => {
                 // Light goes in, and what is inside glows through it.
                 let heart = plus(ball.at, ball.way, ball.r * 0.18);

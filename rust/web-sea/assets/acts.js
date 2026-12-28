@@ -66,7 +66,7 @@ let gifts = 0
 export function given(n) { if (n === gifts) return; if (n > gifts) $('acts').classList.add('gift'); gifts = n; $('acts').dataset.gifts = n || ''; living.given(n); if (isOpen() && more()) say() }
 /** Not sold for now: measured, it was not worth its price. */
 const OFF = ['return']
-export function begin(how) { ({ menu, ask, did, shown, admin, buzz, sound, tg, note, door } = how); menu = menu.filter(it => admin || !OFF.includes(it.id)); $('acts').hidden = !menu.length; write($('acts').querySelector('canvas'), 'Силы', { size: 2 }); $('acts').onclick = () => open(living.many(true) || !living.many(false)); living.begin({ sell, admin, shown, open: id => open(true, id, true), tap: () => { buzz('light'); sound('tick') } }) }
+export function begin(how) { ({ menu, ask, did, shown, admin, buzz, sound, tg, note, door } = how); menu = menu.filter(it => it.id !== 'skin' && (admin || !OFF.includes(it.id))); $('acts').hidden = !menu.length; write($('acts').querySelector('canvas'), 'Силы', { size: 2 }); $('acts').onclick = () => open(living.many(true) || !living.many(false)); living.begin({ sell, admin, shown, open: id => open(true, id, true), tap: () => { buzz('light'); sound('tick') } }) }
 /** Opens an act by its name, as when the page itself offers it. */
 export const offer = id => { const it = menu.find(one => one.id === id); if (it) open(it.own, id) }
 /** The hand as it was left; and the card in its middle, bought another way. */

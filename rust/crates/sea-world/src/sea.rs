@@ -291,6 +291,8 @@ pub enum What {
     Joy = 13,
     Anger = 14,
     Beaten = 15,
+    Spit = 16,
+    Lull = 17,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -323,6 +325,12 @@ pub struct Player {
     pub calling: Calling,
     pub life: Life,
     pub gems: u32,
+    /// Skins that are theirs for good, the one that is worn as `Genes::skin` has it, and when chance last dealt one.
+    pub skins: Vec<u8>,
+    /// When the shield of the editor was last put up.
+    pub edited: u32,
+    pub skin: u8,
+    pub thrown: u32,
     /// Organs opened with them for good, and the body this life was planned to grow into: see `draft`.
     pub opened: Vec<Kind>,
     pub plan: Option<Genes>,
@@ -579,6 +587,9 @@ pub struct Sea {
     /// The island, and who has walked out onto it.
     #[serde(default)]
     pub land: Land,
+    /// What is above the land: see `heights`.
+    #[serde(default)]
+    pub heights: crate::heights::Heights,
     /// The best of the day, and whose line holds the record.
     #[serde(default)]
     pub best: crate::people::Best,
@@ -651,6 +662,7 @@ impl Sea {
             top: Vec::new(),
             heeded: 0,
             land: Land::default(),
+            heights: crate::heights::Heights::default(),
             best: crate::people::Best::default(),
             champion: 0,
             tree: Tree::default(),
@@ -720,7 +732,7 @@ impl Sea {
         self.all.iter().find(|c| c.id == id && id > 0).or_else(|| self.land.body(id))
     }
 
-    fn find_mut(&mut self, id: u16) -> Option<&mut Creature> {
+    pub(crate) fn find_mut(&mut self, id: u16) -> Option<&mut Creature> {
         self.all.iter_mut().find(|c| c.id == id && id > 0).or_else(|| self.land.body_mut(id))
     }
 
@@ -1471,6 +1483,7 @@ impl Sea {
         self.live();
         self.molts();
         self.land_step();
+        self.heights_step();
         if self.stock() < self.bay().crumbs && self.tick.is_multiple_of(3) && !self.has(Power::Famine) && !self.fate.coming.is_some_and(|c| c.doom == Doom::Hunger && self.tick >= c.from) {
             let more = self.laws.food + self.luck.part();
             (0..more as u8).for_each(|_| self.cloud());
@@ -1478,6 +1491,14 @@ impl Sea {
         if self.tick.is_multiple_of(3 * SECOND) {
             self.nourish();
             self.stock_prey();
+        }
+        if self.tick.is_multiple_of(SECOND) {
+            self.shield();
+            // Whoever goes on for a player wears the player's skin.
+            let here: Vec<i64> = self.players.iter().filter(|(_, p)| p.open > 0 && p.skin > 0).map(|(who, _)| *who).collect();
+            for who in here {
+                self.dyed(who, None);
+            }
         }
         if self.tick.is_multiple_of(SECOND) {
             self.near_things();

@@ -14,7 +14,7 @@ pub struct Link {
 }
 
 /// The places of the page a link may open, by the first word of each: `open` in the page's `people.js` knows them all.
-pub const PLACES: [&str; 8] = ["p", "shop", "edit", "kin", "friends", "hall", "me", "land"];
+pub const PLACES: [&str; 9] = ["p", "shop", "edit", "kin", "friends", "hall", "me", "land", "up"];
 
 fn friend(part: &str) -> Option<&str> {
     let code = part.strip_prefix("r_").or_else(|| part.strip_prefix('r'))?;

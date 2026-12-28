@@ -73,10 +73,25 @@ impl Drop for Seat {
 fn act(ask: &Value) -> Option<Act> {
     let n = || ask["n"].as_u64().and_then(|n| u8::try_from(n).ok());
     let kind = || Kind::GROWN.into_iter().find(|k| ask["kind"] == k.id());
+    // A spot of the body, in its own measure; nothing grows farther than that from the middle.
+    let spot = || {
+        let at = ask["at"].as_array().filter(|at| at.len() == 3)?;
+        let mut to = [0_i16; 3];
+        for (to, x) in to.iter_mut().zip(at) {
+            *to = (x.as_f64()?.clamp(-30.0, 30.0) * 100.0) as i16;
+        }
+        Some(to)
+    };
     Some(match ask["edit"].as_str()? {
         "open" => Act::Open(None),
         "new" => Act::Open(Some(Calling::ALL.into_iter().find(|c| ask["way"] == c.id())?)),
+        "add" if ask["at"].is_array() => Act::Put(kind()?, spot()?),
         "add" => Act::Add(kind()?),
+        "move" if ask["at"].is_array() => Act::Set(n()?, spot()?),
+        "sell" => Act::Sell(n()?),
+        "back" => Act::Back,
+        "dress" => Act::Dress(n()?),
+        "throw" => Act::Throw,
         "move" => Act::Move(n()?, Place::ALL.into_iter().find(|p| ask["to"] == p.id())?),
         "longer" => Act::Longer(n()?),
         "shorter" => Act::Shorter(n()?),
@@ -226,6 +241,15 @@ pub async fn play(app: Arc<App>, mut line: WebSocket) {
                     {
                         return;
                     }
+                } else if let Some(act) = sea_world::heights::Act::read(&ask).filter(|_| !visits) {
+                    let (reply, answer) = tokio::sync::oneshot::channel();
+                    let n = |key: &str| ask[key].as_u64().unwrap_or(0) as u32;
+                    app.hub.send(crate::hub::Ask::Height { who, act, free, view: n("at").min(3) as u8, rev: n("rev"), reply });
+                    if let Ok(Ok(words)) = tokio::time::timeout(Duration::from_secs(2), answer).await
+                        && line.send(Message::Text(words.into())).await.is_err()
+                    {
+                        return;
+                    }
                 } else if ask["feed"].is_number() {
                     let (reply, answer) = tokio::sync::oneshot::channel();
                     app.hub.send(crate::hub::Ask::Feed { who, reply });
@@ -292,7 +316,7 @@ mod tests {
 
     #[test]
     fn garbage_from_a_page_is_nothing_to_the_editor() {
-        for bad in [json!({"edit": 1}), json!({"edit": "add"}), json!({"edit": "add", "kind": "flesh"}), json!({"edit": "add", "kind": "gun"}), json!({"edit": "move", "n": 1, "to": "moon"}), json!({"edit": "drop", "n": -1}), json!({"edit": "longer", "n": 1e9}), json!({"edit": "drop", "n": 256}), json!({"edit": "new", "way": "none"}), json!({"edit": "parts", "parts": []}), json!([]), Value::Null] {
+        for bad in [json!({"edit": 1}), json!({"edit": "add"}), json!({"edit": "add", "kind": "flesh"}), json!({"edit": "add", "kind": "gun"}), json!({"edit": "move", "n": 1, "to": "moon"}), json!({"edit": "drop", "n": -1}), json!({"edit": "longer", "n": 1e9}), json!({"edit": "drop", "n": 256}), json!({"edit": "new", "way": "none"}), json!({"edit": "parts", "parts": []}), json!({"edit": "add", "kind": "tail", "at": [1, 2]}), json!({"edit": "move", "n": 1, "at": ["x", 0, 0]}), json!({"edit": "sell"}), json!([]), Value::Null] {
             assert_eq!(act(&bad), None, "{bad}");
         }
         assert_eq!(act(&json!({"edit": "move", "n": 2, "to": "front"})), Some(Act::Move(2, Place::Front)));

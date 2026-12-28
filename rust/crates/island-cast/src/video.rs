@@ -643,11 +643,13 @@ struct Below {
     film: Film,
     panels: hud::Deep,
     words: Words,
+    /// The plain letters.
+    pen: Pen,
 }
 
 impl Below {
-    fn new() -> Self {
-        Self { film: Film::new(DEEP_SIZE.0, DEEP_SIZE.1), panels: hud::Deep::default(), words: Words::default() }
+    fn new(pen: Pen) -> Self {
+        Self { film: Film::new(DEEP_SIZE.0, DEEP_SIZE.1), panels: hud::Deep::default(), words: Words::default(), pen }
     }
 
     fn take(&mut self, hub: &Hub) {
@@ -670,7 +672,7 @@ impl Below {
     }
 
     /// The whole picture of it, with its panels.
-    fn whole(&mut self, frame: &mut Frame, art: &Art, pen: &mut Pen, kit: &mut Kit, seconds: f32) {
+    fn whole(&mut self, frame: &mut Frame, pen: &mut Pen, kit: &mut Kit, seconds: f32) {
         self.size(DEEP_SIZE);
         self.film.draw(seconds);
         self.film.stage.enlarge(&mut frame.px, SIZE.0, (0, 0, SIZE.0, SIZE.1));
@@ -681,7 +683,7 @@ impl Below {
         panels.creatures = world["creatures"].as_u64().unwrap_or(0);
         panels.place = world["bay"].as_str().unwrap_or("Тёплая бухта").to_owned();
         panels.top = world["top"].as_array().map(|all| all.iter().take(3).filter_map(|one| Some((one["name"].as_str()?.to_owned(), one["kills"].as_u64().filter(|beaten| *beaten > 0)?))).collect()).unwrap_or_default();
-        hud::deep(frame, panels, &self.words, art, pen, kit);
+        hud::deep(frame, panels, &self.words, (pen, &mut self.pen), kit);
     }
 }
 
@@ -751,7 +753,14 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
     // The other world, and the island as it goes on in the window while the lagoon has the screen.
-    let (mut below, mut turn) = (Below::new(), Turn::default());
+    let plain = match art::pen() {
+        Ok(pen) => pen,
+        Err(e) => {
+            eprintln!("video: the plain letters: {e}");
+            return;
+        }
+    };
+    let (mut below, mut turn) = (Below::new(plain), Turn::default());
     let mut small = Scene::new(0);
     small.crisp = true;
     let mut pane = Frame::new(hud::WINDOW.2, hud::WINDOW.3);
@@ -801,7 +810,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
         }
         words.pass(step as f32);
         if turn.deep {
-            below.whole(&mut frame, art, pen, kit, step as f32);
+            below.whole(&mut frame, pen, kit, step as f32);
             // The island goes on in the window, at half the pace of the picture.
             if let Some(own) = reel.line.camera(reel.head).filter(|_| !away) {
                 if frames.is_multiple_of(2) {
@@ -809,8 +818,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
                     let view = View::of(at, zoom * 0.85, pane.w, pane.h);
                     small.draw(&mut pane, &reel.line, reel.head, step as f32 * 2.0, view, art, 1);
                 }
-                hud::window(&mut frame, "ОСТРОВ", art, pen, kit);
-                paste(&mut frame, &pane);
+                hud::window(&mut frame, hud::WINDOW_BELOW, &pane, "Остров", &mut below.pen, kit);
             }
         } else if camera.is_some() {
             // A cut shows a new place whole: all its ground is painted in that one frame.
@@ -830,9 +838,9 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
                 below.size((pane.w, pane.h));
                 if frames.is_multiple_of(2) {
                     below.film.draw(step as f32 * 2.0);
+                    below.film.stage.enlarge(&mut pane.px, pane.w, (0, 0, pane.w, pane.h));
                 }
-                hud::window(&mut frame, "ЛАГУНА", art, pen, kit);
-                below.film.stage.enlarge(&mut frame.px, SIZE.0, hud::WINDOW);
+                hud::window(&mut frame, hud::WINDOW, &pane, "Лагуна", &mut below.pen, kit);
             }
         } else if away {
             // Nothing of the world has come since the video began: there is only the word to show.
@@ -886,14 +894,6 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
     drop(encoder);
     let _ = singer.join();
     let _ = watcher.join();
-}
-
-/// The other world's picture, into its window.
-fn paste(frame: &mut Frame, pane: &Frame) {
-    let (left, top, w, h) = hud::WINDOW;
-    for y in 0..h {
-        frame.px[(top + y) * SIZE.0 + left..(top + y) * SIZE.0 + left + w].copy_from_slice(&pane.px[y * w..(y + 1) * w]);
-    }
 }
 
 /// Whether a view is much the one before it: the camera went, and did not leap.

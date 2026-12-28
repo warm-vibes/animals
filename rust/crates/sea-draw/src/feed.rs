@@ -33,6 +33,8 @@ pub struct Shape {
     pub line: u32,
     pub hue: u8,
     pub other: u8,
+    /// From 11 on a pattern worn over the colours.
+    pub skin: u8,
     /// 0 the wild, 1 a player's, 2 to 5 one's of a rank.
     pub whose: u8,
     pub rate: f32,
@@ -116,7 +118,7 @@ pub fn read(bytes: &[u8]) -> Option<Frame> {
         })?,
         gone: b.list(Bytes::two)?,
         shapes: b.list(|b| {
-            let (id, line, hue, other, _skin, _age, whose) = (b.two()?, b.four()?, b.one()?, b.one()?, b.one()?, b.two()?, b.one()?);
+            let (id, line, hue, other, skin, _age, whose) = (b.two()?, b.four()?, b.one()?, b.one()?, b.one()?, b.two()?, b.one()?);
             let rate = f32::from(b.one()?) / 20.0;
             let long = usize::from(b.one()?);
             let name = String::from_utf8_lossy(b.0.get(..long)?).into_owned();
@@ -130,7 +132,7 @@ pub fn read(bytes: &[u8]) -> Option<Frame> {
                     Some(Cell { kind, parent, step, at: b.place()?, r: f32::from(b.one()?) / 100.0, axis: b.way(127.0)?, flex: b.way(70.0)?, late: f32::from(b.one()?) / 40.0 })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Some(Shape { id, line, hue, other, whose, rate, name, cells })
+            Some(Shape { id, line, hue, other, skin, whose, rate, name, cells })
         })?,
         crumbs: b.list(|b| Some((b.two()?, b.place()?, b.one()?)))?,
         eaten: b.list(|b| Some((b.two()?, b.two()?)))?,
