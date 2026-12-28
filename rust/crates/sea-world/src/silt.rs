@@ -157,6 +157,11 @@ impl Sea {
                 if luck.part() < 0.12 * had {
                     up.push(c.go.at + v(luck.between(-3.0, 3.0), 3.0 + luck.part() * 4.0, luck.between(-3.0, 3.0)));
                 }
+            } else if c.able.bite > 0.0 && c.owner == 0 && c.food < c.need() * 0.5 && self.silt.mud[n] > 0.08 {
+                // A hunter that finds nobody lives thinly on what lies on the bottom, and has no young on it.
+                let much = 0.2 * self.silt.mud[n];
+                self.silt.mud[n] -= much * 0.007;
+                c.food += much;
             } else if self.silt.grown[n] > 0.06 {
                 let much = self.silt.grown[n];
                 if own > 0.5 {

@@ -44,9 +44,11 @@ pub struct Laws {
     pub sick: f32,
     /// How unlike the first of its species one must be to begin another: see `profile`.
     pub apart: f32,
-    /// Off, and a child has genes out of a pool that knows nothing of who lives and who dies: all goes on as before,
-    /// mistakes in copying too, but nothing is selected.
-    pub select: bool,
+    /// The climate: how much warmth a small body loses away from the vents; and how hard the wild bite the wild.
+    pub cold: f32,
+    pub fangs: f32,
+    /// What the toothless get out of carrion, of 1: they cannot tear it.
+    pub carrion: f32,
     /// How much barer the food is for the many of one species.
     pub bare: f32,
     /// Whether disasters come by themselves.
@@ -55,7 +57,7 @@ pub struct Laws {
 
 impl Default for Laws {
     fn default() -> Self {
-        Self { food: 1.5, mouth: 1.1, tight: 0.1, teeth: 0.15, meat: 2.0, blind: 0.25, image: 4.0, sick: 0.008, apart: 1.8, select: true, bare: 2.2, doom: true }
+        Self { food: 1.5, mouth: 1.5, tight: 0.1, teeth: 0.15, meat: 2.0, blind: 0.35, image: 4.0, sick: 0.02, apart: 1.8, cold: 0.0, fangs: 1.0, carrion: 0.4, bare: 4.0, doom: true }
     }
 }
 
@@ -105,9 +107,9 @@ pub struct Tree {
     told: u32,
     /// How many came back from memory.
     pub back: u32,
-    /// With selection off: genomes that are copied and replaced by chance alone, whoever lives or dies.
+    /// The control: see `Sea::shadow`.
     #[serde(skip)]
-    pool: Vec<Genes>,
+    pub drift: Option<(Luck, Vec<Genes>)>,
 }
 
 /// The measures by which bodies and ways of life are told apart.
@@ -157,6 +159,24 @@ impl Tree {
     #[must_use]
     pub fn get(&self, id: u16) -> Option<&Species> {
         self.species.iter().find(|s| s.id == id && id > 0)
+    }
+
+    /// One of the control is gone, whichever.
+    pub(crate) fn lost(&mut self) {
+        if let Some((luck, all)) = self.drift.as_mut().filter(|(_, all)| !all.is_empty()) {
+            all.swap_remove(luck.below(all.len()));
+        }
+    }
+
+    /// One comes into the control: a child of anybody there, or whoever came into the water from outside.
+    pub(crate) fn came(&mut self, outside: Option<&Genes>) {
+        if let Some((luck, all)) = &mut self.drift {
+            let genes = match outside {
+                None if !all.is_empty() => all[luck.below(all.len())].copied(luck).0,
+                _ => outside.cloned().unwrap_or_else(|| Genes::any(luck)),
+            };
+            all.push(genes);
+        }
     }
 
     /// Finds one just born its species, and says whether it is a new one.
@@ -231,23 +251,11 @@ impl Sea {
         self.let_in(genes);
     }
 
-    /// Switches selection off, from this moment and for whoever lives in it.
-    pub fn unselect(&mut self) {
-        self.laws.select = false;
-        self.tree.pool = self.all.iter().filter(|c| c.owner == 0 && !c.guest).map(|c| c.genes.clone()).collect();
-    }
-
-    /// Genes for a child when nothing is selected.
-    pub(crate) fn anybodys(&mut self, luck: &mut Luck) -> Genes {
-        let many = self.tree.pool.len();
-        let genes = match self.tree.pool.get(luck.below(many)) {
-            Some(g) => g.copied(luck).0,
-            None => Genes::any(luck),
-        };
-        if let Some(one) = self.tree.pool.get_mut(luck.below(many)) {
-            one.clone_from(&genes);
-        }
-        genes
+    /// Begins a control beside the water: the same genomes now, and from now on as many births, deaths and strangers
+    /// at the same moments with the same mistakes in copying, but who has a child and who dies is chance alone. What
+    /// the genes of the water do and those of the control do not, selection did.
+    pub fn shadow(&mut self, seed: u64) {
+        self.tree.drift = Some((Luck(seed), self.all.iter().filter(|c| c.owner == 0 && !c.guest).map(|c| c.genes.clone()).collect()));
     }
 
     /// The feedbacks that go by the second: sickness among those who crowd, and those who come back.

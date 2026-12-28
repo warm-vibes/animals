@@ -408,10 +408,15 @@ impl Genes {
         if luck.part() < 0.3 {
             near(luck, &mut to.bed, 0.2, 0.0, 1.0);
         }
-        // Once in a long while a way to live nobody before it had.
-        if luck.below(45) == 0 {
-            let way = &mut to.ways[1 + luck.below(4)];
-            *way = way.max(0.3);
+        // Once in a long while a way to live nobody before it had, and as often one is forgotten. Mistakes have no
+        // direction: what is long, large or many comes and goes alike, and only life says which stays.
+        match luck.below(90) {
+            0 | 1 => {
+                let way = &mut to.ways[1 + luck.below(4)];
+                *way = way.max(0.3);
+            }
+            2 | 3 => to.ways[1 + luck.below(4)] = 0.0,
+            _ => {}
         }
         let n = luck.below(to.parts.len());
         let p = &mut to.parts[n];
@@ -422,14 +427,18 @@ impl Genes {
         near(luck, &mut p.sway, 0.06, 0.0, 0.9);
         near(luck, &mut p.lag, 0.12, 0.0, 1.8);
         match luck.below(14) {
-            0 | 1 => p.long = (p.long + 1).min(16),
-            2 => p.long = p.long.saturating_sub(1).max(1),
+            0 => p.long = (p.long + 1).min(16),
+            1 => p.long = p.long.saturating_sub(1).max(1),
             3 if n > 0 => p.kind = Kind::GROWN[luck.below(12)],
-            4 | 5 => to.sprout(luck),
-            6 if n > 0 && !to.parts.iter().any(|q| usize::from(q.on) == n) => {
-                to.parts.remove(n);
-                for q in &mut to.parts {
-                    q.on -= u8::from(usize::from(q.on) > n);
+            4 => to.sprout(luck),
+            // The last of what nothing else grows on: there always is one, so that parts go as often as they come.
+            6 if to.parts.len() > 1 => {
+                let bare: Vec<usize> = (1..to.parts.len()).filter(|n| !to.parts.iter().any(|q| usize::from(q.on) == *n)).collect();
+                if let Some(n) = bare.get(luck.below(bare.len())).copied() {
+                    to.parts.remove(n);
+                    for q in &mut to.parts {
+                        q.on -= u8::from(usize::from(q.on) > n);
+                    }
                 }
             }
             _ => {}
@@ -440,6 +449,10 @@ impl Genes {
             let n = luck.below(to.parts.len());
             let p = &mut to.parts[n];
             leap = Some(match luck.below(4) {
+                0 if luck.part() < 0.5 => {
+                    p.long = (p.long / 2).max(1);
+                    "тело вдвое короче"
+                }
                 0 => {
                     p.long = (p.long * 2).min(16);
                     "тело вдвое длиннее"
@@ -448,6 +461,10 @@ impl Genes {
                     p.times = [3, 4, 5, 6, 8][luck.below(5)];
                     p.lean = p.lean.clamp(0.6, 2.5);
                     "тело лучами"
+                }
+                2 if luck.part() < 0.5 => {
+                    to.scale = (to.scale / 1.45).max(0.35);
+                    "порода карликов"
                 }
                 2 => {
                     to.scale = (to.scale * 1.45).min(1.7);

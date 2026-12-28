@@ -7,31 +7,6 @@ fn wild(sea: &Sea) -> impl Iterator<Item = &Creature> {
     sea.all.iter().filter(|c| c.owner == 0 && !c.guest)
 }
 
-fn mean(sea: &Sea, of: impl Fn(&Creature) -> f32) -> f32 {
-    wild(sea).map(of).sum::<f32>() / wild(sea).count() as f32
-}
-
-#[test]
-#[ignore = "WIP, FAILS: on its one seed the control without selection moved as far (0.29) as selection did (0.29)"]
-fn instincts_that_seek_no_food_are_bred_out_and_without_selection_they_are_not() {
-    // How hunger draws to a crumb: a weight in the genes, taken here from every other creature.
-    let hunger = |c: &Creature| c.genes.mind[1];
-    let after = |select: bool| {
-        let mut sea = Sea::new(3);
-        sea.laws.doom = false;
-        sea.all.iter_mut().step_by(2).for_each(|c| c.genes.mind.iter_mut().for_each(|w| *w = 0.0));
-        if !select {
-            sea.unselect();
-        }
-        let was = mean(&sea, hunger);
-        (0..25 * 60 * SECOND).for_each(|_| sea.step());
-        println!("selection {select}: the pull of hunger {was:.2} -> {:.2}", mean(&sea, hunger));
-        mean(&sea, hunger) - was
-    };
-    let (on, off) = (after(true), after(false));
-    assert!(on > 0.25 && off.abs() < on * 0.5, "{on} {off}");
-}
-
 #[test]
 fn a_players_line_goes_on_among_the_wild_and_is_known_by_name() {
     let mut sea = Sea::new(5);
@@ -144,43 +119,38 @@ fn a_disaster_is_told_of_before_and_a_body_decides_who_lives_through_it() {
     assert!(breath.0 > breath.1 * 1.5 && green.0 * 1.3 < green.1 && breath.1 < calm * 0.6);
 }
 
-/// The long proof: seven seas, each lived four times, with food as it is and with a third of it, with selection and
-/// without. The first two seas say which measure to look at, and the other five are the proof.
 #[test]
-#[ignore = "takes a quarter of an hour"]
-fn less_food_makes_other_creatures_only_where_there_is_selection() {
-    type Trait = (&'static str, fn(&Creature) -> f32);
-    const TRAITS: [Trait; 8] = [
-        ("cells", |c| f32::from(c.full)), ("scale", |c| c.genes.scale), ("skin", |c| c.able.skin), ("speed", |c| c.able.speed), ("teeth", |c| c.able.bite.min(1.0)), ("belly", |c| c.able.belly), ("work", |c| c.work), ("hunger", |c| c.genes.mind[1]),
-    ];
-    let run = |seed: u64, food: f32, select: bool| {
-        let mut sea = Sea::new(seed);
-        // Disasters are chance, and would only blur it.
-        sea.laws.doom = false;
-        if !select {
-            sea.unselect();
+fn a_disaster_made_far_worse_kills_the_water_and_it_begins_anew_and_a_young_player_is_not_touched() {
+    use sea_world::doom::Doom;
+    let mut sea = Sea::new(12);
+    sea.laws.doom = false;
+    (0..60 * SECOND).for_each(|_| sea.step());
+    sea.ask(Ask::Enter { who: 7, name: "Вася".into(), guest: false });
+    let before = sea.all.len();
+    sea.doom(Doom::Sour);
+    sea.fate.coming.as_mut().unwrap().hard = 2.2;
+    let (mut least, mut sad, mut mine) = (before, String::new(), sea.players[&7].creature);
+    for _ in 0..152 * SECOND {
+        if sea.struck() {
+            let c = sea.find(mine).expect("whoever has just begun does not die of a disaster");
+            assert!(c.cells.is_empty() || c.hp > 0.0);
+        } else {
+            mine = sea.players[&7].creature;
         }
-        (0..1200 * SECOND).for_each(|_| sea.step());
-        sea.laws.food *= food;
-        // The mean of the second half of what follows, looked at every ten minutes.
-        let mut sum = [0.0; 8];
-        for part in 0..8 {
-            (0..600 * SECOND).for_each(|_| sea.step());
-            if part > 3 {
-                TRAITS.iter().zip(&mut sum).for_each(|((_, of), sum)| *sum += mean(&sea, of) / 4.0);
-            }
-        }
-        println!("seed {seed} food {food} selection {select}: {sum:.2?} forms {:?} back {}", sea.forms(), sea.tree.back);
-        sum
-    };
-    let mut shift: [[Vec<f32>; 2]; 8] = Default::default();
-    for seed in 1..=7 {
-        for (n, select) in [true, false].into_iter().enumerate() {
-            let (much, little) = (run(seed, 1.0, select), run(seed, 0.33, select));
-            (0..8).for_each(|t| shift[t][n].push(little[t] - much[t]));
+        sea.step();
+        least = least.min(sea.all.len());
+        if sea.wonder.1.starts_with("Вода умерла") {
+            sad.clone_from(&sea.wonder.1);
         }
     }
-    for ((name, _), shift) in TRAITS.iter().zip(&shift) {
-        println!("{name}: with selection {:.2?}, without {:.2?}", shift[0], shift[1]);
-    }
+    println!("{before} -> {least}: {sad}");
+    assert!(least * 12 < sea.bay().crowd && sea.fate.deaths == 1);
+    assert!(sad.contains("Прощайте") && sad.contains("Скоро проснутся те, кто спал в иле") && sea.fate()["still"].as_u64().unwrap() > 0);
+    // It lies still, and then life comes back out of the memory of what lived here.
+    let back = sea.tree.back;
+    (0..20 * SECOND).for_each(|_| sea.step());
+    assert!(sea.tree.back == back, "nobody comes while it is still");
+    (0..600 * SECOND).for_each(|_| sea.step());
+    println!("ten minutes later {} creatures, {} from memory", sea.all.len(), sea.tree.back - back);
+    assert!(sea.tree.back > back + 8 && sea.all.len() * 2 > sea.bay().crowd);
 }

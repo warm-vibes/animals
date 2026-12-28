@@ -120,6 +120,9 @@ pub struct Creature {
     pub long: f32,
 }
 
+/// How many times what a child costs one of the wild gathers before it stops: who finds more has more young.
+const ENOUGH: f32 = 3.0;
+
 impl Creature {
     #[must_use]
     pub fn need(&self) -> f32 {
@@ -790,6 +793,10 @@ impl Sea {
             player.remember(Kinsman { id: c.id, parent: c.parent, name: c.nick.clone(), hue: c.genes.hue, cells: c.cells.len() as u16, born: self.tick, ..Kinsman::default() });
         }
         let id = c.id;
+        if self.tree.drift.is_some() && c.owner == 0 && !c.guest {
+            let bred = self.find(c.parent).is_some_and(|p| p.owner == 0);
+            self.tree.came(Some(&c.genes).filter(|_| !bred));
+        }
         self.all.push(c);
         id
     }
@@ -1130,6 +1137,7 @@ impl Sea {
         let far = self.all.iter().enumerate().filter(|(_, c)| c.owner == 0 && !c.guest).max_by(|a, b| lone(a.1).total_cmp(&lone(b.1)).then(b.1.dies.cmp(&a.1.dies))).map(|(n, _)| n);
         if let Some(n) = far {
             self.all.swap_remove(n);
+            self.tree.lost();
         }
     }
 
@@ -1349,9 +1357,6 @@ impl Sea {
         let (genes, leap) = p.genes.copied(&mut luck);
         let mut c = Creature { owner: p.owner, line: p.line, name: p.name.clone(), parent, species: p.species, blood: p.blood, age: p.age.saturating_add(1), genes, go: Motion { at, turn: p.go.turn, ..Motion::default() }, safe: if p.owner == 0 { 40 } else { 45 * SECOND as u16 }, ..Creature::default() };
         let cells = (p.cells.len() / 2).max(1);
-        if !self.laws.select && c.owner == 0 {
-            c.genes = self.anybodys(&mut luck);
-        }
         self.luck = luck;
         c.raised(cells);
         let id = self.born(c);
@@ -1849,7 +1854,7 @@ impl Sea {
             let (id, mut got, mut meat) = (c.id, 0.0, 0.0);
             // The wild stop at enough: what they leave is there for the rest. A player never does: it is what they climb by.
             let led = c.rung > 0;
-            let full = !led && c.food > c.need() * if c.owner == 0 { 1.1 } else { 2.0 };
+            let full = !led && c.food > c.need() * if c.owner == 0 { ENOUGH } else { 2.0 };
             if full {
                 continue;
             }
@@ -1865,7 +1870,7 @@ impl Sea {
             });
             if got > 0.0 {
                 let breath = c.genes.ways[2] * (oxygen * 3.0).min(1.0);
-                c.earn(Way::Hunt, meat * value);
+                c.earn(Way::Hunt, meat * value * if c.owner == 0 && c.able.bite <= 0.0 { self.laws.carrion } else { 1.0 });
                 c.earn(if breath > 0.3 { Way::Breath } else { Way::Ferment }, (got - meat) * value * sieve);
                 if led {
                     c.food = c.food.min(c.need() * 2.0);
@@ -1942,6 +1947,7 @@ impl Sea {
             let thorn = near(Kind::Spike, 2.6) * 1.6;
             let gland = |back: bool| b.cells.iter().any(|g| g.kind == Kind::Gland && (g.axis.z < -0.4) == back && g.axis.z <= 0.4);
             let (ink, glue) = ((b.rung >= rise::VENOM || gland(true)) && b.ink == 0, gland(false));
+            let harm = if a.owner == 0 && b.owner == 0 && !a.guest { harm * self.laws.fangs } else { harm };
             let harm = if b.rung >= rise::SHELL { harm * 0.5 } else { harm };
             let harm = if b.rung > 0 && a.rung == 0 && !a.guest { (harm * 2.0).clamp(b.able.life * self.fangs.least, b.able.life * self.fangs.most) } else { harm };
             // A giant feels only the largest; and the largest swallow the small whole.
@@ -1997,7 +2003,6 @@ impl Sea {
     /// Hunger, healing, growth, births, and the end.
     fn live(&mut self) {
         let mut dead: Vec<u16> = Vec::new();
-        let mut births: Vec<u16> = Vec::new();
         let wide = self.bay().cells;
         for p in self.players.values_mut().filter(|p| p.open > 0) {
             p.played += 1;
@@ -2012,6 +2017,7 @@ impl Sea {
         let room = if struck { 0 } else { self.bay().crowd.saturating_sub(self.all.len()) };
         // The fuller the water, the dearer life is in it, to everybody alike.
         let dear = self.laws.tight * (self.all.len() as f32 / self.bay().crowd as f32).powi(2);
+        let (cold, mut ripe) = (self.laws.cold, Vec::<(f32, u16)>::new());
         let mut strays: Vec<u16> = Vec::new();
         // The green stand in each other's light.
         let shade = 1.0 / 2.5f32.mul_add(self.living.ways[1] as f32 / self.all.len().max(1) as f32, 1.0);
@@ -2020,7 +2026,7 @@ impl Sea {
             let (at, ways) = (c.go.at, c.genes.ways);
             let gains = income(&ways, c.able.skin, light(at, bay, night) * shade, heat(at, &vents), c.green);
             for (way, gain) in Way::ALL.into_iter().zip(gains) {
-                if gain > 0.0 && c.food < c.need() * 1.5 {
+                if gain > 0.0 && c.food < c.need() * if c.owner == 0 { ENOUGH } else { 1.5 } {
                     c.earn(way, gain * DT * if c.owner == 0 { 1.0 } else { 0.5 });
                 }
             }
@@ -2039,7 +2045,9 @@ impl Sea {
             if c.owner == 0 && !c.guest {
                 // Oxygen is poison to those who have not learnt to breathe it.
                 let sour = 1.2f32.mul_add(self.air.at(at, bay) * (1.0 - ways[2]), 1.0);
-                c.food -= (keep(&ways, c.cells.len(), c.work) * sour + dear) * DT;
+                // The small lose their warmth sooner than the large.
+                let chill = if cold > 0.0 { cold * 12.0 / (4.0 + c.cells.len() as f32) * (1.0 - heat(at, &vents)) } else { 0.0 };
+                c.food -= (keep(&ways, c.cells.len(), c.work) * sour + dear + chill) * DT;
                 if c.food < 0.0 {
                     c.food = 0.0;
                     c.hp -= 0.5 * DT;
@@ -2095,9 +2103,8 @@ impl Sea {
                     }
                 }
             } else if c.owner == 0 {
-                if room > births.len() {
-                    c.food = 0.0;
-                    births.push(c.id);
+                if room > 0 {
+                    ripe.push((c.food / c.need(), c.id));
                 }
             } else if !struck {
                 // The young of a player's line, and one left to itself, have young that go to the wild. They always find
@@ -2108,7 +2115,12 @@ impl Sea {
                 c.food = c.need();
             }
         }
-        for parent in births {
+        // Room is given to those who have gathered the most, whoever they are.
+        ripe.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, parent) in ripe.into_iter().take(room) {
+            if let Some(c) = self.find_mut(parent) {
+                c.food -= c.need();
+            }
             let buds = self.find(parent).map_or(0, |c| c.able.buds as usize).min(3);
             self.child(parent);
             // A bud is a chance of one more and no certainty.
@@ -2141,6 +2153,9 @@ impl Sea {
     fn die(&mut self, id: u16) {
         let Some(n) = self.all.iter().position(|c| c.id == id) else { return };
         let c = self.all.swap_remove(n);
+        if c.owner == 0 && !c.guest {
+            self.tree.lost();
+        }
         self.flashes.push(Flash { what: What::Death, at: c.go.at, a: id, b: c.bitten });
         // What is not eaten of it falls.
         self.silt.feed(c.go.at, 0.02 + 0.012 * c.cells.len() as f32);
