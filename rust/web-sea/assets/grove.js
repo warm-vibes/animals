@@ -16,7 +16,7 @@ export function grove(tree, fate, close) {
   }
   for (const k of kinds) if (!has(k[3])) row(k, 0)
   for (const k of kinds) row(k, 0)
-  const blood = tree.blood.map(([who, of, hunt]) => el('p', '', `Потомки рода ${who}: ${of}% диких${hunt ? `, ${hunt}% хищников` : ''}`))
+  const blood = tree.blood.filter(b => b[1] || b[2]).map(([who, of, hunt]) => el('p', '', `Потомки рода ${who}: ${of}% диких${hunt ? `, ${hunt}% хищников` : ''}`))
   const organs = tree.organs.filter(o => o[2]).map(([organ, when, who, whose, gone]) => { const li = el('li', gone ? 'gone' : ''); li.append(el('i'), el('b', '', organ[0].toUpperCase() + organ.slice(1)), el('em'), el('small', '', `первыми отрастили ${who}${whose ? `, из рода ${whose}` : ''}, ${ago(when)}`)); return li })
   const grown = el('ul', 'g-kinds'); grown.append(...organs)
   const hours = el('ul', 'g-kinds'); hours.append(...(fate ? fate.hour : []).map(([name, chance, who]) => { const li = el('li'); li.append(el('i'), el('b', '', name), el('em', '', `${chance}%`), el('small', '', who)); return li }))
