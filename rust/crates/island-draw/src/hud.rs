@@ -602,9 +602,8 @@ pub fn draw(frame: &mut Frame, view: View, line: &Timeline, art: &Art, words: &W
         }
         return;
     }
-    if line.bout.is_none() {
-        desk.top(line);
-    }
+    // How the world fares is told through a chase as well: its own panels stand at the foot.
+    desk.top(line);
     // In a bout its moves stand where the faces do.
     if line.bout.is_none() {
         desk.faces(words);
