@@ -13,33 +13,33 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Seconds from one bout's beginning to the next's, before the first of a world, and before another try when there is
 /// no one to be in one.
-const EVERY: f64 = 480.0;
+const EVERY: f64 = 240.0;
 const FIRST: f64 = 75.0;
 const AGAIN: f64 = 5.0;
 /// Seconds of its three phases.
-pub const OMEN: f64 = 45.0;
-pub const STRUGGLE: f64 = 150.0;
-pub const OUTCOME: f64 = 12.0;
+pub const OMEN: f64 = 18.0;
+pub const STRUGGLE: f64 = 50.0;
+pub const OUTCOME: f64 = 9.0;
 /// The last seconds of the struggle: the world goes slowly and a push counts for two.
-pub const LAST: f64 = 15.0;
+pub const LAST: f64 = 10.0;
 const SLOW: f32 = 0.45;
 /// Seconds between two free pushes of one person.
-pub const PUSH_EVERY: f64 = 3.0;
+pub const PUSH_EVERY: f64 = 2.0;
 /// What a free push moves the rope by, of the 1 from its middle to an end, while few pull; the more there are, the less
 /// each of them does, so that a crowd is not over in a second. And what a Star moves it by, however many there are.
 const PUSH: f32 = 0.035;
 const FEW: f32 = 3.0;
 const PER_STAR: f32 = 0.004;
 /// A side no one has pulled for so long is pulled for by nature: a little of itself, and in answer to the other.
-const ALONE: f64 = 20.0;
-const NATURE_PULLS: f32 = 0.003;
+const ALONE: f64 = 7.0;
+const NATURE_PULLS: f32 = 0.008;
 const NATURE_ANSWERS: f32 = 0.05;
 /// The most people one bout remembers: past it a new one is not heard, and the world stays its size.
 const PEOPLE: usize = 20_000;
 /// With fewer of its kind than this, or no other of its sex, an animal that loses is spared.
 const KIND_AT_LEAST: usize = 5;
 /// How far off a hunter may be to come for it.
-const REACH: f32 = 2600.0;
+const REACH: f32 = 1500.0;
 const PACK: usize = 4;
 /// The last heroes, who are let be.
 const RESTS: usize = 6;
@@ -186,6 +186,12 @@ impl Bouts {
 }
 
 impl Bout {
+    /// How sure the end is, where the rope lies: near the middle anyone's, but who has clearly pulled it over has all
+    /// but won (0.6 of the rope is 0.85, 0.65 is 0.93). Else the best pull would be lost to a throw.
+    fn sure(&self) -> f32 {
+        (1.0 / (1.0 + (-17.3 * (self.chance() - 0.5)).exp())).clamp(0.02, 0.98)
+    }
+
     fn chance(&self) -> f32 {
         (0.5 + 0.45 * self.pull).clamp(0.05, 0.95)
     }
@@ -416,7 +422,7 @@ impl World {
 
     /// The rope as it lies, and chance; then it is done.
     fn bout_ends(&mut self, bout: &mut Bout) {
-        bout.lives = self.rng.chance(bout.chance());
+        bout.lives = self.rng.chance(bout.sure());
         let same = || self.animals.iter().filter(|a| a.kind == bout.kind && a.health > 0.0);
         let spared = !bout.lives && (same().count() < KIND_AT_LEAST || same().filter(|a| a.female == bout.female && a.grown()).count() < 2);
         let side = &bout.sides[usize::from(!bout.lives)];
@@ -638,17 +644,17 @@ mod tests {
     fn the_first_comes_within_two_minutes_and_one_always_ends_and_another_comes() {
         for seed in [7, 300] {
             let mut world = World::new(seed, 1);
-            live(&mut world, 119.0);
+            live(&mut world, FIRST + OMEN - 1.0);
             let first = world.bouts.on.as_ref().map(|bout| bout.n);
             assert_eq!(first, Some(1), "seed {seed}");
-            live(&mut world, 60.0);
+            live(&mut world, 26.0);
             assert_eq!(world.bouts.on.as_ref().map(|bout| bout.phase), Some(Phase::Struggle));
             let bout = world.bouts.on.clone().expect("a bout");
             for id in &bout.foes {
                 let foe = world.animals.iter().find(|a| a.id == *id).expect("a hunter");
                 assert!(foe.at.distance(bout.at) < 900.0, "seed {seed}: it is beside its prey by now");
             }
-            live(&mut world, OMEN + STRUGGLE + OUTCOME - 60.0);
+            live(&mut world, STRUGGLE + OUTCOME - 20.0);
             assert!(world.bouts.on.is_none() && world.bouts.next_in() > 60.0, "seed {seed}");
             live(&mut world, EVERY);
             assert_eq!(world.bouts.count, 2);

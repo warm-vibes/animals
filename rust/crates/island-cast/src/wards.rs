@@ -72,6 +72,10 @@ pub struct Wards {
     own: HashMap<i64, Tale>,
     /// Those whose tale has changed since the book last took it.
     fresh: HashSet<i64>,
+    /// Each viewer's living animal as their page is told of it, made anew every second; and how the one before it
+    /// ended, till the server is started again.
+    told: HashMap<i64, serde_json::Value>,
+    passed: HashMap<i64, String>,
 }
 
 /// The viewers an animal is under the care of, those of them that Telegram knows: where few are free, one animal may
@@ -81,6 +85,16 @@ fn viewers_of(a: &Animal) -> impl Iterator<Item = i64> {
 }
 
 impl Wards {
+    /// A viewer's own animal for their page; nothing when they have none. `passed` is how the last one ended, which
+    /// is told even when no other has come after it.
+    pub fn mine(&self, viewer: i64) -> serde_json::Value {
+        match (self.told.get(&viewer), self.passed.get(&viewer)) {
+            (Some(told), _) => told.clone(),
+            (None, Some(passed)) => serde_json::json!({ "passed": passed }),
+            (None, None) => serde_json::Value::Null,
+        }
+    }
+
     /// What threatens a viewer's animal just now, in words for them alone.
     pub fn danger(&self, viewer: i64) -> Option<String> {
         let tale = self.own.get(&viewer).filter(|tale| tale.alive)?;
@@ -94,7 +108,7 @@ impl Wards {
     /// As the book kept them: animals alive when the last server ended.
     #[must_use]
     pub fn from(own: HashMap<i64, Tale>) -> Self {
-        Self { own, fresh: HashSet::new() }
+        Self { own, ..Self::default() }
     }
 
     #[must_use]
@@ -110,7 +124,7 @@ impl Wards {
 
     /// The tales that changed, taken once; `keep` gives them back when the book did not take them.
     pub fn changed(&mut self) -> Vec<(i64, Tale)> {
-        let Self { own, fresh } = self;
+        let Self { own, fresh, .. } = self;
         fresh.drain().filter_map(|uid| Some((uid, own.get(&uid)?.clone()))).collect()
     }
 
@@ -135,7 +149,7 @@ impl Wards {
     }
 
     fn hear(&mut self, world: &World, event: &Event, now: u64) {
-        let mut changed = Vec::new();
+        let (mut changed, mut ended) = (Vec::new(), Vec::new());
         match event {
             Event::Adopted { id, .. } => {
                 let Some(a) = world.animals.iter().find(|a| a.id == *id) else { return };
@@ -159,17 +173,26 @@ impl Wards {
                 for (uid, tale) in self.whose(world, *id) {
                     (tale.alive, tale.cause) = (false, Some(*cause));
                     tale.moment = Some((now, crate::push::end_of(tale)));
+                    ended.push((uid, crate::push::end_of(tale)));
                     changed.push(uid);
                 }
             }
             _ => {}
         }
         self.fresh.extend(changed);
+        self.passed.extend(ended);
     }
 
     fn look(&mut self, world: &World, now: u64) {
         let living: HashMap<i64, &Animal> = world.animals.iter().flat_map(|a| viewers_of(a).map(move |uid| (uid, a))).collect();
+        self.told.clear();
         for (&uid, &a) in &living {
+            let line = world.lines.get(&format!("tg:{uid}"));
+            self.told.insert(uid, serde_json::json!({
+                "id": a.id, "name": a.name(), "kind": a.kind.index(), "at": [a.at.x.round(), a.at.y.round()],
+                "generation": line.map_or(1, |line| line.generation), "last": line.map_or_else(Vec::new, |line| line.told()).join(". "),
+                "passed": self.passed.get(&uid),
+            }));
             match self.own.get_mut(&uid) {
                 Some(tale) if tale.id == a.id && tale.world == world.number => {
                     let was_sick = tale.sick;

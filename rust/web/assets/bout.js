@@ -7,7 +7,7 @@ import { sprite, write } from './pixel.js'
 import { play } from './sound.js'
 import { ask, buzz } from './tg.js'
 
-const OMEN = 1, STRUGGLE = 2, OUTCOME = 3, REST = 3000 // between two pushes, as the server has it
+const OMEN = 1, STRUGGLE = 2, OUTCOME = 3, REST = 2000 // between two pushes, as the server has it
 const box = $('bout'), good = $('pushGood'), ill = $('pushIll')
 let bout = null, key = '', guessed = null, rested = 0, asking = false
 
@@ -22,7 +22,7 @@ function show(b, next) {
     return
   }
   if (!was || was.n !== b.n) begin(b)
-  const last = b.phase === STRUGGLE && b.left <= 15
+  const last = b.phase === STRUGGLE && b.left <= 10
   document.body.classList.toggle('last', last)
   write($('boutClock'), b.phase === OUTCOME ? '' : clock(Math.ceil(b.left)), { size: 2, colour: last ? 'red' : 'gold' })
   // What is drawn anew only when it has changed: a frame comes sixty times a second.
@@ -36,7 +36,7 @@ function show(b, next) {
   const line = $('boutLine')
   if (b.phase === OMEN) line.textContent = b.line
   else if (b.phase === STRUGGLE) line.textContent = b.push ? `${short(b.push[0])} ${b.push[1] ? 'спасает' : 'жжёт'}` : `${b.threat} против: ${b.name}`
-  else line.textContent = `Решающая рука: ${b.decided}`
+  else line.textContent = b.decided === 'Природа' ? 'Так решила природа' : `Решающая рука: ${b.decided}`
   line.classList.toggle('ill', b.phase === STRUGGLE && !!b.push && !b.push[1])
   const said = b.phase === OMEN ? b.guessed : b.people
   $('manyGood').textContent = said[0] || ''; $('manyIll').textContent = said[1] || ''
@@ -55,14 +55,15 @@ function begin(b) {
 function turn(b) {
   const omen = b.phase === OMEN, over = b.phase === OUTCOME
   box.dataset.phase = b.phase
-  $('boutName').textContent = over ? b.title : b.name; box.classList.toggle('lost', over && !b.lives)
+  $('boutName').textContent = over ? b.title : b.name; box.classList.toggle('fell', over && !b.lives)
   write($('pushGoodWord'), omen ? 'Выживет' : 'Спаси', { size: omen ? 2 : 3 }); write($('pushIllWord'), omen ? 'Погибнет' : 'Сожги', { size: omen ? 2 : 3 })
-  $('boutActs').hidden = over; $('boutRight').hidden = !over
+  $('boutActs').hidden = over; $('boutRight').hidden = true; $('boutHow').hidden = over
   mark()
   $('boutHow').textContent = omen ? 'Угадай исход. Это бесплатно' : b.phase === STRUGGLE ? 'Тяни канат даром. Сила тянет крепче' : ''
   if (!over) return
   const mine = guessed === null ? '' : guessed === b.lives ? 'Ты угадал исход! ' : 'В этот раз не угадал. '
-  $('boutRight').textContent = `${mine}${b.right ? `Угадали: ${b.right}` : ''}`.trim() || 'Никто не загадывал'
+  const right = `${mine}${b.right ? `Угадали: ${b.right}` : ''}`.trim()
+  $('boutRight').textContent = right; $('boutRight').hidden = !right
   play(b.lives ? 'good' : 'bad'); buzz(b.lives ? 'ok' : 'bad'); burst($('boutFace'), b.lives, 20)
 }
 function mark() { const omen = bout.phase === OMEN; good.classList.toggle('chosen', omen && guessed === true); ill.classList.toggle('chosen', omen && guessed === false) }

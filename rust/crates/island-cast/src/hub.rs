@@ -45,7 +45,8 @@ pub enum Ask {
     /// A free push of the rope in a bout, for its hero's life or against it; and a guess whether it lives.
     Tug { viewer: String, shown: String, saves: bool, reply: oneshot::Sender<Pushed> },
     Guess { viewer: String, shown: String, lives: bool, reply: oneshot::Sender<bool> },
-    Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
+    /// To take an animal; with `swap`, in place of the one the viewer has.
+    Adopt { viewer: String, shown: String, id: u32, swap: bool, reply: oneshot::Sender<bool> },
     /// A viewer is here: their line does not sleep, or wakes.
     Here { viewer: String },
     /// The life of one animal, living or lately dead.

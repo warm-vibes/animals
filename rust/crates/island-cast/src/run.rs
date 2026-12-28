@@ -400,7 +400,11 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
         Ask::Guess { viewer, shown, lives, reply } => {
             let _ = reply.send(world.guess(&viewer, &shown, lives));
         }
-        Ask::Adopt { viewer, shown, id, reply } => {
+        Ask::Adopt { viewer, shown, id, swap, reply } => {
+            // The old one is let go only for one that can be taken.
+            if swap && world.animals.iter().any(|a| a.id == id && world.may_take(a) && a.ward.as_ref().is_none_or(|(key, _)| *key != viewer)) {
+                world.release(&viewer);
+            }
             let taken = world.adopt(&viewer, &shown, id);
             if taken {
                 // A viewer told the animal is theirs finds it theirs after a restart too.
@@ -602,7 +606,7 @@ mod tests {
         // An animal kept has its keeper on its card and its life told to whoever asks.
         let id = world.animals[0].id;
         let (reply, mut heard) = oneshot::channel();
-        answer(&mut world, &director, &data, Ask::Adopt { viewer: "tg:1".to_owned(), shown: "Аня".to_owned(), id, reply });
+        answer(&mut world, &director, &data, Ask::Adopt { viewer: "tg:1".to_owned(), shown: "Аня".to_owned(), id, swap: false, reply });
         assert_eq!(heard.try_recv(), Ok(true));
         let (reply, mut heard) = oneshot::channel();
         answer(&mut world, &director, &data, Ask::Life { id, reply });

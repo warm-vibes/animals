@@ -80,7 +80,7 @@ fn bout(frame: &mut Frame, bout: &Bout, art: &Art, pen: &mut Pen, s: f32) {
     let (wide, px) = ((860.0 * s).min(w - 32.0 * s), |v: f32| (v * s) as i32);
     let left = (w - wide) / 2.0;
     let size = |v: f32| (v * s) as u32;
-    let last = bout.phase == STRUGGLE && bout.left <= 15.0;
+    let last = bout.phase == STRUGGLE && bout.left <= 10.0;
     let ground = if last { [92, 14, 8, 225] } else { [20, 14, 10, 215] };
     frame.rect(left as i32, px(10.0), wide as i32, px(146.0), ground);
     if let Some(picture) = art.animals.get(usize::from(bout.kind)) {
