@@ -30,6 +30,8 @@
 use crate::art;
 use crate::hub::Hub;
 use island_core::feed::{Said, HEARD};
+use island_core::Vec2;
+use island_draw::ground::Paint;
 use island_draw::hear::Listener;
 use island_draw::hud::{self, Words};
 use island_draw::opening;
@@ -51,6 +53,8 @@ const SIZE: (usize, usize) = (1280, 720);
 const RATE: u32 = 25;
 /// The ground's tiles painted in a frame, while the camera goes about.
 const TILES: usize = 3;
+/// And of the ground it is about to leap to.
+const AHEAD: usize = 2;
 /// How far behind the newest of the feed the picture runs, in seconds.
 const BEHIND: f64 = 3.0;
 /// The stretches of the feed a new video begins from: the newest six seconds, enough to stand `BEHIND` the
@@ -678,6 +682,14 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
             // A cut shows a new place whole: all its ground is painted in that one frame.
             let tiles = if before.is_some_and(|before| near(before, view)) { TILES } else { usize::MAX };
             before = Some(view);
+            // Where the camera will leap to is known seconds before: its ground is painted a little a frame till then.
+            if let Some(next) = reel.line.looks.iter().find(|look| look.at > reel.head && look.shot.cut) {
+                let there = View::of(Vec2::new(next.shot.x, next.shot.y), next.shot.zoom, SIZE.0, SIZE.1);
+                let paint = Paint::new(&reel.line.fields, &reel.line.hexes, &reel.line.sky, reel.head);
+                if scene.ground.seed() == reel.line.seed {
+                    scene.ground.prepare(SIZE, there, &paint, AHEAD);
+                }
+            }
             let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, tiles);
             hud::draw(&mut frame, view, &reel.line, art, &words, &drawn.labels, pen, kit);
         } else if away {

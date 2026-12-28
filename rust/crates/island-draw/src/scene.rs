@@ -19,6 +19,8 @@ const ART: f32 = 3.0;
 const BODY: f32 = 46.0;
 const ROOM: f32 = 96.0;
 const ASIDE: f32 = 90.0;
+/// So many nearer than half a body, and before it in the heap, and one is not to be seen for them: it is not drawn.
+const HIDDEN: usize = 5;
 const SIDE: usize = 32;
 /// Farther than this between two looks an animal did not walk.
 const LEAP: f32 = 300.0;
@@ -289,7 +291,7 @@ impl Scene {
                 }
             }
         }
-        let mut near = if far { Vec::new() } else { self.animals(line, head, seconds) };
+        let mut near = if far { Vec::new() } else { self.animals(line, head, seconds, |at| inside(at, 420.0)) };
         near.retain(|(_, at, _)| inside(*at, 160.0));
         self.part(&mut near, line, seconds);
         for (id, at, moving) in near {
@@ -514,11 +516,12 @@ impl Scene {
     }
 
     /// Where each animal is at `head`, and how it moves: eased between looks, its legs by the ground it covers.
-    fn animals(&mut self, line: &Timeline, head: f64, seconds: f32) -> Vec<(u32, Vec2, Moving)> {
+    fn animals(&mut self, line: &Timeline, head: f64, seconds: f32, close: impl Fn(Vec2) -> bool) -> Vec<(u32, Vec2, Moving)> {
         let Some(([p, a, b, n], t)) = line.about(head) else { return Vec::new() };
         let gap = ((b.at - a.at) as f32).max(0.01);
         let mut out = Vec::with_capacity(b.animals.len());
-        for (&id, &to) in &b.animals {
+        // Whoever is far out of the picture is not reckoned: in a full world that is nearly everyone.
+        for (&id, &to) in b.animals.iter().filter(|(_, to)| close(to.at)) {
             let from = *a.animals.get(&id).unwrap_or(&to);
             let before = *p.animals.get(&id).unwrap_or(&from);
             let after = *n.animals.get(&id).unwrap_or(&to);
@@ -558,7 +561,7 @@ impl Scene {
 
     /// Makes room among those the picture would lay on each other: each is drawn a little aside of its place, away from
     /// whoever is nearer than a body's length, and comes back to it when they part. The world knows nothing of it.
-    fn part(&mut self, near: &mut [(u32, Vec2, Moving)], line: &Timeline, seconds: f32) {
+    fn part(&mut self, near: &mut Vec<(u32, Vec2, Moving)>, line: &Timeline, seconds: f32) {
         let body = |id: u32| line.who.get(&id).and_then(|card| Kind::of(usize::from(card.kind)).map(|kind| BODY * kind.life().scale * f32::from(card.size) / 100.0)).unwrap_or(BODY);
         let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
         let cell = |p: Vec2| ((p.x / ROOM).floor() as i32, (p.y / ROOM).floor() as i32);
@@ -567,25 +570,31 @@ impl Scene {
             cells.entry(cell(*at)).or_default().push(n);
         }
         let ease = (seconds * 4.0).min(0.5);
+        let mut hidden: Vec<u32> = Vec::new();
         for (n, (id, at, _)) in near.iter_mut().enumerate() {
             let (here, own) = drawn[n];
             let (x, y) = cell(here);
-            let mut push = Vec2::ZERO;
+            let (mut push, mut before) = (Vec2::ZERO, 0);
             for other in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))).filter_map(|cell| cells.get(&cell)).flatten().filter(|other| **other != n) {
                 let (there, theirs) = drawn[*other];
                 let (from, room) = (here - there, (own + theirs) / 2.0);
                 let far = from.length();
+                before += usize::from(far < room * 0.5 && there.y >= here.y);
                 if far < room {
                     // Two on one spot part each its own way.
                     let way = if far > 0.5 { from / far } else { Vec2::from_angle(*id as f32 * 2.4) };
                     push += way * (room - far) * 0.5;
                 }
             }
+            if before >= HIDDEN && !line.who.get(id).is_some_and(|card| card.noted || !card.ward.is_empty()) && line.follow != Some(*id) {
+                hidden.push(*id);
+            }
             let Some(gait) = self.gaits.get_mut(id) else { continue };
             gait.aside += if push == Vec2::ZERO { -gait.aside * ease * 0.3 } else { push.clamp_length_max(24.0) * ease };
             gait.aside = gait.aside.clamp_length_max(ASIDE);
             *at += gait.aside;
         }
+        near.retain(|(id, ..)| !hidden.contains(id));
     }
 }
 

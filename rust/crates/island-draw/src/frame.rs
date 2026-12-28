@@ -158,9 +158,7 @@ impl Frame {
             return;
         }
         for p in &mut self.px {
-            for c in 0..3 {
-                p[c] = ((u32::from(p[c]) * by[c]) >> 8) as u8;
-            }
+            *p = [((u32::from(p[0]) * by[0]) >> 8) as u8, ((u32::from(p[1]) * by[1]) >> 8) as u8, ((u32::from(p[2]) * by[2]) >> 8) as u8, p[3]];
         }
     }
 
@@ -168,9 +166,26 @@ impl Frame {
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
         let bound = |v: i32, end: usize| (v.max(0) as usize).min(end);
         let (x0, x1) = (bound(x, self.w), bound(x + w, self.w));
+        if x0 >= x1 || color[3] == 0 {
+            return;
+        }
+        // The same as `over`, with all that is the same for every pixel worked out once: whole bands of the frame are
+        // shaded so, and the plain sums are done many at a time.
+        let (own, under) = (u32::from(color[3]), 255 - u32::from(color[3]));
+        let add = [0, 1, 2].map(|c| u32::from(color[c]) * own + 127);
         for row in bound(y, self.h)..bound(y + h, self.h) {
-            for p in &mut self.px[row * self.w + x0..row * self.w + x1] {
-                over(p, color, 255);
+            let line = &mut self.px[row * self.w + x0..row * self.w + x1];
+            if own == 255 {
+                line.fill(color);
+                continue;
+            }
+            for p in line {
+                // A division by 255 of what is under 65536.
+                let mixed = |c: usize| {
+                    let sum = u32::from(p[c]) * under + add[c] + 1;
+                    ((sum + (sum >> 8)) >> 8) as u8
+                };
+                *p = [mixed(0), mixed(1), mixed(2), p[3]];
             }
         }
     }
@@ -197,6 +212,21 @@ mod tests {
         assert_eq!(frame.px[..4], [[255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]]);
         assert_eq!(frame.px[4], [255, 0, 0, 255]);
         assert!(Picture::new(2, 2, &[0; 4]).is_none());
+    }
+
+    #[test]
+    fn a_box_is_laid_as_a_picture_of_its_colour_would_be() {
+        for alpha in [1, 60, 128, 200, 254, 255] {
+            let color = [200, 30, 90, alpha];
+            let mut frame = Frame::new(256, 1);
+            for (n, p) in frame.px.iter_mut().enumerate() {
+                *p = [n as u8, 255 - n as u8, 7, 255];
+            }
+            let mut other = frame.clone();
+            frame.rect(0, 0, 256, 1, color);
+            other.px.iter_mut().for_each(|p| over(p, color, 255));
+            assert_eq!(frame.px, other.px, "{alpha}");
+        }
     }
 
     #[test]
