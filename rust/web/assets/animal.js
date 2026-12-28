@@ -7,8 +7,8 @@ import { play } from './sound.js'
 import { ask, buzz, own as keep, post, readMe, tg } from './tg.js'
 
 
-const box = $('animal'), story = $('animalStory'), act = $('animalAct'), gift = $('animalGift')
-let shown = null, timer = 0, soon = 0
+const box = $('animal'), story = $('animalStory'), act = $('animalAct'), gift = $('animalGift'), watch = $('animalWatch')
+let shown = null, timer = 0, soon = 0, watching = 0
 
 // How each kind lives, in the kinds' order: true of every one of them.
 const NATURE = ['Ходит стадом и кормится лугом', 'Живёт в одиночку, ловит зайцев и тетеревов', 'Охотится стаей на оленей и зайцев', 'Живёт в одиночку, спасается прыжком', 'Держится стаи, ест понемногу']
@@ -18,7 +18,8 @@ const rankOf = count => count < 6 ? 3 : count < 15 ? 2 : count < 40 ? 1 : 0
 const isOpen = () => box.classList.contains('on')
 export function hideAnimal() { clearTimeout(timer); clearTimeout(soon); if (!isOpen()) return; box.classList.remove('on'); document.body.classList.remove('picked'); shown = null; enliven(null); mind() }
 layer(5, isOpen, hideAnimal)
-$('animalShut').onclick = hideAnimal
+// Shut by its cross, the card takes the camera's going along with it; shut by itself, it leaves it be.
+$('animalShut').onclick = () => { tell('unwatch'); hideAnimal() }
 drawer(box, [$('animalGrab'), $('animalCard')], hideAnimal)
 
 // A second tap in the same place, within 320 ms of the first, draws the island nearer, and the card must neither catch
@@ -59,6 +60,7 @@ function open(a) {
     write($('giftPrice'), `${it.stars}*`, { colour: 'dark', size: 2, edge: false }); gift.dataset.power = it.id; gift.dataset.kind = n
     gift.setAttribute('aria-label', `${it.label}: ${state.kinds[n].many}, ${stars(it.stars)}`)
   }
+  watchWords()
   clearTimeout(timer); timer = setTimeout(hideAnimal, 12000); mind()
   recall(a, own)
 }
@@ -82,6 +84,11 @@ box.addEventListener('pointerdown', () => { clearTimeout(timer); timer = setTime
 
 // The hand opens on that very card, for that very kind: what is left is to pay.
 gift.onclick = () => tell('power', gift.dataset.power, +gift.dataset.kind)
+
+// The camera goes along with the animal of the card, or stops, and says which animal it goes along with, 0 for none.
+const watchWords = () => { watch.querySelector('b').textContent = shown && watching === shown.id ? 'Не следить' : 'Следить' }
+on('watched', id => { watching = id; watchWords() })
+watch.onclick = () => { if (shown) tell('watch', shown) }
 
 act.onclick = async () => {
   const a = shown; if (!a) return

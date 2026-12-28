@@ -358,6 +358,16 @@ impl Viewer {
         serde_json::json!({"id": id, "name": card.name, "kind": kind, "ward": card.ward, "line": card.line, "state": card.state}).to_string()
     }
 
+    /// Where an animal is on the screen, for a camera that goes along with it: `[x, y]` of the frame's pixels, `far`
+    /// while the map is seen and no animal is drawn, and nothing when it is not on the screen.
+    #[must_use]
+    pub fn spot(&self, id: u32) -> String {
+        if self.view.k < FAR {
+            return "far".to_owned();
+        }
+        self.drawn.animals.iter().find(|(of, ..)| *of == id).map_or_else(String::new, |(_, at, _)| serde_json::json!([at.x, at.y]).to_string())
+    }
+
     /// What hidden thing a place on the screen may be, as the body of the page's `find`: the one that shines on a
     /// winter's night by its number, or the place of the glade. Empty for all the rest: the server is asked only then.
     /// Others may shine too, and nothing here tells them from it: the server knows.
@@ -575,6 +585,17 @@ mod tests {
         viewer.scene = Scene::new(viewer.line.seed);
         viewer.view = View::of(Vec2::new(1500.0, 1500.0), 1.0, 780, 1600);
         assert_eq!([viewer.paint(0), viewer.paint(5), viewer.paint(900)], [1, 5, TILES]);
+    }
+
+    #[test]
+    fn a_camera_going_along_is_told_where_its_animal_is() {
+        let mut viewer = Viewer::new();
+        viewer.view = View { left: 0.0, top: 0.0, k: 1.0 };
+        viewer.drawn.animals = vec![(7, Vec2::new(120.0, 340.0), 16.0)];
+        assert_eq!(viewer.spot(7), "[120.0,340.0]");
+        assert_eq!(viewer.spot(8), "", "not on the screen");
+        viewer.view.k = FAR * 0.5;
+        assert_eq!(viewer.spot(7), "far", "the map draws no animals");
     }
 
     fn stretch(n: u64) -> String {
