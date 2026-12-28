@@ -111,8 +111,8 @@ pub struct Tree {
 }
 
 /// The measures by which bodies and ways of life are told apart.
-fn profile(genes: &Genes) -> [f32; 20] {
-    let mut out = [0.0; 20];
+fn profile(genes: &Genes) -> [f32; 21] {
+    let mut out = [0.0; 21];
     for p in genes.parts.iter().take(PARTS) {
         out[p.kind as usize] += f32::from(p.times.clamp(1, 8)) * f32::from(p.long.max(1));
     }
@@ -121,10 +121,11 @@ fn profile(genes: &Genes) -> [f32; 20] {
         *to = way * 1.5;
     }
     (out[18], out[19]) = (genes.scale * 2.0, genes.rate * 0.2);
+    out[20] = genes.bed * 1.2;
     out
 }
 
-fn apart(a: &[f32; 20], b: &[f32; 20]) -> f32 {
+fn apart(a: &[f32; 21], b: &[f32; 21]) -> f32 {
     a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt()
 }
 

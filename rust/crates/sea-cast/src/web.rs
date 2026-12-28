@@ -41,7 +41,7 @@ const FOR_EVER: &str = "public, max-age=31536000, immutable";
 /// Unpaid invoices a player may hold at once.
 const BILLS: u32 = 20;
 const ASLEEP: &str = "Вода задремала, попробуй через минуту";
-const PAGE: [&str; 11] = ["grove.js", "living.js", "app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js"];
+const PAGE: [&str; 12] = ["silt.js", "grove.js", "living.js", "app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js"];
 
 /// A file as it is and as it is sent: packed once.
 pub struct File {

@@ -120,6 +120,8 @@ pub struct Genes {
     /// Its instincts: see `mind`. And what it lives on: see `chem`.
     pub mind: Vec<f32>,
     pub ways: [f32; 5],
+    /// How much it is of the bottom, from 0 to 1: drawn to where that is rich, and at home among what grows there.
+    pub bed: f32,
 }
 
 /// A cell where it sits in a body at rest: `x` to the right, `y` up, `z` ahead.
@@ -268,7 +270,7 @@ impl Genes {
     pub fn first(luck: &mut Luck) -> Self {
         let hue = luck.draw() as u8;
         let trunk = Part { size: 1.0, ..part(Kind::Flesh) };
-        Self { parts: vec![trunk], scale: 1.0, rate: luck.between(4.5, 6.5), hue, other: hue.wrapping_add(60 + luck.below(90) as u8), skin: luck.below(4) as u8, mind: mind::any(luck), ways: [1.0, 0.0, 0.0, 0.0, 0.0] }
+        Self { parts: vec![trunk], scale: 1.0, rate: luck.between(4.5, 6.5), hue, other: hue.wrapping_add(60 + luck.below(90) as u8), skin: luck.below(4) as u8, mind: mind::any(luck), ways: [1.0, 0.0, 0.0, 0.0, 0.0], bed: 0.0 }
     }
 
     /// Sets a part where it runs into the rest of the body least, of a few places tried.
@@ -343,6 +345,7 @@ impl Genes {
         let mut to = Self::first(luck);
         to.scale = luck.between(0.5, 1.5);
         to.ways[0] = luck.between(0.4, 1.0);
+        to.bed = luck.part();
         to.parts[0].long = 1 + (luck.part().powi(2) * 9.0) as u8;
         to.parts[0].taper = luck.between(0.84, 1.06);
         to.parts[0].sway = luck.between(0.05, 0.4);
@@ -388,6 +391,9 @@ impl Genes {
             if *way > 0.0 {
                 near(luck, way, 0.06, 0.0, 1.0);
             }
+        }
+        if luck.part() < 0.3 {
+            near(luck, &mut to.bed, 0.2, 0.0, 1.0);
         }
         // Once in a long while a way to live nobody before it had.
         if luck.below(45) == 0 {

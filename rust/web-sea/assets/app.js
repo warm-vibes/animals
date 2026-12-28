@@ -6,6 +6,7 @@ import { Body, hue, mix } from './body.js'
 import * as acts from './acts.js'
 import * as living from './living.js'
 import { grove } from './grove.js'
+import * as silt from './silt.js'
 import * as self from './self.js'
 import * as people from './people.js'
 import { told as edited } from './editor.js'
@@ -109,7 +110,7 @@ function dive() {
     if (m.lab) self.told(m.lab)
     if (m.edit) edited(m.edit, me)
     if (m.tree) { tree = m.tree; if (!$('sheet').hidden && $('sheet').dataset.of === 'kin' && document.activeElement.tagName !== 'INPUT') family() }
-    if (m.world) { if (!m.world.tree && world) m.world.tree = world.tree; world = m.world; living.sea(world); stage.top = world.deep + 4; tell() }
+    if (m.world) { if (!m.world.tree && world) m.world.tree = world.tree; world = m.world; living.sea(world); silt.told(world.silt); stage.top = world.deep + 4; tell() }
     if (m.over) { over = true; me = null; own.id = 0; invite() }
   }
   line.onclose = () => { lag = null; $('wait').hidden = false; $('wait').classList.remove('off'); $('waitText').textContent = 'Связь прервалась. Ныряем снова…'; setTimeout(dive, min(8000, 700 * 2 ** tries++)) }
@@ -626,7 +627,7 @@ function frame(now) {
     if (c.marks & 8 && random() < .2) spray(c.shown, 1, [.6, 1, .3], { speed: 1.5, rise: 1.5 })
     if (!b.is.cells.length) stage.spark(...b.nodes[1].p, -3.2, ...b.tint, .3 + .08 * sin(time * 4))
   }
-  stage.ghost = 0; if (L) { if (!self.open()) isle.draw(stage, time, view.back); land.air(stage, dt, time); for (const c of crumbs.values()) land.fruit(stage, c.at, .36) } else sand(time, sight)
+  stage.ghost = 0; if (L) { if (!self.open()) isle.draw(stage, time, view.back); land.air(stage, dt, time); for (const c of crumbs.values()) land.fruit(stage, c.at, .36) } else { sand(time, sight); silt.draw(stage, time, sight, world ? world.wide : 80, view.back) }
   if (!L) for (const c of crumbs.values()) { const d = far(c.at, e); if (d > fogged) continue; const w = sin(time * 1.6 + c.n) * .16, beat = .85 + .15 * sin(time * 3 + c.n * 1.7), y = c.at[1] + w; if (c.worth > 1) { stage.spark(c.at[0], y, c.at[2], .58, 1, .5, .38, beat, .8); stage.spark(c.at[0], y, c.at[2], -1.5, 1, .4, .3, .22) } else { stage.spark(c.at[0], y, c.at[2], max(.3, d * .0085), 1, .88, .42, beat, .8); stage.spark(c.at[0], y, c.at[2], -1.15, .95, .85, .4, .2) } }
   // Smoke and sparks over the vents.
   if (!L) for (const [n, [x, z]] of (world && world.vents || []).entries()) { if (hypot(x - e[0], z - e[2]) > fogged) continue

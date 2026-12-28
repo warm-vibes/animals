@@ -10,6 +10,9 @@ use sea_world::{Place, V};
 /// A sea with one player of the seventh rung in it, whom one wild hunter of our choice is after.
 fn hunted() -> (Sea, u16, u16) {
     let mut sea = Sea::new(8);
+    // Nothing else is to happen meanwhile.
+    sea.laws.doom = false;
+    (sea.show.from, sea.show.till) = (u32::MAX - 1, u32::MAX);
     sea.ask(Ask::Enter { who: 7, name: "Вася".into(), guest: false });
     let me = sea.players[&7].creature;
     let p = sea.players.get_mut(&7).unwrap();
@@ -28,7 +31,7 @@ fn chase(sea: &mut Sea, me: u16, foe: u16, steps: u32) {
         let k = sea.all.iter_mut().find(|c| c.id == foe).unwrap();
         (k.go.at, k.prey, k.rest, k.jaw, k.hp, k.dies) = (at + V { x: 9.0, y: 0.0, z: 0.0 }, me, 0, 50, k.able.life, u32::MAX);
         let c = sea.all.iter_mut().find(|c| c.id == me).unwrap();
-        c.hp = c.able.life;
+        (c.hp, c.jaw) = (c.able.life, 50);
         sea.step();
     }
 }
@@ -150,7 +153,7 @@ fn every_act_does_something_and_none_goes_beyond_its_bounds() {
     assert!(many(&sea) >= was + 2, "{was} {}", many(&sea));
     sea.carry(&with(vec![Atom::of(Verb::Sicken, 100).about(species)]), "А").unwrap();
     assert!(sea.all.iter().filter(|c| c.species == species && c.owner == 0).all(|c| c.poison > 0));
-    for bad in [vec![], vec![Atom::of(Verb::Wake, 17)], vec![Atom::of(Verb::Feast, 0)], vec![Atom::of(Verb::Lull, 5); 4], vec![Atom::of(Verb::Brood, 3).about(60_000)], vec![Atom { line: 9, ..own }]] {
+    for bad in [vec![], vec![Atom::of(Verb::Wake, 26)], vec![Atom::of(Verb::Feast, 0)], vec![Atom::of(Verb::Lull, 5); 4], vec![Atom::of(Verb::Brood, 3).about(60_000)], vec![Atom { line: 9, ..own }]] {
         assert_eq!(sea.carry(&with(bad.clone()), "А"), Err(Refused::Gone), "{bad:?}");
     }
     assert!(sea.able_to(&Deed { price: 1, ..with(vec![own]) }).is_err() && Place::ALL.len() == 4);

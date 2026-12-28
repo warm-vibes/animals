@@ -6,7 +6,7 @@ use crate::deck::Deck;
 use crate::doom::{Doom, Fate};
 use crate::evolve::{Laws, Tree};
 use crate::chem::{Air, STEPS, Way, heat, income, keep, light, vents, worth};
-use crate::form::{Form, form};
+use crate::form::{Form, told};
 use crate::land::{Act, FIRST, Land};
 use crate::kin::{Kinsman, Rank, nick};
 use crate::mind::{Around, Habit, Will, eats, will};
@@ -14,6 +14,7 @@ use crate::power::{Mod, Power};
 use crate::lab::{No, Past};
 use crate::life::{self, Calling, Done, Life};
 use crate::rise::{self, Deed, TOP};
+use crate::silt::Silt;
 use crate::space::{BAYS, Bay, DT, Luck, V, v};
 use crate::swim::{Able, Motion, Turn, Water, able, swim};
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,8 @@ pub struct Creature {
     /// Of the wild: its species in `Tree`, and the player whose line it came from, 0 for none.
     pub species: u16,
     pub blood: i64,
+    /// How much longer than wide it will be.
+    pub long: f32,
 }
 
 impl Creature {
@@ -130,7 +133,7 @@ impl Creature {
         let whole = build(&self.genes, MOST);
         self.full = whole.len() as u8;
         // The young are counted as what they will be.
-        self.form = form(&self.genes, &whole);
+        (self.form, self.long) = told(&self.genes, &whole);
         self.able = able(&self.cells, self.genes.rate);
         self.hp = self.able.life * hurt;
         self.rev = self.rev.wrapping_add(1);
@@ -586,6 +589,9 @@ pub struct Sea {
     pub tree: Tree,
     #[serde(skip)]
     pub laws: Laws,
+    /// The bottom: see `silt`.
+    #[serde(default)]
+    pub silt: Silt,
     /// Disasters: see `doom`.
     #[serde(default)]
     pub fate: Fate,
@@ -649,6 +655,7 @@ impl Sea {
             champion: 0,
             tree: Tree::default(),
             laws: Laws::default(),
+            silt: Silt::default(),
             fate: Fate::default(),
             deck: Deck::default(),
             clock: 0,
@@ -835,6 +842,7 @@ impl Sea {
         // What a body can do is measured anew: a save from before a measure was thought of has nought for it.
         for c in &mut self.all {
             c.able = able(&c.cells, c.genes.rate);
+            c.long = told(&c.genes, &build(&c.genes, MOST)).1;
         }
         if self.version < 3 {
             // Before the third there was no ladder: a line stands where its largest body would have brought it.
@@ -1432,8 +1440,11 @@ impl Sea {
             s.hunter = after.get(&s.id).copied().unwrap_or(0);
         }
         let (forms, laws, many) = (self.forms(), self.laws, self.all.len().max(1) as f32);
-        for (s, _) in self.seen.iter_mut().zip(&self.all).filter(|(_, c)| c.owner == 0 && !c.guest) {
+        for (s, c) in self.seen.iter_mut().zip(&self.all).filter(|(_, c)| c.owner == 0 && !c.guest) {
             s.image = (laws.blind + laws.image * forms[s.form as usize] as f32 / many).min(1.0);
+            if self.silt.hides(s.at, c.cells.len(), c.genes.bed) {
+                s.image *= 0.3;
+            }
         }
         // A player bites from the rung that gives it, and from then on with whatever mouth they have.
         for (s, c) in self.seen.iter_mut().zip(&self.all).filter(|(s, _)| s.rung > 0) {
@@ -1456,6 +1467,7 @@ impl Sea {
         self.swim();
         self.graze();
         self.fight();
+        self.bottom();
         self.live();
         self.molts();
         self.land_step();
@@ -1600,7 +1612,7 @@ impl Sea {
             }
             let mut me = Will::default();
             if !c.guest {
-                let around = Around { all: &self.seen, grid: &self.grid, crumbs: &self.crumbs, larder: &self.larder, bay, light: light(c.go.at, bay, night), wild: self.has(Power::Blood) };
+                let around = Around { all: &self.seen, grid: &self.grid, crumbs: &self.crumbs, larder: &self.larder, bay, silt: &self.silt, light: light(c.go.at, bay, night), wild: self.has(Power::Blood) };
                 me = will(c, n, &around, &mut luck);
             }
             // The young of a flock go for whom their leader fights.
@@ -1716,7 +1728,7 @@ impl Sea {
         if self.has(Power::Whirl) {
             // Round the middle, and in.
             let (out, mid) = (at.x.hypot(at.z).max(1.0), self.bay().deep * 0.5);
-            flow = flow + v(-at.z, 0.0, at.x) * (9.0 / out.max(8.0)) + v(-at.x, (mid - at.y) * 0.6, -at.z) * (5.0 / out.max(8.0));
+            flow = flow + v(-at.z, 0.0, at.x) * (9.0 / out.max(8.0)) + v(-at.x, (mid - at.y) * 0.6, -at.z) * (7.0 / out.max(8.0));
         }
         if self.has(Power::Float) {
             flow = flow + v((at.z * 0.2).sin() * 1.5, 3.2, (at.x * 0.2).cos() * 1.5);
@@ -2103,6 +2115,8 @@ impl Sea {
         let Some(n) = self.all.iter().position(|c| c.id == id) else { return };
         let c = self.all.swap_remove(n);
         self.flashes.push(Flash { what: What::Death, at: c.go.at, a: id, b: c.bitten });
+        // What is not eaten of it falls.
+        self.silt.feed(c.go.at, 0.02 + 0.012 * c.cells.len() as f32);
         let reach = c.reach();
         for _ in 0..(2 + c.cells.len() * 2 / 3).min(24) {
             let at = c.go.at + self.luck.way() * self.luck.between(0.5, reach + 1.5);

@@ -210,6 +210,9 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
 fn world(sea: &Sea, hub: &Hub) -> Value {
     let mut all = plain(sea, hub);
     (all["cards"], all["dispute"], all["fate"]) = (sea.hand(0), sea.dispute(), sea.fate());
+    if sea.tick % (4 * SECOND) == 2 * SECOND {
+        all["silt"] = json!(sea.silt.picture());
+    }
     // The tree is long and changes slowly.
     if sea.tick.is_multiple_of(4 * SECOND) {
         all["tree"] = sea.tree();
