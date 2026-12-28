@@ -461,7 +461,7 @@ impl Viewer {
         if !self.placed || !to.is_finite() || !self.in_reach(to) {
             return false;
         }
-        self.fly(to, 1.0);
+        self.fly(to, 1.15);
         self.beside = (who > 0).then_some(who);
         true
     }

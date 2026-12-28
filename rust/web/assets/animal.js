@@ -136,7 +136,12 @@ function showOwn() {
   own.setAttribute('aria-label', `Мой зверь: ${w.name}`)
 }
 on('me', showOwn); on('state', showOwn)
-own.onclick = () => { const w = game.me.ward; play('tap'); buzz(); pop(own); if (w.last) toast(`${w.name}. ${w.last}`); tell('fly', w) }
+own.onclick = async () => {
+  play('tap'); buzz(); pop(own)
+  // Where it is this moment, not when it was last asked of.
+  if (tg) { const r = await post('mine', {}), w = 'ward' in r ? keep(r.ward) : null; if (w) { game.me.ward = w; tell('me') } }
+  if (game.me.ward) tell('fly', game.me.ward)
+}
 
 // How it fares is asked anew once a minute, of a server that tells of it.
 let since = 0
