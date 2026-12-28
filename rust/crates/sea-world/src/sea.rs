@@ -795,7 +795,7 @@ impl Sea {
         let id = c.id;
         if self.tree.drift.is_some() && c.owner == 0 && !c.guest {
             let bred = self.find(c.parent).is_some_and(|p| p.owner == 0);
-            self.tree.came(Some(&c.genes).filter(|_| !bred));
+            self.tree.came((!bred).then_some(&c.genes));
         }
         self.all.push(c);
         id

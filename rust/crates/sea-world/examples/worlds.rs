@@ -1,4 +1,4 @@
-//! The long proof that it is selection which changes the water: `worlds <seeds> <minutes>`. A sea lives so many minutes
+//! The long proof that it is selection which changes the water: `worlds <seeds> <minutes> [first seed] [world …]`. A sea lives so many minutes
 //! as it is; from there on it goes four ways, unchanged or with scarce food, many teeth or cold, for so many minutes,
 //! and then as many with the world as it was. Beside each runs the control (`Sea::shadow`): the same genomes with as
 //! many births and deaths, but whose is chance alone. Printed is how much further than in the unchanged sea the mean
@@ -63,12 +63,13 @@ fn live(sea: &mut Sea, minutes: u32, births: &mut [u32; 3]) -> [[f32; 14]; 2] {
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let (seeds, minutes): (u64, u32) = (words[0].parse().unwrap(), words[1].parse().unwrap());
-    let worlds = ["same", "hungry", "teeth", "cold"];
+    let first: u64 = words.get(2).map_or(1, |w| w.parse().unwrap());
+    let worlds: Vec<&str> = ["same", "hungry", "teeth", "cold"].into_iter().filter(|w| *w == "same" || words.len() < 4 || words[3..].iter().any(|x| x == w)).collect();
     // By world, by trait: how much further than in the unchanged sea it had moved at the end of the change, and at the
     // end of as long a time after it; in the water, and in the control.
     let mut off = vec![vec![<[Vec<f32>; 4]>::default(); 14]; 4];
     let (mut births, mut left, mut from, mut hunters) = ([0; 3], vec![Vec::new(); 4], [0.0f32; 14], [0.0f32; 4]);
-    for seed in 1..=seeds {
+    for seed in first..first + seeds {
         let mut sea = Sea::new(seed);
         sea.laws.doom = false;
         sea.shadow(seed);
@@ -77,7 +78,7 @@ fn main() {
         // Each world goes on from the very same water.
         let (kept, laws, drift) = (rmp_serde::to_vec_named(&sea).unwrap(), sea.laws, sea.tree.drift.clone());
         let mut same = [[[0.0; 14]; 2]; 2];
-        for (w, world) in worlds.into_iter().enumerate() {
+        for (w, world) in worlds.iter().copied().enumerate() {
             let mut sea: Sea = rmp_serde::from_slice(&kept).unwrap();
             (sea.laws, sea.tree.drift) = (laws, drift.clone());
             match world {
@@ -105,7 +106,7 @@ fn main() {
     }
     println!("births a minute {:.1}, full {:.0}% of the time", births[0] as f32 / (births[2] / (60 * SECOND)) as f32, 100.0 * births[1] as f32 / births[2] as f32);
     let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
-    for (w, world) in worlds.into_iter().enumerate().skip(1) {
+    for (w, world) in worlds.iter().enumerate().skip(1) {
         println!("WORLD {world}: creatures {:?} against {:?}, of them with teeth {:.2} against {:.2}", left[w], left[0], hunters[w], hunters[0]);
         for (((name, _), off), from) in TRAITS.iter().zip(&off[w]).zip(from) {
             let (far, sure) = (mean(&off[0]), off[0].iter().filter(|x| x.signum() == mean(&off[0]).signum()).count());
