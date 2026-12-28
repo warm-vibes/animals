@@ -421,7 +421,7 @@ impl Watch {
     /// Large deeds paid for and carried out since the last look; an admin's gift is no viewer's deed.
     fn deeds(&mut self, book: &Book) -> Vec<Moment> {
         let rows = book.with(|db| {
-            db.prepare("SELECT o.id, COALESCE(o.name, ''), o.power, COALESCE(o.species, ''), o.settled, COALESCE(d.deed, '') FROM orders o LEFT JOIN deeds d ON d.order_id=o.id WHERE o.state='done' AND o.gift=0 AND o.stars >= ?1 AND o.settled > ?2 ORDER BY o.settled")?
+            db.prepare("SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM people p WHERE p.uid=o.uid AND p.hidden=1) THEN 'Аноним' ELSE COALESCE(o.name, '') END, o.power, COALESCE(o.species, ''), o.settled, COALESCE(d.deed, '') FROM orders o LEFT JOIN deeds d ON d.order_id=o.id WHERE o.state='done' AND o.gift=0 AND o.stars >= ?1 AND o.settled > ?2 ORDER BY o.settled")?
                 .query_map(params![LARGE, self.done], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))?
                 .collect::<rusqlite::Result<Vec<(String, String, String, String, f64, String)>>>()
         });
@@ -628,6 +628,10 @@ mod tests {
         watch.done -= 1.0;
         assert!(book.with(|db| db.execute("UPDATE orders SET settled=settled-9 WHERE id<>'card'", [])).is_some());
         assert_eq!(watch.deeds(&book), [Moment::Deed { order: "card".to_owned(), by: "Аня".to_owned(), did: Did::Card { name: card.name, does: card.effect } }]);
+        // Whoever hides is nameless in the channel too.
+        assert!(book.seen(&crate::people::Seen { uid: 7, name: "Аня", start: None, writes: true, tz: None, opened: true }).is_some() && book.hide(7, true).is_some());
+        watch.done = 0.0;
+        assert!(watch.deeds(&book).iter().all(|deed| matches!(deed, Moment::Deed { by, .. } if by == crate::clan::HIDDEN)));
         let _ = std::fs::remove_file(path);
     }
 
