@@ -250,7 +250,8 @@ impl Desk<'_> {
             self.right("▲", x + SIZE.0 as i32 - 10, y + 32, SMALL, if lit == Some(true) { DARK } else { JADE }, edge);
         }
         let word = &bout.moves[side][what];
-        self.middle(word, x + SIZE.0 as i32 / 2, y + 100, if self.pen.width(word, SMALL) > SIZE.0 as f32 - 10.0 { 20 } else { SMALL }, ink, edge);
+        let tall = if self.pen.width(word, SMALL) > SIZE.0 as f32 - 10.0 { 20 } else { SMALL };
+        self.middle(word, x + SIZE.0 as i32 / 2, y + 100, tall, ink, edge);
         if lit.is_some() && bout.marks[side][what] > 0 {
             self.marks(x + SIZE.0 as i32 / 2, y - 14, bout.marks[side][what], side);
         }
@@ -319,14 +320,14 @@ impl Desk<'_> {
             _ => (bout.title.clone(), if bout.lives { JADE } else { EMBER }, if bout.after.is_empty() { bout.decided.clone() } else { bout.after.clone() }),
         };
         let over = bout.phase == OUTCOME;
-        let room = (right - left) as f32 - if over { 0.0 } else { 330.0 };
+        let room = (right - left) as f32 - if over || bout.phase == OMEN { 0.0 } else { 330.0 };
         self.within(&head, left, y + 42, LARGE, ink, room);
         self.within(&foot, left, y + 76, SMALL, INK, (right - left) as f32 - if choosing { 20.0 } else if last { 340.0 } else { 0.0 });
         if last {
             // The way to safety, step by step.
             self.kit.rope(self.frame, right - 320, y + 34, (320, 30), f32::from(bout.steps) / 100.0, false);
             self.kit.gem(self.frame, right - 320 + 320 * i32::from(bout.steps.min(100)) / 100, y + 49, 3);
-        } else if !over {
+        } else if choosing {
             self.paws(right - 310, y + 12, bout.gap);
             self.right(&clock(bout.left), right, y + 42, LARGE, if bout.left <= 4.0 { RED } else { GOLD }, 2);
         }
@@ -345,7 +346,7 @@ impl Desk<'_> {
         }
         let told = match (&bout.seer, bout.phase) {
             (Some((who, many)), REVEAL | OUTCOME) => Some((format!("Провидец: {who}, {many} подряд"), JADE)),
-            _ if over => Some((bout.decided.clone(), GOLD)).filter(|_| !bout.after.is_empty()),
+            _ if over => (!bout.after.is_empty()).then(|| (bout.decided.clone(), GOLD)),
             (_, OMEN | LAST_CHANCE) => words.call.last().map(|how| (how.clone(), GOLD)),
             _ => None,
         };
@@ -485,8 +486,8 @@ pub fn draw(frame: &mut Frame, view: View, line: &Timeline, art: &Art, words: &W
     if line.bout.is_none() {
         desk.top(line);
     }
-    // In a round the moves of both sides stand where the faces do.
-    if !line.bout.as_ref().is_some_and(|bout| matches!(bout.phase, ROUND | REVEAL)) {
+    // In a bout its moves stand where the faces do.
+    if line.bout.is_none() {
         desk.faces(words);
     }
     desk.gate(words);

@@ -362,7 +362,7 @@ fn now_of(world: &World, seq: u64, first: u64, hub: &Hub) -> Now {
         next_vote: (world.crowd.next_vote - world.time).max(0.0) as f32,
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
         // Nor a card of the chase while none is on.
-        menu: menu(hub).into_iter().filter(|item| (item.id != Power::NewLand.id() || world.can_grow()) && (world.bouts.open() || !Power::of(item.id).is_some_and(Power::of_chase))).collect(),
+        menu: menu(hub).into_iter().filter(|item| (item.id != Power::NewLand.id() || world.can_grow()) && Power::of(item.id).is_none_or(|power| world.bouts.takes(power))).collect(),
         deck: world.offers().map(|deed| offer(deed, world.time)).collect(),
         sectors: world.open.len(),
         breeds: breeds_of(world),
@@ -456,6 +456,18 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
         }
         Ask::Steps { viewer, shown, side, steps, reply } => {
             let _ = reply.send(world.step_on(&viewer, &shown, side, steps));
+        }
+        Ask::Adopt { viewer, shown, id, swap, reply } => {
+            // The old one is let go only for one that can be taken.
+            if swap && world.animals.iter().any(|a| a.id == id && world.may_take(a) && a.ward.as_ref().is_none_or(|(key, _)| *key != viewer)) {
+                world.release(&viewer);
+            }
+            let taken = world.adopt(&viewer, &shown, id);
+            if taken {
+                // A viewer told the animal is theirs finds it theirs after a restart too.
+                save(world, data);
+            }
+            let _ = reply.send(taken);
         }
         // The camera is not the world's: whoever runs both turns it.
         Ask::Look { .. } => {}

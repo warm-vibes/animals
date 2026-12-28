@@ -691,6 +691,9 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             if choice.is_some() && !taken {
                 return say(StatusCode::CONFLICT, "Раунд уже закрыт");
             }
+            if taken && peek.reader.seen == 0 {
+                aside(&app, move |app| app.step(uid, Step::Acted)).await;
+            }
             let of = |n: u8| if n == u8::MAX { Value::Null } else { json!(n) };
             let reader = &peek.reader;
             done(json!({"ok": taken, "side": of(peek.side), "what": of(peek.what), "marks": peek.marks, "read": reader.read, "seen": reader.seen, "streak": reader.streak, "best": reader.best, "hit": reader.hit}))

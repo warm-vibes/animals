@@ -464,7 +464,7 @@ pub fn unfit(now: &Now, power: Power, kind: Option<Kind>) -> Option<&'static str
     if now.ended {
         return Some("Этот мир погиб. Новый начнётся через полминуты");
     }
-    if power.of_chase() && !now.chase {
+    if power.of_chase() && !now.menu.iter().any(|item| item.id == power.id()) {
         return Some(NO_CHASE);
     }
     // Having some of a kind does not promise a litter (it takes a grown female): that one may still come back.

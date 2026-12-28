@@ -170,7 +170,13 @@ mod tests {
         live(&mut world, 30.0);
         assert!(world.bouts.on.is_some() && world.opening_told().is_none() && world.veiled(new));
         let mut world = World::load(&world.save()).expect("a save");
-        live(&mut world, 50.0);
+        for _ in 0..120 {
+            if world.bouts.on.is_none() {
+                break;
+            }
+            live(&mut world, 1.0);
+        }
+        live(&mut world, 1.0);
         assert!(world.bouts.on.is_none() && world.opening_told().is_some(), "at once after it");
         live(&mut world, 12.0);
         assert!(world.openings.idle() && !world.veiled(new));

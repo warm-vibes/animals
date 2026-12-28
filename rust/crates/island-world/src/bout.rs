@@ -9,7 +9,7 @@ use crate::animal::{Animal, Cause, Doing};
 use crate::lives::Moment;
 use crate::power::{Power, Refused};
 use crate::saga::Led;
-use crate::{Event, World, NATURE};
+use crate::{Event, World};
 use island_core::feed;
 use island_core::{Ground, Kind, Vec2};
 use serde::{Deserialize, Serialize};
@@ -34,9 +34,10 @@ const SLOW: f32 = 0.55;
 pub const PAWS: u8 = 5;
 const START: i32 = 2;
 const AWAY: i32 = 4;
-/// How often nature does what it likes best, beside by chance; and how often a round neither side won costs a paw.
-const HABIT: f32 = 0.27;
-const TIRED: f32 = 0.3;
+/// How often nature does what it likes best, beside by chance.
+const HABIT: f32 = 0.25;
+/// Before the last round it is never caught, nor farther ahead than this but by a card.
+const AHEAD: i32 = 3;
 /// A card gives the other side so many seconds to answer; all of them together lengthen a round by no more than this.
 const ANSWER: f64 = 5.0;
 const STRETCHED: f64 = 15.0;
@@ -124,7 +125,7 @@ impl Theme {
                 nick: [["Хитрая", "Хитрый"], ["Быстрая", "Быстрый"], ["Тихая", "Тихий"]],
             },
             Self::Fire => Words {
-                hero: ["К воде", "Сквозь дым", "На гарь"],
+                hero: ["К воде", "В дым", "На гарь"],
                 foe: ["Жар", "Дым", "Ветер"],
                 foe_did: ["Ударил жар", "Встал дым", "Поднялся ветер"],
                 hero_did: [["бежала к воде", "бежал к воде"], ["пошла сквозь дым", "пошёл сквозь дым"], ["вышла на гарь", "вышел на гарь"]],
@@ -140,7 +141,7 @@ impl Theme {
                 nick: [["Гордая", "Гордый"]; 3],
             },
             Self::Flood => Words {
-                hero: ["Вплавь", "По камням", "Выше"],
+                hero: ["Вплавь", "Камнями", "Выше"],
                 foe: ["Волна", "Коряга", "Течение"],
                 foe_did: ["Накрыла волна", "Понесло корягу", "Рвануло течение"],
                 hero_did: [["поплыла", "поплыл"], ["прыгала по камням", "прыгал по камням"], ["ушла выше", "ушёл выше"]],
@@ -156,9 +157,9 @@ impl Theme {
                 nick: [["Полуночная", "Полуночный"]; 3],
             },
             Self::Foster => Words {
-                hero: ["Прижаться", "Поиграть", "Подождать"],
-                foe: ["Холод", "Усталость", "Страх"],
-                foe_did: ["Мать была холодна", "Мать устала", "Мать боялась чужого"],
+                hero: ["Ласка", "Игра", "Ждать"],
+                foe: ["Холод", "Сон", "Страх"],
+                foe_did: ["Мать была холодна", "Мать клонило в сон", "Мать боялась чужого"],
                 hero_did: [["прижалась", "прижался"], ["звала играть", "звал играть"], ["тихо ждала", "тихо ждал"]],
                 pics: [["heal", "sun", "eye"], ["snow", "rainc", "eyes"]],
                 nick: NONE,
@@ -331,7 +332,15 @@ impl Bouts {
         if self.on.is_some() { 0.0 } else { (self.next - self.clock).max(0.0) as f32 }
     }
 
-    /// Whether a card of the chase may be laid now: while a round is on, or is still to come.
+    /// Whether a card may be laid now: of the chase only while one is on, and a bone, a trap or more hunters only where
+    /// there are hunters.
+    #[must_use]
+    pub fn takes(&self, power: Power) -> bool {
+        let hunted = self.on.as_ref().is_some_and(|bout| matches!(bout.theme, Theme::Hunt | Theme::Burrow));
+        !power.of_chase() || self.open() && (hunted || matches!(power, Power::Breath | Power::Fog))
+    }
+
+    /// Whether a round is on, or is still to come.
     #[must_use]
     pub fn open(&self) -> bool {
         self.on.as_ref().is_some_and(|bout| match bout.phase {
@@ -357,9 +366,9 @@ impl Bout {
         (self.until - now).max(0.0)
     }
 
-    /// No round is to come: caught, away, or all of them run.
+    /// No round is to come.
     const fn over(&self) -> bool {
-        self.round >= ROUNDS || self.gap <= 0 || self.gap >= PAWS as i32
+        self.round >= ROUNDS
     }
 
     fn hand(&mut self, side: usize, by: &str, worth: f32) {
@@ -569,13 +578,13 @@ impl World {
         if bout.phase != Phase::Round {
             return;
         }
-        let more = (ANSWER - bout.left(now)).clamp(0.0, STRETCHED - bout.stretched);
+        let more = (ANSWER - bout.left(now)).min(STRETCHED - bout.stretched).max(0.0);
         (bout.until, bout.stretched) = (bout.until + more, bout.stretched + more);
     }
 
     /// A card of the chase, laid by `by`: it acts in the round that is on, or in the one to come.
     pub(crate) fn chase_card(&mut self, power: Power, by: &str) -> Result<(), Refused> {
-        if !self.bouts.open() {
+        if !self.bouts.takes(power) {
             return Err(Refused::NoChase);
         }
         let now = self.bouts.clock;
@@ -620,7 +629,8 @@ impl World {
         let mut delta: i32 = match met {
             0 => 1 + i32::from(hero == bout.best),
             1 => -1 - i32::from(hero == bout.worst),
-            _ => -i32::from(self.rng.chance(TIRED)),
+            // Neither has won: whoever hunts comes a step nearer all the same.
+            _ => -1,
         };
         if laid.aid && delta <= 0 {
             delta -= 1;
@@ -633,7 +643,9 @@ impl World {
         }
         delta += laid.tilt as i32 + if self.rng.chance(laid.tilt.fract().abs()) { laid.tilt.signum() as i32 } else { 0 };
         let was = bout.gap;
-        bout.gap = (bout.gap + delta).clamp(0, i32::from(PAWS));
+        // It is decided in the last round and not before: till then it is neither caught nor clean away.
+        let (least, most) = if bout.over() { (0, i32::from(PAWS)) } else { (1, AHEAD.max(bout.gap)) };
+        bout.gap = (bout.gap + delta).clamp(least, most);
         (bout.delta, bout.chosen, bout.marks) = (bout.gap - was, Some([hero, foe]), [bout.marks_of(SAVES), bout.marks_of(HUNTS)]);
         if met == 0 {
             bout.won = Some(hero);
@@ -988,7 +1000,7 @@ impl World {
 
     fn begins(&mut self, theme: Theme, id: u32, foes: Vec<u32>, line: String) -> bool {
         let Some(hero) = self.animals.iter().find(|a| a.id == id) else { return false };
-        let (name, female, kind, at, group) = (hero.name().to_owned(), hero.female, hero.kind, hero.at, hero.group);
+        let (name, female, kind, at) = (hero.name().to_owned(), hero.female, hero.kind, hero.at);
         let child = if theme.runs() { self.child_of(hero).map_or(0, |c| c.id) } else { 0 };
         let first = foes.first().and_then(|id| self.animals.iter().find(|a| a.id == *id));
         let foe = match (theme, first) {
@@ -1006,7 +1018,7 @@ impl World {
         // Where each move leads, and which of them the place makes the better.
         let water = self.water_near(at, id, &[]).filter(|p| p.distance(at) < 1100.0);
         let wood = (0..32).map(|n| at + Vec2::from_angle(n as f32 * 0.79) * (240.0 + 110.0 * (n / 8) as f32)).find(|p| self.walkable(*p) && self.ground(*p) == Ground::Forest);
-        let herd = self.scratch.groups.iter().filter(|(of, (herd, _, many))| *herd == kind && *many >= 4 && (**of != group || group != 0)).map(|(_, (_, middle, _))| *middle).min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at))).filter(|p| p.distance(at) < 1200.0);
+        let herd = self.scratch.groups.iter().filter(|(_, (herd, _, many))| *herd == kind && *many >= 4).map(|(_, (_, middle, _))| *middle).min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at))).filter(|p| p.distance(at) < 1200.0);
         let ways = [water.unwrap_or(straight), wood.unwrap_or(straight + Vec2::new(0.0, 300.0)), herd.unwrap_or(straight - Vec2::new(0.0, 300.0))];
         let near = [water, wood, herd].map(|way| way.map_or(f32::MAX, |p| p.distance(at)));
         let best = if theme == Theme::Hunt && near.iter().any(|far| *far < 900.0) {
@@ -1147,7 +1159,7 @@ mod tests {
         }
         for theme in [Theme::Hunt, Theme::Burrow, Theme::Fire, Theme::Duel, Theme::Flood, Theme::Night, Theme::Foster] {
             let words = theme.words();
-            assert!(words.hero.iter().chain(&words.foe).all(|word| word.chars().count() <= 10 && word.split(' ').count() <= 2), "{theme:?}: one glance is enough");
+            assert!(words.hero.iter().chain(&words.foe).all(|word| word.chars().count() <= 8 && word.split(' ').count() <= 2), "{theme:?}: one glance is enough");
         }
     }
 
@@ -1250,6 +1262,9 @@ mod tests {
     #[test]
     fn a_card_acts_in_its_round_and_leaves_time_to_answer() {
         let mut world = at(Phase::Round, 7);
+        world.bouts.on.as_mut().expect("a bout").theme = Theme::Flood;
+        assert_eq!(world.cast(Power::Bone, None, "Аня", Vec2::ZERO), Err(Refused::NoChase), "a river does not gnaw");
+        world.bouts.on.as_mut().expect("a bout").theme = Theme::Hunt;
         let (gap, at) = (bout(&world).gap, Vec2::ZERO);
         world.cast(Power::Breath, None, "Аня", at).expect("a card");
         assert_eq!(bout(&world).gap, gap + 1);
