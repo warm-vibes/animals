@@ -39,6 +39,8 @@ pub enum Cloth {
     Fair,
     Gold,
     Bad,
+    /// The lagoon's: dark water behind glass, a thin bright rim.
+    Glass,
 }
 
 impl Cloth {
@@ -54,6 +56,8 @@ impl Cloth {
             Self::Paper => ([[255.0, 251.0, 233.0], [244.0, 235.0, 206.0], [234.0, 220.0, 180.0]], [90.0, 68.0, 32.0], [120, 80, 20, 90], 5),
             Self::Fair => ([[234.0, 255.0, 217.0], [198.0, 242.0, 180.0], [163.0, 229.0, 142.0]], [90.0, 68.0, 32.0], [120, 80, 20, 90], 5),
             Self::Gold => ([[255.0, 251.0, 230.0], [255.0, 215.0, 94.0], [232.0, 160.0, 28.0]], [106.0, 63.0, 5.0], [255, 255, 255, 110], 5),
+            // Not drawn so: `glass` makes it.
+            Self::Glass => ([[5.0, 30.0, 46.0]; 3], [2.0, 16.0, 27.0], [150, 250, 236, 120], 0),
             Self::Bad => ([[255.0, 138.0, 76.0], [221.0, 56.0, 32.0], [143.0, 20.0, 24.0]], [58.0, 6.0, 11.0], [255, 176, 138, 120], 5),
         }
     }
@@ -81,6 +85,29 @@ fn inside(x: f32, y: f32, w: f32, h: f32, corner: f32, cut: bool) -> f32 {
     }
     let (dx, dy) = (corner - x.min(w - x), corner - y.min(h - y));
     if dx > 0.0 && dy > 0.0 { corner - dx.hypot(dy) } else { edge }
+}
+
+/// How round the lagoon's panels are.
+pub const ROUND: f32 = 16.0;
+
+/// Whether a dot is within the round corners of a box of this size.
+#[must_use]
+pub fn within(x: usize, y: usize, w: usize, h: usize, corner: f32) -> bool {
+    inside(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, corner, false) > 0.0
+}
+
+fn glass(w: usize, h: usize) -> Picture {
+    made(w, h, |x, y| {
+        let far = inside(x, y, w as f32, h as f32, ROUND, false);
+        if far <= 0.0 {
+            return [0; 4];
+        }
+        let edge = far.min(1.0);
+        // The rim is brightest above, where the light comes from.
+        let rim = (2.0 - far).clamp(0.0, 1.0) * (0.75 - 0.5 * y / h as f32);
+        let mix = |own: f32, bright: f32| (own + (bright - own) * rim) as u8;
+        [mix(5.0, 150.0), mix(30.0, 250.0), mix(46.0, 236.0), (edge * (168.0 + 60.0 * rim)) as u8]
+    })
 }
 
 fn made(w: usize, h: usize, dot: impl Fn(f32, f32) -> [u8; 4]) -> Picture {
@@ -140,6 +167,9 @@ impl Kit {
             self.slabs.clear();
         }
         let slab = self.slabs.entry((w, h, cloth)).or_insert_with(|| {
+            if matches!(cloth, Cloth::Glass) {
+                return glass(w, h);
+            }
             let (stops, under, rim, deep) = cloth.look();
             let (cut, corner) = (matches!(cloth, Cloth::Ill | Cloth::Bad), if matches!(cloth, Cloth::Good) { 20.0 } else { 14.0 });
             let grained = matches!(cloth, Cloth::Wood | Cloth::Told);

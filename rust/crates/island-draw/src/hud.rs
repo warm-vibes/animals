@@ -3,7 +3,7 @@
 //! sides, a bout, the cards as they are played, and where to take part.
 
 use crate::frame::{Frame, Picture};
-use crate::kit::{Cloth, Face, Kit, CARD};
+use crate::kit::{within, Cloth, Face, Kit, CARD};
 use crate::opening;
 use crate::scene::{Art, Label, View};
 use crate::text::Pen;
@@ -489,56 +489,90 @@ pub struct Deep {
     pub top: Vec<(String, u64)>,
 }
 
-/// A window onto the other world, and its name under it: its left upper corner and its size.
+/// A window onto the other world: its left upper corner and its size, over the island and over the lagoon.
 pub const WINDOW: (usize, usize, usize, usize) = (992, 100, 272, 153);
+pub const WINDOW_BELOW: (usize, usize, usize, usize) = (988, 20, 272, 153);
+/// The plain letters over the lagoon: they are for reading, the carved ones for names of places.
+const PLAIN: u32 = 19;
+const FINE: u32 = 16;
+const WHITE: [u8; 4] = [236, 252, 247, 255];
+const DIM: [u8; 4] = [172, 214, 212, 255];
+const AMBER: [u8; 4] = [255, 214, 100, 255];
 
-/// The rim of that window, laid before it is drawn, and its name.
-pub fn window(frame: &mut Frame, name: &str, art: &Art, pen: &mut Pen, kit: &mut Kit) {
-    let (x, y, w, h) = (WINDOW.0 as i32, WINDOW.1 as i32, WINDOW.2, WINDOW.3);
-    let size = (frame.w as i32, frame.h as i32);
-    kit.slab(frame, x - 8, y - 8, (w + 16, h + 50), Cloth::Wood);
-    Desk { frame, pen, kit, art, w: size.0, h: size.1 }.middle(name, x + w as i32 / 2, y + h as i32 + 25, SMALL, GOLD, 2);
+/// The other world's picture under glass: a thin rim, round corners, and its name over its foot.
+pub fn window(frame: &mut Frame, at: (usize, usize, usize, usize), picture: &Frame, name: &str, plain: &mut Pen, kit: &mut Kit) {
+    let (x, y, w, h) = at;
+    kit.slab(frame, x as i32 - 4, y as i32 - 4, (w + 8, h + 8), Cloth::Glass);
+    for row in 0..h.min(picture.h) {
+        // Darker towards the foot, for the name to be read.
+        let dark = (row + 46).saturating_sub(h) as u32 * 4;
+        for column in (0..w.min(picture.w)).filter(|column| within(*column, row, w, h, 13.0)) {
+            let p = picture.px[row * picture.w + column];
+            frame.px[(y + row) * frame.w + x + column] = [0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (u32::from(p[c]) * (256 - dark.min(200)) / 256) as u8 });
+        }
+    }
+    plain.middle(frame, name, (x + w / 2) as f32, (y + h - 12) as f32, PLAIN, WHITE, 1);
 }
 
-/// The panels over the lagoon. `words` holds the way into it.
-pub fn deep(frame: &mut Frame, deep: &Deep, words: &Words, art: &Art, pen: &mut Pen, kit: &mut Kit) {
+/// What stands over the lagoon. `words` holds the way into it, `carved` writes its name as its page does.
+pub fn deep(frame: &mut Frame, deep: &Deep, words: &Words, (carved, plain): (&mut Pen, &mut Pen), kit: &mut Kit) {
     let (w, h) = (frame.w as i32, frame.h as i32);
-    shade(frame);
-    let mut desk = Desk { frame, pen, kit, art, w, h };
+    for y in 0..110 {
+        frame.rect(0, y, w, 1, [2, 16, 27, (120 - y * 120 / 110) as u8]);
+        frame.rect(0, h - 1 - y, w, 1, [2, 16, 27, (150 - y * 150 / 110) as u8]);
+    }
     for (name, x, y, owned) in &deep.tags {
-        let name = cut(desk.pen, name, SMALL, 420.0);
-        let (half, x, y) = (desk.pen.width(&name, SMALL) as i32 / 2, (x * w as f32) as i32, (y * h as f32) as i32);
-        // Under the panels at the two sides it would be read in part.
-        if y < 130 && x - half < 360 || x + half > WINDOW.0 as i32 - 16 && !(300..400).contains(&y) || y > h - 170 && x - half < 460 {
+        // The creature first, and under it whose it is.
+        let (whose, own) = name.rsplit_once(" · ").unwrap_or(("", name));
+        let whose = cut(plain, whose, FINE, 300.0);
+        let half = (plain.width(own, PLAIN + 3).max(plain.width(&whose, FINE)) / 2.0) as i32;
+        let (x, y) = ((x * w as f32) as i32, (y * h as f32) as i32);
+        // Under the panels at the sides it would be read in part.
+        if y < 110 && x - half < 330 || x + half > WINDOW_BELOW.0 as i32 - 16 && !(210..460).contains(&y) || y > h - 160 && x - half < 360 {
             continue;
         }
-        desk.middle(&name, x, y, SMALL, if *owned { GOLD } else { INK }, 2);
-    }
-    desk.kit.slab(desk.frame, 16, 10, (330, 88), Cloth::Wood);
-    desk.left("ЛАГУНА", 34, 48, LARGE, GOLD, 2);
-    let told = cut(desk.pen, &format!("{}: {}", deep.place, deep.creatures), SMALL, 296.0);
-    desk.left(&told, 34, 80, SMALL, INK, 2);
-    if let Some((text, _)) = &deep.news {
-        let text = cut(desk.pen, text, SMALL, 560.0);
-        let wide = desk.pen.width(&text, SMALL) as i32 + 40;
-        desk.kit.slab(desk.frame, 670 - wide / 2, 14, (wide as usize, 50), Cloth::Dark);
-        desk.middle(&text, 670, 47, SMALL, JADE, 2);
-    }
-    if !deep.top.is_empty() {
-        let tall = 48 + 32 * deep.top.len();
-        let y = h - 12 - tall as i32;
-        desk.kit.slab(desk.frame, 16, y, (430, tall), Cloth::Dark);
-        desk.left("Сильнейшие роды", 32, y + 32, SMALL, GOLD, 2);
-        for (n, (name, beaten)) in deep.top.iter().enumerate() {
-            let y = y + 64 + 32 * n as i32;
-            let name = cut(desk.pen, name, SMALL, 310.0);
-            desk.left(&name, 32, y, SMALL, INK, 2);
-            desk.right(&beaten.to_string(), 428, y, SMALL, EMBER, 2);
+        plain.middle(frame, own, x as f32, (y - if whose.is_empty() { 0 } else { 20 }) as f32, PLAIN + 3, if *owned { AMBER } else { WHITE }, 2);
+        if !whose.is_empty() {
+            plain.middle(frame, &whose, x as f32, y as f32, FINE, WHITE, 1);
         }
     }
-    desk.gate(words);
-    desk.middle("Собери своего зверя", 760, h - 52, LARGE, GOLD, 2);
-    desk.middle(&words.invite, 760, h - 18, SMALL, INK, 2);
+    carved.inked(frame, "ЛАГУНА", 24.0, 52.0, LARGE, GOLD, 2);
+    let told = cut(plain, &format!("{} · {}", deep.place, deep.creatures), PLAIN, 300.0);
+    let half = plain.width(&told, PLAIN) / 2.0;
+    plain.middle(frame, &told, 24.0 + half, 80.0, PLAIN, WHITE, 1);
+    if let Some((text, _)) = &deep.news {
+        let text = cut(plain, text, PLAIN, 540.0);
+        let wide = plain.width(&text, PLAIN) as i32 + 44;
+        kit.slab(frame, 650 - wide / 2, 20, (wide as usize, 44), Cloth::Glass);
+        plain.middle(frame, &text, 650.0, 49.0, PLAIN, WHITE, 0);
+    }
+    if !deep.top.is_empty() {
+        let tall = 44 + 28 * deep.top.len();
+        let y = h - 20 - tall as i32;
+        kit.slab(frame, 20, y, (320, tall), Cloth::Glass);
+        plain.write(frame, "Сильнейшие роды", 36.0, (y + 27) as f32, FINE, DIM);
+        for (n, (name, beaten)) in deep.top.iter().enumerate() {
+            let y = (y + 55 + 28 * n as i32) as f32;
+            let name = cut(plain, name, PLAIN, 225.0);
+            plain.write(frame, &name, 36.0, y, PLAIN, WHITE);
+            let beaten = beaten.to_string();
+            let from = 324.0 - plain.width(&beaten, PLAIN);
+            plain.write(frame, &beaten, from, y, PLAIN, AMBER);
+        }
+    }
+    if let Some(code) = &words.code {
+        let side = code.w * 4;
+        let (x, y) = (w - 20 - side as i32 - 28, h - 20 - side as i32 - 56);
+        kit.slab(frame, x, y, (side + 28, side + 56), Cloth::Glass);
+        for (row, column) in (0..side + 12).flat_map(|row| (0..side + 12).map(move |column| (row, column))).filter(|(row, column)| within(*column, *row, side + 12, side + 12, 10.0)) {
+            frame.px[(y as usize + 8 + row) * frame.w + x as usize + 8 + column] = [255; 4];
+        }
+        frame.draw(code, [0, 0, code.w, code.h], [(x + 14) as f32, (y + 14) as f32, side as f32, side as f32], 255);
+        plain.middle(frame, "Играй", (x + side as i32 / 2 + 14) as f32, (y + side as i32 + 44) as f32, PLAIN + 2, AMBER, 0);
+    }
+    let half = carved.width("Собери своего зверя", LARGE) / 2.0;
+    carved.inked(frame, "Собери своего зверя", 700.0 - half, (h - 54) as f32, LARGE, GOLD, 2);
+    plain.middle(frame, &words.invite, 700.0, (h - 24) as f32, PLAIN, WHITE, 1);
 }
 
 #[allow(clippy::too_many_arguments)]
