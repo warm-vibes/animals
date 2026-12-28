@@ -53,15 +53,15 @@ pub fn act(sight: &Sight, price: impl Fn(Power) -> u32) -> String {
     }
 }
 
-/// What to do in a bout, and how to do it from the chat.
-pub const TUG: &str = "Тяни в чате Twitch:  !спаси  или  !сожги";
+/// What to do in a bout, and how to do it from the chat: the numbers stand on the moves themselves.
+pub const MOVES: &str = "Ходи в чате Twitch:  !1 !2 !3  или  !4 !5 !6";
 
 #[must_use]
 pub const fn bout(phase: Phase) -> &'static str {
     match phase {
-        Phase::Omen => "Наведи камеру и угадай: выживет или погибнет",
-        Phase::Struggle => "Наведи камеру и тяни: спаси или сожги",
-        Phase::Outcome => "Следующая схватка через несколько минут",
+        Phase::Omen | Phase::Round | Phase::Reveal => "Наведи камеру и выбери ход",
+        Phase::Last => "Наведи камеру: каждое касание это шаг",
+        Phase::Outcome => "Следующая погоня через несколько минут",
     }
 }
 

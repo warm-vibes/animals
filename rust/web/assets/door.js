@@ -19,7 +19,7 @@ function words(want) {
   if (what === 'b') return { title: 'Торг идёт', line: 'Ставки делают в Telegram. Перебьют твою, и звёзды вернутся', good: true }
   if (what === 'c' && kinds[first]) return { title: 'Болей за своих', line: `Это бесплатно. Самым дружным раз в 5 минут достаётся выводок${kinds[first].of_many ? ` ${kinds[first].of_many}` : ''}`, good: true }
   if (what === 'a') return { title: 'Опекай', line: 'Это бесплатно. Над твоим зверем все увидят твоё имя', good: true }
-  if (what === 'bout') return { title: 'Тяни канат', line: 'Это бесплатно. Твоё имя увидят все, а решающая рука войдёт в летопись', good: true }
+  if (what === 'bout') return { title: 'Выбери ход', line: 'Это бесплатно. Угадай, что сделает другая сторона, и твоё имя увидят все', good: true }
   if (what === 'vote') return { title: 'Твой голос', line: 'Голос бесплатный. Погоду выбирает большинство', good: true }
   return { title: 'Остров ждёт', line: 'В Telegram всё в одно касание: голос и опека бесплатны, а остров запомнит твоё имя', good: true }
 }

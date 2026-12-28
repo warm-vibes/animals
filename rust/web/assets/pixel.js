@@ -112,6 +112,16 @@ const ICONS = {
   crown:'............/............/.y...yy...y./.yy..yy..yy./.yyyyyyyyyy./.yyryybyyry./.yyyyyyyyyy./.oooooooooo./.yyyyyyyyyy./............/............/............',
   mast:'...s....s.../....s..s..../.....ss...../.hhhhhhhhhh./.httttttthh./.httttttthr./.httttttthh./.httttttthy./.hhhhhhhhhh./..hh....hh../............/............',
   back:'............/............/.s..rrrr..s./s..rrrrrr..s/s.rrfrrrrr.s/s.rrrrrrrr.s/s.rrrrrrrr.s/s..rrrrrr..s/.s..rrrr..s./............/............/............',
+  // The moves of a chase.
+  wave:'............/..tt....tt../.tbbt..tbbt./tbbbbttbbbbt/bbnnbbbbnnbb/............/..tt....tt../.tbbt..tbbt./tbbbbttbbbbt/bbnnbbbbnnbb/............/............',
+  tree:'....gggg..../..gglgggdg../.gglggggggd./.glggggggdd./ggggglgggggd/.gggggggddd./.gdggggddd../..ddddddd.../.....ee...../.....ee...../....eeee..../............',
+  herd:'.a..a......./.aaaa.a..a../.akak.aaaa../..aa..akak../..ee...aa.../aaaaaaaeeaa./aaaaaaaaaaaa/aaeaaaaeaaaa/e.e.e.ee.e.e/e.e.e.ee.e.e/............/............',
+  hole:'............/............/....eeee..../..eeaaaaee../.eaaaaaaaae./eaaakkkkaaae/eaakkkkkkaae/eakkkkkkkkae/eakkkkkkkkae/eeeeeeeeeeee/............/............',
+  zig:'...yyyyy..../..yyyyy...../..yyyy....../.yyyy......./.yyyyyyy..../.yyyyyyy..../....yyyy..../...yyyy...../...yyy....../..yyy......./..yy......../..y.........',
+  ring:'....rrrr..../..rr....rr../.r..r..r..r./.r........r./r....cc....r/r.r.cccc.r.r/r.r.cccc.r.r/r....cc....r/.r........r./.r..r..r..r./..rr....rr../....rrrr....',
+  chase:'............/............/rr...rr...../.rr...rr..../..rr...rr.../...rr...rr../....rr...rr./...rr...rr../..rr...rr.../.rr...rr..../rr...rr...../............',
+  eyes:'............/...d..d..d../.dddddddddd./dddddddddddd/ddyyddddyydd/dyykydddkyyd/ddyyddddyydd/dddddddddddd/.dddddddddd./..dd.dd.dd../............/............',
+  horn:'c..........c/cc........cc/.cc......cc./.cc......cc./..cc....cc../..ccc..ccc../...cccccc.../....aaaa..../....akka..../....aaaa..../.....kk...../............',
 }
 const drawn = {}
 /** An icon as a canvas, with its dark edge about it if asked. */
@@ -137,10 +147,10 @@ export const iconOf = name => dress(el('i'), name)
 
 // What each power looks like, where its picture has another name, and the word on its button. A power the page does
 // not know yet still has a picture and a word.
-const LOOKS = { bloom: 'grass', litter: 'brood', land: 'lands', drought: 'dry' }
+const LOOKS = { bloom: 'grass', litter: 'brood', land: 'lands', drought: 'dry', breath: 'heal', fog: 'frost', bone: 'brood', trap: 'plague', aid: 'wolves' }
 const VERBS = {
   rain: 'Пролить', bloom: 'Вырастить', heal: 'Исцелить', litter: 'Подарить', ark: 'Призвать', land: 'Открыть',
-  mutant: 'Пробудить', revolt: 'Поднять', drought: 'Иссушить', frost: 'Заморозить', plague: 'Наслать', wolves: 'Спустить', fire: 'Поджечь', meteor: 'Обрушить',
+  mutant: 'Пробудить', revolt: 'Поднять', drought: 'Иссушить', frost: 'Заморозить', plague: 'Наслать', wolves: 'Спустить', fire: 'Поджечь', meteor: 'Обрушить', breath: 'Вдохнуть', fog: 'Напустить', bone: 'Бросить', trap: 'Поставить', aid: 'Позвать',
 }
 export const look = (id, good) => { const name = LOOKS[id] || id; return ICONS[name] ? name : good ? 'leaf' : 'flame' }
 export const verb = (id, good) => VERBS[id] || (good ? 'Сделать' : 'Устроить')

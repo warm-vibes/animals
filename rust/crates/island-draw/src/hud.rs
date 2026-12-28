@@ -8,7 +8,7 @@ use crate::opening;
 use crate::scene::{Art, Label, View};
 use crate::text::Pen;
 use crate::timeline::{Timeline, PLAYED};
-use island_core::feed::{Bout, Play, OMEN, OUTCOME, STRUGGLE};
+use island_core::feed::{Bout, Play, LAST_CHANCE, OMEN, OUTCOME, REVEAL, ROUND};
 use island_core::Kind;
 
 const SEASONS: [&str; 4] = ["Весна", "Лето", "Осень", "Зима"];
@@ -222,62 +222,129 @@ impl Desk<'_> {
         }
     }
 
-    /// A bout, where the page has it: who it is about, the clock, the rope, and how it came out.
-    fn bout(&mut self, bout: &Bout, words: &Words) {
-        const SIZE: (usize, usize) = (716, 204);
-        let last = bout.phase == STRUGGLE && bout.left <= 10.0;
-        let (x, y) = ((self.w - SIZE.0 as i32) / 2, self.h - SIZE.1 as i32 - 12);
-        let (right, room) = (x + SIZE.0 as i32 - 20, SIZE.0 as f32 - 130.0);
-        self.kit.slab(self.frame, x, y, SIZE, if last { Cloth::Hot } else { Cloth::Told });
-        self.kit.porthole(self.frame, x + 14, y + 12, 76);
-        if let Some(animal) = self.art.animals.get(usize::from(bout.kind)) {
-            self.frame.draw(animal, [2, 4, 28, 28], [(x + 24) as f32, (y + 20) as f32, 56.0, 56.0], 255);
-        }
-        let over = bout.phase == OUTCOME;
-        if over {
-            self.within(&bout.title, x + 104, y + 46, LARGE, if bout.lives { JADE } else { EMBER }, room);
-            if !bout.after.is_empty() {
-                let from = self.pen.width(&bout.title, LARGE) as i32 + 18;
-                self.within(&bout.after, x + 104 + from, y + 46, SMALL, GOLD, room - from as f32);
-            }
-            self.within(&bout.decided, x + 104, y + 82, SMALL, GOLD, room);
-        } else {
-            self.right(&clock(bout.left), right, y + 46, LARGE, if last { RED } else { GOLD }, 2);
-            self.within(&bout.name, x + 104, y + 46, LARGE, GOLD, room - 90.0);
-            let (told, ink) = match (&bout.push, bout.phase) {
-                (Some((who, true)), STRUGGLE) => (format!("{who} спасает"), JADE),
-                (Some((who, false)), STRUGGLE) => (format!("{who} жжёт"), EMBER),
-                (None, STRUGGLE) => (format!("{} против: {}", bout.threat, bout.name), INK),
-                _ => (bout.line.clone(), INK),
-            };
-            let told = if bout.phase == OMEN { told.split(". ").last().unwrap_or_default().to_owned() } else { told };
-            self.within(&told, x + 104, y + 82, SMALL, ink, room);
-        }
-        let share = match (over, bout.lives) {
-            (true, true) => 1.0,
-            (true, false) => 0.0,
-            _ => f32::from(bout.odds) / 100.0,
+    /// One move of a bout: its picture, its number for the chat, and its word; `lit` when it is the one that was chosen.
+    fn a_move(&mut self, bout: &Bout, side: usize, what: usize, (x, y): (i32, i32), lit: Option<bool>) {
+        const SIZE: (usize, usize) = (134, 122);
+        let cloth = match lit {
+            Some(true) => Cloth::Gold,
+            Some(false) => Cloth::Dark,
+            None if side == 0 => Cloth::Good,
+            None => Cloth::Ill,
         };
-        let (from, span) = (x + 24, SIZE.0 as i32 - 48);
-        self.kit.rope(self.frame, from, y + 104, (span as usize, 34), share, false);
-        self.kit.gem(self.frame, from + (span as f32 * share) as i32, y + 121, 3);
-        if over {
-            let told = if bout.right.is_empty() { "Исход никто не угадал".to_owned() } else { format!("Угадали: {}", bout.right) };
-            let told = cut(self.pen, &told, SMALL, SIZE.0 as f32 - 48.0);
-            self.middle(&told, self.w / 2, y + 180, SMALL, INK, 2);
-        } else {
-            let (good, ill) = if bout.phase == OMEN { ("Выживет", "Погибнет") } else { ("Спаси", "Сожги") };
-            self.left(&format!("{good} {}%", bout.odds), from, y + 180, SMALL, JADE, 2);
-            self.right(&format!("{}% {ill}", 100 - bout.odds), from + span, y + 180, SMALL, EMBER, 2);
-            self.middle(&bout.word, self.w / 2, y + 180, SMALL, GOLD, 2);
+        self.kit.slab(self.frame, x, y, SIZE, cloth);
+        self.kit.icon(self.frame, &bout.pics[side][what], x + 46, y + 28, 3);
+        let ink = if lit == Some(true) { DARK } else { INK };
+        let edge = if lit == Some(true) { 0 } else { 2 };
+        self.left(&format!("!{}", side * 3 + what + 1), x + 10, y + 32, SMALL, if lit == Some(true) { DARK } else { GOLD }, edge);
+        if side == 0 && usize::from(bout.best) == what {
+            // The place is for it.
+            self.right("▲", x + SIZE.0 as i32 - 10, y + 32, SMALL, if lit == Some(true) { DARK } else { JADE }, edge);
         }
-        // How to take part, over it: from the chat while one is read, and else with a phone.
-        if !over && let Some(how) = words.call.last() {
-            let how = if bout.phase == OMEN { bout.line.split(". ").next().unwrap_or(how) } else { how };
-            self.middle(how, self.w / 2, y - 14, SMALL, GOLD, 2);
+        let word = &bout.moves[side][what];
+        self.middle(word, x + SIZE.0 as i32 / 2, y + 100, if self.pen.width(word, SMALL) > SIZE.0 as f32 - 10.0 { 20 } else { SMALL }, ink, edge);
+        if lit.is_some() && bout.marks[side][what] > 0 {
+            self.marks(x + SIZE.0 as i32 / 2, y - 14, bout.marks[side][what], side);
         }
-        if bout.phase == OMEN && let Some(how) = words.call.first() {
-            self.middle(how, self.w / 2, y - 48, SMALL, INK, 2);
+    }
+
+    /// The people of a side as marks in a row about `x`, at most twelve, and past that their number.
+    fn marks(&mut self, x: i32, y: i32, many: u32, side: usize) {
+        let shown = many.min(12) as i32;
+        let ink = if side == 0 { [107, 232, 154, 255] } else { [255, 106, 60, 255] };
+        for n in 0..shown {
+            let left = x - shown * 7 + n * 14;
+            self.frame.rect(left, y, 12, 12, [20, 14, 10, 255]);
+            self.frame.rect(left + 2, y + 2, 8, 8, ink);
+        }
+        if many > 12 {
+            self.left(&many.to_string(), x + shown * 7 + 8, y + 14, SMALL, if side == 0 { JADE } else { EMBER }, 2);
+        }
+    }
+
+    /// How far they are apart: five paws in a row, those between them lit.
+    fn paws(&mut self, x: i32, y: i32, gap: u8) {
+        for n in 0..5 {
+            let (left, lit) = (x + n * 44, n < i32::from(gap));
+            let ink = if lit { if gap <= 1 { [255, 75, 46, 255] } else { [255, 210, 94, 255] } } else { [96, 76, 58, 255] };
+            for (dx, dy, w, h) in [(10, 14, 16, 14), (2, 8, 8, 8), (10, 0, 7, 10), (19, 0, 7, 10), (27, 8, 8, 8)] {
+                self.frame.rect(left + dx - 2, y + dy - 2, w + 4, h + 4, [20, 14, 10, 255]);
+            }
+            for (dx, dy, w, h) in [(10, 14, 16, 14), (2, 8, 8, 8), (10, 0, 7, 10), (19, 0, 7, 10), (27, 8, 8, 8)] {
+                self.frame.rect(left + dx, y + dy, w, h, ink);
+            }
+        }
+    }
+
+    /// A bout, where the page has it: who it is about and how near its hunters are, the moves of both sides with their
+    /// people, what they came to, and how it all came out.
+    fn bout(&mut self, bout: &Bout, words: &Words) {
+        const TALL: i32 = 92;
+        let (wide, choosing) = (860, matches!(bout.phase, ROUND | REVEAL));
+        let (x, last) = ((self.w - wide) / 2, bout.phase == LAST_CHANCE);
+        // The moves stand at the foot, and what tells of them over it.
+        let y = self.h - TALL - if choosing { 150 } else { 12 };
+        self.kit.slab(self.frame, x, y, (wide as usize, TALL as usize), if last { Cloth::Hot } else { Cloth::Told });
+        self.kit.porthole(self.frame, x + 10, y + 8, 72);
+        if let Some(animal) = self.art.animals.get(usize::from(bout.kind)) {
+            self.frame.draw(animal, [2, 4, 28, 28], [(x + 18) as f32, (y + 14) as f32, 56.0, 56.0], 255);
+        }
+        let (left, right) = (x + 94, x + wide - 20);
+        let (head, ink, foot) = match bout.phase {
+            OMEN => {
+                let (first, rest) = bout.line.split_once(". ").unwrap_or((&bout.line, ""));
+                (if rest.is_empty() { bout.name.clone() } else { first.to_owned() }, GOLD, if rest.is_empty() { bout.line.clone() } else { rest.to_owned() })
+            }
+            ROUND => match &bout.card {
+                Some((who, card, does)) => (format!("{who}: {card}"), GOLD, does.clone()),
+                None => (format!("{} и {}", bout.name, bout.foe), GOLD, format!("Их любимый ход: {}", bout.moves[1][usize::from(bout.habits[1].min(2))])),
+            },
+            REVEAL => (
+                match bout.delta {
+                    0 => "Вровень".to_owned(),
+                    n => format!("Отрыв {}{}", if n > 0 { "+" } else { "−" }, n.abs()),
+                },
+                if bout.delta >= 0 { JADE } else { EMBER },
+                bout.told.split(": ").next().unwrap_or_default().to_owned(),
+            ),
+            LAST_CHANCE => ("Последний шанс".to_owned(), GOLD, "Каждое касание: шаг".to_owned()),
+            _ => (bout.title.clone(), if bout.lives { JADE } else { EMBER }, if bout.after.is_empty() { bout.decided.clone() } else { bout.after.clone() }),
+        };
+        let over = bout.phase == OUTCOME;
+        let room = (right - left) as f32 - if over { 0.0 } else { 330.0 };
+        self.within(&head, left, y + 42, LARGE, ink, room);
+        self.within(&foot, left, y + 76, SMALL, INK, (right - left) as f32 - if choosing { 20.0 } else if last { 340.0 } else { 0.0 });
+        if last {
+            // The way to safety, step by step.
+            self.kit.rope(self.frame, right - 320, y + 34, (320, 30), f32::from(bout.steps) / 100.0, false);
+            self.kit.gem(self.frame, right - 320 + 320 * i32::from(bout.steps.min(100)) / 100, y + 49, 3);
+        } else if !over {
+            self.paws(right - 310, y + 12, bout.gap);
+            self.right(&clock(bout.left), right, y + 42, LARGE, if bout.left <= 4.0 { RED } else { GOLD }, 2);
+        }
+        if choosing {
+            let (foot, both) = (self.h - 134, [x, x + wide - 3 * 138 + 4]);
+            for side in 0..2 {
+                for what in 0..3 {
+                    let lit = bout.chosen.map(|chosen| usize::from(chosen[side]) == what);
+                    self.a_move(bout, side, what, (both[side] + 138 * what as i32, foot), lit);
+                }
+                if bout.phase == ROUND && bout.people[side] > 0 {
+                    // Who is there is seen, and not what they choose.
+                    self.marks(both[side] + 205, self.h - 142, bout.people[side], side);
+                }
+            }
+        }
+        let told = match (&bout.seer, bout.phase) {
+            (Some((who, many)), REVEAL | OUTCOME) => Some((format!("Провидец: {who}, {many} подряд"), JADE)),
+            _ if over => Some((bout.decided.clone(), GOLD)).filter(|_| !bout.after.is_empty()),
+            (_, OMEN | LAST_CHANCE) => words.call.last().map(|how| (how.clone(), GOLD)),
+            _ => None,
+        };
+        if let Some((told, ink)) = told {
+            self.middle(&told, self.w / 2, y - 14, SMALL, ink, 2);
+        }
+        if bout.phase == ROUND {
+            self.middle(&format!("Раунд {} из 3", bout.round), self.w / 2, y - 14, SMALL, GOLD, 2);
         }
     }
 
@@ -290,10 +357,10 @@ impl Desk<'_> {
         let edge = if play.good { 0.0 } else { self.w as f32 };
         let corner = (edge + side * 142.0, self.h as f32 - 60.0);
         // An ill card is held beside the code, never over it.
-        let held = (edge + side * if play.good { 140.0 } else { 320.0 }, self.h as f32 - if line.bout.is_some() { 380.0 } else { 330.0 });
+        let held = (edge + side * if play.good { 140.0 } else { 320.0 }, self.h as f32 - if line.bout.is_some() { 440.0 } else { 330.0 });
         let share = (line.mood / 100.0).clamp(0.0, 1.0);
         let rope = match &line.bout {
-            Some(bout) => (self.w as f32 / 2.0 + (f32::from(bout.odds) / 100.0 - 0.5) * 668.0, self.h as f32 - 95.0),
+            Some(_) => (self.w as f32 / 2.0 + 200.0, self.h as f32 - 210.0),
             None => (self.w as f32 / 2.0 + (share - 0.5) * 376.0, 39.0),
         };
         let toward = |from: (f32, f32), to: (f32, f32), t: f32| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
@@ -402,7 +469,10 @@ pub fn draw(frame: &mut Frame, view: View, line: &Timeline, art: &Art, words: &W
     if line.bout.is_none() {
         desk.top(line);
     }
-    desk.faces(words);
+    // In a round the moves of both sides stand where the faces do.
+    if !line.bout.as_ref().is_some_and(|bout| matches!(bout.phase, ROUND | REVEAL)) {
+        desk.faces(words);
+    }
     desk.gate(words);
     let play = line.play();
     let fan = words.fanned - (FAN_EVERY - FAN);

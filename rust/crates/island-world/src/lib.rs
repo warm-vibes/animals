@@ -318,7 +318,9 @@ pub struct World {
     /// How ripe a long golden age is for its fall, and the fall itself.
     #[serde(default)]
     pub glut: glut::Glut,
-    #[serde(default)]
+    /// Kept under a name of its own: the bouts of before the chase were of another shape, and a save that has one is read
+    /// without it.
+    #[serde(default, rename = "chases")]
     pub bouts: bout::Bouts,
     /// New land that is still to be shown.
     #[serde(default)]

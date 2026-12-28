@@ -227,6 +227,9 @@ impl Animal {
         if !self.tale.title.is_empty() {
             return &self.tale.title;
         }
+        if !self.tale.nick.is_empty() {
+            return &self.tale.nick;
+        }
         let of_mark = if self.tale.first { self.genes.mark.name(self.female, self.id) } else { None };
         of_mark.unwrap_or_else(|| names::name(self.kind, self.female, self.id))
     }

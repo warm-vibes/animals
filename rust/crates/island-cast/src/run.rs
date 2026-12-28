@@ -340,7 +340,7 @@ fn call_of(world: &World, hub: &Hub) -> Vec<String> {
     let bout = world.bouts.on.as_ref().map(|bout| bout.phase);
     let mut call = vec![bout.map_or_else(|| call::act(&sight, |power| hub.price(power)), |phase| call::bout(phase).to_owned())];
     if hub.chat_on.load(Ordering::Relaxed) {
-        call.push(if bout.is_some() { call::TUG.to_owned() } else { call::chat(choices_of(world).as_deref()) });
+        call.push(if bout.is_some() { call::MOVES.to_owned() } else { call::chat(choices_of(world).as_deref()) });
     }
     call
 }
@@ -361,13 +361,15 @@ fn now_of(world: &World, seq: u64, first: u64, hub: &Hub) -> Now {
         vote,
         next_vote: (world.crowd.next_vote - world.time).max(0.0) as f32,
         // New land is not offered once the world has all it can keep alive: asked for anyway, it is refused and repaid.
-        menu: menu(hub).into_iter().filter(|item| item.id != Power::NewLand.id() || world.can_grow()).collect(),
+        // Nor a card of the chase while none is on.
+        menu: menu(hub).into_iter().filter(|item| (item.id != Power::NewLand.id() || world.can_grow()) && (world.bouts.open() || !Power::of(item.id).is_some_and(Power::of_chase))).collect(),
         deck: world.offers().map(|deed| offer(deed, world.time)).collect(),
         sectors: world.open.len(),
         breeds: breeds_of(world),
         ended: world.ended,
         title: world.title.clone(),
         brink: world.on_the_brink(),
+        chase: world.bouts.open(),
     }
 }
 
@@ -411,7 +413,8 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             carry(world, data, order, reply, |world| {
                 world.cast(power, kind, &by, director.focus())?;
                 // Within the same act, so it is saved with it and an order asked again does not pull again.
-                if paid {
+                // A card of the chase has weighed already.
+                if paid && !power.of_chase() {
                     world.paid_push(&by, power.good(), power.stars());
                 }
                 Ok(())
@@ -447,23 +450,12 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             let _ = reply.send(world.vote(&viewer, choice));
         }
         Ask::Cheer { viewer, kind } => world.cheer(&viewer, kind),
-        Ask::Tug { viewer, shown, saves, reply } => {
-            let _ = reply.send(world.push(&viewer, &shown, saves));
+        Ask::Move { viewer, shown, choice, reply } => {
+            let taken = choice.is_some_and(|(side, what)| world.choose(&viewer, &shown, side, what));
+            let _ = reply.send((taken, world.peek(&viewer)));
         }
-        Ask::Guess { viewer, shown, lives, reply } => {
-            let _ = reply.send(world.guess(&viewer, &shown, lives));
-        }
-        Ask::Adopt { viewer, shown, id, swap, reply } => {
-            // The old one is let go only for one that can be taken.
-            if swap && world.animals.iter().any(|a| a.id == id && world.may_take(a) && a.ward.as_ref().is_none_or(|(key, _)| *key != viewer)) {
-                world.release(&viewer);
-            }
-            let taken = world.adopt(&viewer, &shown, id);
-            if taken {
-                // A viewer told the animal is theirs finds it theirs after a restart too.
-                save(world, data);
-            }
-            let _ = reply.send(taken);
+        Ask::Steps { viewer, shown, side, steps, reply } => {
+            let _ = reply.send(world.step_on(&viewer, &shown, side, steps));
         }
         // The camera is not the world's: whoever runs both turns it.
         Ask::Look { .. } => {}
@@ -500,6 +492,7 @@ fn after(ended: &mut World, seed: u64) -> World {
     let mut world = World::new(seed, ended.number + 1);
     world.last_order = std::mem::take(&mut ended.last_order);
     world.carry_lines(ended);
+    world.bouts.readers = std::mem::take(&mut ended.bouts.readers);
     world.deck = std::mem::take(&mut ended.deck).outlived();
     world
 }
@@ -710,28 +703,33 @@ mod tests {
     }
 
     #[test]
-    fn a_paid_order_pulls_the_rope_once_however_often_it_is_asked() {
-        let data = folder("tug");
+    fn a_paid_card_of_the_chase_acts_once_however_often_it_is_asked_and_is_refused_with_no_chase() {
+        let data = folder("chase");
         let mut world = World::new(7, 1);
         let director = Director::new(&world);
+        let lay = |world: &mut World, order: &str| {
+            let (reply, mut heard) = oneshot::channel();
+            answer(world, &director, &data, Ask::Cast { order: order.to_owned(), power: Power::Breath, kind: None, by: "Вася".to_owned(), reply });
+            heard.try_recv().ok()
+        };
+        assert_eq!(lay(&mut world, "z"), Some(Err("NoChase".to_owned())), "refused, and so paid back");
         for _ in 0..2400 {
             world.bouts_step(DT);
             world.step();
-            if world.bout_told().is_some_and(|bout| bout.phase == island_core::feed::STRUGGLE) {
+            if world.bout_told().is_some_and(|bout| bout.phase == island_core::feed::ROUND) {
                 break;
             }
         }
-        let odds = |world: &World| world.bout_told().map(|bout| (bout.phase, bout.odds, bout.push));
-        let before = odds(&world).expect("a bout");
-        // Its save fails: carried out, not answered, and the rope is pulled already.
-        assert_eq!(rain(&mut world, &director, &data, "a"), None);
-        let after = odds(&world).expect("a bout");
-        assert!(after.1 > before.1 && after.2 == Some(("Вася".to_owned(), true)), "{before:?} {after:?}");
+        let gap = |world: &World| world.bout_told().map(|bout| bout.gap);
+        let before = gap(&world).expect("a bout");
+        // Its save fails: carried out, not answered, and the gap is wider already.
+        assert_eq!(lay(&mut world, "a"), None);
+        assert_eq!(gap(&world), Some(before + 1));
         std::fs::create_dir_all(&data).expect("a folder");
-        assert_eq!(rain(&mut world, &director, &data, "a"), Some(Ok(())));
+        assert_eq!(lay(&mut world, "a"), Some(Ok(())));
         let mut kept = on_disk(&data);
-        assert_eq!(rain(&mut kept, &director, &data, "a"), Some(Ok(())), "nor after a restart");
-        assert_eq!((odds(&world), odds(&kept)), (Some(after.clone()), Some(after)));
+        assert_eq!(lay(&mut kept, "a"), Some(Ok(())), "nor after a restart");
+        assert_eq!((gap(&world), gap(&kept)), (Some(before + 1), Some(before + 1)));
         let _ = std::fs::remove_dir_all(&data);
     }
 

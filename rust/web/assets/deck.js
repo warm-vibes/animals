@@ -189,7 +189,7 @@ free.onclick = () => press(async body => { const r = await post('gift', body); i
 
 /** The card flies off to the rope that good and ill pull. */
 function cast(host, fair, rank) {
-  const from = host.getBoundingClientRect(), rope = $(document.body.classList.contains('bout') ? 'tugKnot' : 'knot'), to = rope.firstElementChild.getBoundingClientRect(), ghost = copyOf(host)
+  const from = host.getBoundingClientRect(), rope = $(document.body.classList.contains('bout') ? 'boutPaws' : 'knot'), to = rope.firstElementChild.getBoundingClientRect(), ghost = copyOf(host)
   ghost.className = 'ghost'; ghost.style.cssText = `left:${from.left}px;top:${from.top}px;width:${from.width}px;height:${from.height}px`
   $('fx').append(ghost)
   const dx = to.left + to.width / 2 - from.left - from.width / 2, dy = to.top + to.height / 2 - from.top - from.height / 2

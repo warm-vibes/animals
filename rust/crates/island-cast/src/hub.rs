@@ -6,7 +6,7 @@ use crate::wards::Wards;
 use island_core::feed::{Beat, Patch, Said};
 use island_core::{Kind, Sector, Vec2};
 use island_draw::kit::Face;
-use island_world::bout::Pushed;
+use island_world::bout::Peek;
 use island_world::deed::Deed;
 use island_world::lives::Story;
 use island_world::secrets::Found;
@@ -62,9 +62,11 @@ pub enum Ask {
     Carried { order: String, reply: oneshot::Sender<bool> },
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
-    /// A free push of the rope in a bout, for its hero's life or against it; and a guess whether it lives.
-    Tug { viewer: String, shown: String, saves: bool, reply: oneshot::Sender<Pushed> },
-    Guess { viewer: String, shown: String, lives: bool, reply: oneshot::Sender<bool> },
+    /// A free choice in a round of a bout, for one side or the other: whether it was taken; and with none to make, only what
+    /// the viewer may know of their side and of themselves.
+    Move { viewer: String, shown: String, choice: Option<(usize, u8)>, reply: oneshot::Sender<(bool, Peek)> },
+    /// Free steps in its last chance.
+    Steps { viewer: String, shown: String, side: usize, steps: u32, reply: oneshot::Sender<bool> },
     /// To take an animal; with `swap`, in place of the one the viewer has.
     Adopt { viewer: String, shown: String, id: u32, swap: bool, reply: oneshot::Sender<bool> },
     /// A viewer is here: their line does not sleep, or wakes.
@@ -148,6 +150,8 @@ pub struct Now {
     pub title: String,
     /// It stands on the brink: harmony is low, or a fall has begun.
     pub brink: bool,
+    /// A chase is on, and cards of the chase may be laid.
+    pub chase: bool,
 }
 
 pub struct Hub {

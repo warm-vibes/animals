@@ -83,22 +83,21 @@
   <button id="landGo" class="b3 jd landGo" hidden><b>К земле</b></button>
   <button id="landSkip" class="b3 landGo" hidden><b>Не сейчас</b></button>
   <button id="boutNext" class="plaque" hidden></button>
-  <button id="boutChip" class="boutChip" aria-label="Открыть схватку" hidden><b id="chipName"></b><span id="chipOdds"></span><span id="chipClock"></span></button>
+  <div id="boutChip" class="boutChip" hidden><button id="chipOpen" aria-label="Открыть погоню"><b id="chipName"></b><span id="chipPaws" class="paws"></span><span id="chipClock"></span></button><span id="chipMoves" class="chipMoves"></span></div>
   <footer id="dock">
     <div id="auction" class="auction" hidden>
       <button id="bidOpen" aria-label="Торг: выбрать ставку"><i id="bidIcon"></i><span class="words"><b id="bidLot"></b><small id="bidWho"></small></span><span class="sums"><canvas id="bidNow" class="pt"></canvas><canvas id="bidClock" class="pt"></canvas></span></button>
       <button id="bidRaise" class="b3 gd" aria-label="Перебить ставку"><canvas id="bidVerb" class="pt"></canvas><canvas id="bidNext" class="pt"></canvas></button>
       <i class="time"><i id="bidFill"></i></i>
     </div>
-    <section id="bout" class="boutBox" aria-label="Схватка" hidden>
-      <div class="boutHead"><button id="boutFace" class="face-round" aria-label="К герою"></button><span class="words"><b id="boutName"></b><small id="boutLine"></small><small id="boutMine" class="plaque gold" hidden>Твой зверь</small></span><canvas id="boutClock" class="pt"></canvas><button id="boutShut" class="boutShut" aria-label="Свернуть схватку"><i></i></button></div>
-      <div class="tug"><b id="oddsGood"></b><span class="rope"><span class="ropeIn"><i id="tugGood"></i></span><span id="tugKnot"><i></i></span></span><b id="oddsIll"></b></div>
-      <div id="boutActs" class="boutActs">
-        <button id="pushGood" class="b3 face jd" aria-label="Спаси"><i data-ic="leaf"></i><span><canvas id="pushGoodWord" class="pt"></canvas><small id="manyGood"></small></span></button>
-        <button id="boutCard" class="b3 orb gd" aria-label="Силы"><b>Сила</b></button>
-        <button id="pushIll" class="b3 face em cx" aria-label="Сожги"><i data-ic="flame"></i><span><canvas id="pushIllWord" class="pt"></canvas><small id="manyIll"></small></span></button>
+    <section id="bout" class="boutBox" aria-label="Погоня" hidden>
+      <div class="boutHead"><button id="boutFace" class="face-round" aria-label="К герою"></button><span class="words"><b id="boutName"></b><small id="boutLine"></small><small id="boutMine" class="plaque gold" hidden>Твой зверь</small></span><span class="boutGap"><canvas id="boutClock" class="pt"></canvas><span id="boutPaws" class="paws" aria-label="Отрыв"></span></span><button id="boutShut" class="boutShut" aria-label="Свернуть погоню"><i></i></button></div>
+      <div id="boutMoves" class="boutMoves"><small id="sideGood" class="side"></small><div id="movesGood" class="mvs"></div><small id="sideIll" class="side ill"></small><div id="movesIll" class="mvs"></div></div>
+      <div id="boutSteps" class="boutSteps" hidden>
+        <span class="rope"><span class="ropeIn"><i id="stepsGood"></i></span><span id="stepsKnot"><i></i></span></span>
+        <div class="two"><button id="stepGood" class="b3 face jd"><b>Беги</b></button><button id="stepIll" class="b3 face em cx"><b>Лови</b></button></div>
       </div>
-      <p id="boutRight" class="boutRight" hidden></p>
+      <div id="boutCards" class="boutCards"></div>
       <small id="boutHow" class="boutHow"></small>
     </section>
     <div class="faces">

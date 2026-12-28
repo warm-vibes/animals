@@ -78,6 +78,9 @@ pub struct Tale {
     /// Bouts it came out of alive; and whom it has not forgotten: one that got away from it, or its mother's hunter.
     #[serde(skip_serializing_if = "nothing")]
     pub scars: u16,
+    /// What it is called since it got away: its name and a byname.
+    #[serde(skip_serializing_if = "nothing")]
+    pub nick: String,
     #[serde(skip_serializing_if = "nothing")]
     pub grudge: u32,
 }
