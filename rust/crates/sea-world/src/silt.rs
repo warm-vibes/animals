@@ -143,7 +143,8 @@ impl Sea {
         let mut up = Vec::new();
         for c in self.all.iter_mut().filter(|c| u32::from(c.id) % SECOND == turn && !c.guest && !c.cells.is_empty() && c.go.at.y < LOW + c.able.reach * 0.4) {
             let (n, own, led) = (square(c.go.at), c.genes.bed, c.rung > 0);
-            let hungry = c.food < c.need() * 1.2;
+            // The wild gather as much here as from crumbs: what is laid by is what their young are made of.
+            let hungry = c.food < c.need() * if led { 1.2 } else { crate::sea::ENOUGH };
             if digs(c) && !led {
                 // Loose mud gives more than hard, and digging makes it loose.
                 let had = self.silt.mud[n];
@@ -167,7 +168,7 @@ impl Sea {
                 if own > 0.5 {
                     // Those who live among them are fed by what they drop, and tend them.
                     if hungry {
-                        c.food += 0.1 * much;
+                        c.food += 0.25 * much;
                     }
                 } else if !led {
                     let bare = c.able.thorn <= 0.0 && !c.cells.iter().any(|cell| cell.kind == Kind::Shell);

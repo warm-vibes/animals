@@ -1,5 +1,5 @@
 //! What comes of evolution in hours of the sea by itself: `evolve <hours> <seeds> [law=number …] [/ law=number …]`, each
-//! set of laws in its turn, where a law may be `food`, `mouth`, `tight`, `teeth`, `meat`, `blind`, `image`, `sick`, `apart`, `carrion`, `cold`, `fangs` or `doom`. For tuning, and for the long proof.
+//! set of laws in its turn, where a law may be `food`, `mouth`, `tight`, `teeth`, `meat`, `blind`, `image`, `sick`, `apart`, `carrion`, `cold`, `fangs` or `doom` (2: one every twenty minutes). For tuning, and for the long proof.
 use sea_world::sea::{Creature, SECOND, Sea};
 
 fn main() {
@@ -8,7 +8,7 @@ fn main() {
     for laws in words[2..].split(|w| w == "/") {
     println!("LAWS {laws:?}");
     for seed in 1..=seeds {
-        let mut sea = Sea::new(seed);
+        let (mut sea, mut forced) = (Sea::new(seed), false);
         for (law, n) in laws.iter().filter_map(|w| w.split_once('=')) {
             let n: f32 = n.parse().unwrap();
             match law {
@@ -16,7 +16,7 @@ fn main() {
                 "tight" => sea.laws.tight = n,
                 "mouth" => sea.laws.mouth = n,
                 "bare" => sea.laws.bare = n,
-                "doom" => sea.laws.doom = n > 0.0,
+                "doom" => (sea.laws.doom, forced) = (n == 1.0, n > 1.0),
                 "meat" => sea.laws.meat = n,
                 "teeth" => sea.laws.teeth = n,
                 "blind" => sea.laws.blind = n,
@@ -33,7 +33,7 @@ fn main() {
         // minutes; and how many species of four and more there were.
         let (mut over, mut all_looks, mut living, mut reign, mut top, mut dooms) = (0, 0, 0, Vec::<u32>::new(), Vec::<(u16, u32)>::new(), Vec::new());
         let mut since = 0;
-        // Whoever was first as a disaster began: how many they were, how many a minute after it, and whether another is
+        // Whoever was first as a disaster began: how many they were, how many three minutes after it, and whether another is
         // first now.
         let (mut ruled, mut felled) = ((0, 0), Vec::new());
         for half in 0..hours * 2 {
@@ -41,6 +41,10 @@ fn main() {
             // Every ten seconds: how many forms have three and more, hunters, crumbs, and the least of the first two.
             let (mut forms, mut hunters, mut crumbs, mut least, mut looks) = (0, 0, 0, [99; 2], 0);
             for _ in 0..1800 * SECOND {
+                // To see many of them: one every twenty minutes, each kind in its turn.
+                if forced && sea.tick % (1200 * SECOND) == 600 * SECOND {
+                    sea.doom(sea_world::doom::Doom::ALL[(sea.tick / (1200 * SECOND) + seed as u32) as usize % 5]);
+                }
                 sea.step();
                 for f in &sea.flashes {
                     if f.what as u8 == 2 { ends[usize::from(f.b == 0)] += 1; }
@@ -54,10 +58,10 @@ fn main() {
                 if sea.fate.coming.is_some_and(|c| sea.tick == c.from) {
                     ruled = first(&sea);
                 }
-                if ruled.0 > 0 && sea.tick == sea.fate.last + 60 * SECOND {
+                if ruled.0 > 0 && sea.tick == sea.fate.last + 180 * SECOND {
                     let now = first(&sea);
                     let left = sea.all.iter().filter(|c| c.species == ruled.0).count();
-                    felled.push((ruled.1, left, now.0 != ruled.0));
+                    felled.push((dooms.last().map_or("", |d: &String| d.split(' ').next().unwrap_or("")).to_owned(), ruled.1, left, now.0 != ruled.0));
                     ruled = (0, 0);
                 }
                 if let Some(c) = sea.fate.coming.filter(|c| sea.tick == c.till - SECOND) {

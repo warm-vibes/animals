@@ -121,7 +121,7 @@ pub struct Creature {
 }
 
 /// How many times what a child costs one of the wild gathers before it stops: who finds more has more young.
-const ENOUGH: f32 = 3.0;
+pub(crate) const ENOUGH: f32 = 1.8;
 
 impl Creature {
     #[must_use]
@@ -2045,8 +2045,8 @@ impl Sea {
             if c.owner == 0 && !c.guest {
                 // Oxygen is poison to those who have not learnt to breathe it.
                 let sour = 1.2f32.mul_add(self.air.at(at, bay) * (1.0 - ways[2]), 1.0);
-                // The small lose their warmth sooner than the large.
-                let chill = if cold > 0.0 { cold * 12.0 / (4.0 + c.cells.len() as f32) * (1.0 - heat(at, &vents)) } else { 0.0 };
+                // The small lose their warmth sooner than the large, and the lean sooner than the fat.
+                let chill = if cold > 0.0 { cold * 12.0 / (4.0 + c.cells.len() as f32) / (1.0 + 0.6 * c.able.belly) * (1.0 - heat(at, &vents)) } else { 0.0 };
                 c.food -= (keep(&ways, c.cells.len(), c.work) * sour + dear + chill) * DT;
                 if c.food < 0.0 {
                     c.food = 0.0;

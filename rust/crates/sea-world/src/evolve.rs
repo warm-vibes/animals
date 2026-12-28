@@ -57,7 +57,7 @@ pub struct Laws {
 
 impl Default for Laws {
     fn default() -> Self {
-        Self { food: 1.5, mouth: 1.5, tight: 0.1, teeth: 0.15, meat: 2.0, blind: 0.35, image: 4.0, sick: 0.02, apart: 1.8, cold: 0.0, fangs: 1.0, carrion: 0.4, bare: 4.0, doom: true }
+        Self { food: 2.2, mouth: 1.5, tight: 0.1, teeth: 0.15, meat: 1.5, blind: 0.35, image: 4.0, sick: 0.02, apart: 1.8, cold: 0.0, fangs: 1.0, carrion: 0.4, bare: 4.0, doom: true }
     }
 }
 

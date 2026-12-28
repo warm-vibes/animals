@@ -6,15 +6,20 @@
 use sea_world::body::{Genes, Kind};
 use sea_world::sea::{Creature, SECOND, Sea};
 
+fn share(has: bool) -> f32 {
+    f32::from(u8::from(has))
+}
+
+/// What is looked at: how many times cells double in it, whether it has armour, teeth or a belly, and measures.
 type Trait = (&'static str, fn(&Creature) -> f32);
 const TRAITS: [Trait; 14] = [
-    ("cells", |c| f32::from(c.full)),
+    ("cells", |c| f32::from(c.full).log2()),
     ("scale", |c| c.genes.scale),
     ("speed", |c| c.able.speed),
     ("sight", |c| c.able.sight),
-    ("armour", |c| c.cells.iter().filter(|k| matches!(k.kind, Kind::Shell | Kind::Spike)).count() as f32),
-    ("teeth", |c| f32::from(u8::from(c.able.bite > 0.0))),
-    ("belly", |c| c.able.belly),
+    ("armour", |c| share(c.cells.iter().any(|k| matches!(k.kind, Kind::Shell | Kind::Spike)))),
+    ("teeth", |c| share(c.able.bite > 0.0)),
+    ("belly", |c| share(c.able.belly > 0.0)),
     ("skin", |c| c.able.skin),
     ("ferment", |c| c.genes.ways[0]),
     ("light", |c| c.genes.ways[1]),
@@ -78,7 +83,7 @@ fn main() {
             match world {
                 "hungry" => sea.laws.food *= 0.3,
                 "teeth" => (sea.laws.fangs, sea.laws.meat) = (4.0, laws.meat * 3.0),
-                "cold" => sea.laws.cold = 0.12,
+                "cold" => sea.laws.cold = 0.2,
                 _ => {}
             }
             let there = live(&mut sea, minutes, &mut births);

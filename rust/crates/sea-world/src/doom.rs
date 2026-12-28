@@ -59,7 +59,7 @@ pub struct Coming {
     pub till: u32,
     /// How hard it is: with 1 most of those it is hardest on die.
     pub hard: f32,
-    /// The species there was most of when it was told of, for the plague.
+    /// The species there is most of, for the plague.
     pub species: u16,
     /// The unfitness from which it is hard.
     pub line: f32,
@@ -103,7 +103,7 @@ impl Sea {
         let mut luck = Luck(u64::from(self.tick) ^ 0xd00d);
         let species = self.tree.species.iter().max_by_key(|s| s.now).map_or(0, |s| s.id);
         let from = self.tick + AHEAD;
-        self.fate.coming = Some(Coming { doom, from, till: from + LASTS, hard: luck.between(0.75, 1.15), species, line: 0.0, had: 0 });
+        self.fate.coming = Some(Coming { doom, from, till: from + LASTS, hard: luck.between(0.8, 1.15), species, line: 0.0, had: 0 });
         self.fate.count += 1;
         let (name, who) = doom.words();
         self.marvel(format!("{name}: через полторы минуты. {who}"));
@@ -146,7 +146,7 @@ impl Sea {
     fn harm(&self, what: &Coming, c: &Creature) -> f32 {
         let unfit = self.unfit(what.doom, what.species, c);
         let steep = ((unfit - what.line) / (0.12 * what.line + 0.02) + 0.5).clamp(0.0, 1.0);
-        1.4 * what.hard * steep + 0.12 * what.hard.powi(4) * (1.0 - steep)
+        1.7 * what.hard * steep + 0.12 * what.hard.powi(4) * (1.0 - steep)
     }
 
     /// The unfitness from which a disaster is hard: that of the middle of the water, lower the harder it is, and never
@@ -157,7 +157,7 @@ impl Sea {
             return 0.55;
         }
         all.sort_unstable_by(f32::total_cmp);
-        let reach = (0.5 * what.hard.powf(1.5)).min(1.0);
+        let reach = (0.55 * what.hard.powf(1.5)).min(1.0);
         all[((all.len() - 1) as f32 * (1.0 - reach)) as usize].max(0.2)
     }
 
@@ -181,6 +181,15 @@ impl Sea {
         }
         if now.had == 0 {
             now.had = wild as u16;
+            // The plague falls on whoever is the most numerous as it begins, and not on who was when it was told of.
+            let mut many: Vec<(u16, u16)> = Vec::new();
+            for c in self.all.iter().filter(|c| c.owner == 0 && c.species > 0) {
+                match many.iter_mut().find(|m| m.1 == c.species) {
+                    Some(m) => m.0 += 1,
+                    None => many.push((1, c.species)),
+                }
+            }
+            now.species = many.into_iter().max().map_or(now.species, |m| m.1);
             now.line = self.line(&now);
             self.fate.coming = Some(now);
             self.tell(format!("{}: началось", now.doom.words().0));
@@ -215,6 +224,9 @@ impl Sea {
                 if c.owner == 0 {
                     c.bitten = 0;
                     c.hp -= c.able.life * much;
+                    // It lives on what it had laid by: whoever came through hardly has none left for young, and the
+                    // room there is now goes to those it passed over.
+                    c.food = 3.0f32.mul_add(-c.need() * much, c.food).max(0.0);
                 } else {
                     c.hp = (c.hp - c.able.life * much).max(c.hp.min(c.able.life * 0.35));
                 }
