@@ -5,7 +5,8 @@
 
 use crate::call::{self, Sight};
 use crate::hub::{Ask, Hub, Item, Now, Offer, Stretch};
-use island_core::feed::{Beat, Card, Patch, Said, Shot, Sky, COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, RESTING, STANDING, YOUNG};
+use island_core::feed::{Beat, Card, Patch, Play, Said, Shot, Sky, COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, RESTING, STANDING, YOUNG};
+use island_draw::kit::Face;
 use island_core::{Kind, Land, Mark, Sector, SECTOR_CELLS};
 use island_world::animal::{Animal, Doing};
 use island_world::deed::{Deed, Verb};
@@ -16,7 +17,7 @@ use island_world::herald::Herald;
 use island_world::places::PATH;
 use island_world::power::Refused;
 use island_world::sky::{Sky as Weather, Spell};
-use island_world::{Event, Power, World, DT, TICKS, VOTE};
+use island_world::{Event, Power, World, DT, NATURE, TICKS, VOTE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -120,6 +121,23 @@ fn feel_of(a: &Animal, world: &World) -> u8 {
     }
 }
 
+/// How rare a power of this price is, as the page has it.
+const fn rank(stars: u32) -> u8 {
+    match stars {
+        0..50 => 0,
+        50..100 => 1,
+        100..200 => 2,
+        _ => 3,
+    }
+}
+
+/// The cards on the table and the powers, as the video shows them.
+fn table_of(now: &Now) -> Vec<Face> {
+    let living = now.deck.iter().map(|card| Face { name: card.label.clone(), icon: card.icon.to_owned(), good: card.good, rank: card.rarity, price: card.stars, kind: card.kind });
+    let powers = now.menu.iter().map(|item| Face { name: item.label.to_owned(), icon: item.id.to_owned(), good: item.good, rank: rank(item.stars), price: item.stars, kind: None });
+    living.chain(powers).collect()
+}
+
 /// What is gathered between two stretches.
 #[derive(Default)]
 struct Gathered {
@@ -128,6 +146,7 @@ struct Gathered {
     who: BTreeMap<Sector, BTreeMap<u32, Card>>,
     said: Vec<Said>,
     flashes: Vec<(f32, f32, f32)>,
+    plays: Vec<Play>,
 }
 
 impl Gathered {
@@ -181,6 +200,17 @@ impl Gathered {
             self.said.push(Said::News { at, text: line.text, tone: line.tone.to_owned(), ring: line.ring as u8, log });
         }
         for event in events {
+            match event {
+                Event::Cast { power, kind, by, .. } if by != NATURE && by != VOTE => {
+                    let of = kind.map(|kind| kind as u8);
+                    self.plays.push(Play { at, by: by.clone(), name: power.words().0.to_owned(), icon: power.id().to_owned(), good: power.good(), rank: rank(power.stars()), price: power.stars(), kind: of });
+                }
+                Event::Deed { deed, by, .. } if by != NATURE && by != VOTE => {
+                    let of = deed.target.kind().map(|kind| kind as u8);
+                    self.plays.push(Play { at, by: by.clone(), name: deed.name.clone(), icon: deed.icon().to_owned(), good: deed.good, rank: deed.rarity, price: deed.price, kind: of });
+                }
+                _ => {}
+            }
             match event {
                 Event::Cast { power: Power::Meteor, at: place, .. } => self.flashes.push((at, place.x, place.y)),
                 Event::Deed { deed, at: place, .. } if deed.verb == Verb::Strike => self.flashes.push((at, place.x, place.y)),
@@ -248,6 +278,7 @@ impl Gathered {
             title: world.title.clone(),
             bout: world.bout_told(),
             next_bout: world.bouts.next_in().round(),
+            plays: std::mem::take(&mut self.plays),
         };
         let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
         Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
@@ -400,7 +431,11 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
         Ask::Guess { viewer, shown, lives, reply } => {
             let _ = reply.send(world.guess(&viewer, &shown, lives));
         }
-        Ask::Adopt { viewer, shown, id, reply } => {
+        Ask::Adopt { viewer, shown, id, swap, reply } => {
+            // The old one is let go only for one that can be taken.
+            if swap && world.animals.iter().any(|a| a.id == id && world.may_take(a) && a.ward.as_ref().is_none_or(|(key, _)| *key != viewer)) {
+                world.release(&viewer);
+            }
             let taken = world.adopt(&viewer, &shown, id);
             if taken {
                 // A viewer told the animal is theirs finds it theirs after a restart too.
@@ -525,8 +560,12 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
             hub.push(gathered.stretch(n, &world, &director));
         }
         if wall.is_multiple_of(TICKS) {
+            let now = now_of(&world, n, first, hub);
+            if let Ok(mut table) = hub.table.write() {
+                *table = table_of(&now);
+            }
             if let Ok(mut state) = hub.now.write() {
-                *state = now_of(&world, n, first, hub);
+                *state = now;
             }
             let call = call_of(&world, hub);
             if let Ok(mut told) = hub.calls.write() {
@@ -602,7 +641,7 @@ mod tests {
         // An animal kept has its keeper on its card and its life told to whoever asks.
         let id = world.animals[0].id;
         let (reply, mut heard) = oneshot::channel();
-        answer(&mut world, &director, &data, Ask::Adopt { viewer: "tg:1".to_owned(), shown: "Аня".to_owned(), id, reply });
+        answer(&mut world, &director, &data, Ask::Adopt { viewer: "tg:1".to_owned(), shown: "Аня".to_owned(), id, swap: false, reply });
         assert_eq!(heard.try_recv(), Ok(true));
         let (reply, mut heard) = oneshot::channel();
         answer(&mut world, &director, &data, Ask::Life { id, reply });

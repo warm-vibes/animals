@@ -2,6 +2,7 @@
 
 use crate::hub::{Hub, Stretch};
 use image::ImageReader;
+use island_draw::kit::Kit;
 use island_draw::text::Pen;
 use island_draw::{Art, Frame, Picture, Scene, Timeline, View};
 use island_core::{Kind, Vec2, CELL, SECTOR_CELLS};
@@ -25,6 +26,19 @@ pub fn load(game: &Path) -> Result<Art, Box<dyn Error>> {
 pub fn pen() -> Result<Pen, Box<dyn Error>> {
     let font = std::env::var("FONT").unwrap_or_else(|_| "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".to_owned());
     Ok(Pen::new(&std::fs::read(font)?)?)
+}
+
+/// The pen the video writes with: the page's own font, and the plain one for the letters it lacks.
+pub fn page_pen() -> Result<Pen, Box<dyn Error>> {
+    let font = std::env::var("FONT").unwrap_or_else(|_| "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".to_owned());
+    Ok(Pen::new(include_bytes!("../../island-draw/art/ostrov.ttf"))?.or(&std::fs::read(font)?)?)
+}
+
+/// What the video's panels, buttons and cards are made of.
+pub fn kit() -> Result<Kit, Box<dyn Error>> {
+    let sheet = image::load_from_memory(include_bytes!("../../island-draw/art/hud.png"))?.to_rgba8();
+    let picture = Picture::new(sheet.width() as usize, sheet.height() as usize, sheet.as_raw()).ok_or("the sheet of the page's drawings is empty")?;
+    Ok(Kit::new(picture))
 }
 
 /// An address as a square code, a pixel a module with a quiet edge.

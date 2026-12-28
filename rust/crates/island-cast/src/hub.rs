@@ -5,6 +5,7 @@ use crate::prices::{price, Prices};
 use crate::wards::Wards;
 use island_core::feed::{Beat, Patch};
 use island_core::{Kind, Sector, Vec2};
+use island_draw::kit::Face;
 use island_world::bout::Pushed;
 use island_world::deed::Deed;
 use island_world::lives::Story;
@@ -45,7 +46,8 @@ pub enum Ask {
     /// A free push of the rope in a bout, for its hero's life or against it; and a guess whether it lives.
     Tug { viewer: String, shown: String, saves: bool, reply: oneshot::Sender<Pushed> },
     Guess { viewer: String, shown: String, lives: bool, reply: oneshot::Sender<bool> },
-    Adopt { viewer: String, shown: String, id: u32, reply: oneshot::Sender<bool> },
+    /// To take an animal; with `swap`, in place of the one the viewer has.
+    Adopt { viewer: String, shown: String, id: u32, swap: bool, reply: oneshot::Sender<bool> },
     /// A viewer is here: their line does not sleep, or wakes.
     Here { viewer: String },
     /// The life of one animal, living or lately dead.
@@ -149,6 +151,8 @@ pub struct Hub {
     /// What the video's viewers, who cannot tap, are called to do just now, then how to take part from a platform's
     /// chat while one is read. Made anew every second, and by a server that follows asked of the one it follows.
     pub calls: RwLock<Vec<String>>,
+    /// The cards that may be played now, the living ones first, as the video shows them; told and asked as `calls` is.
+    pub table: RwLock<Vec<Face>>,
     /// Who is watching, by a number their page made up, and when each was last heard.
     pub watching: Mutex<HashMap<String, u64>>,
     /// What became of each viewer's own animal, as the world's thread notes it.
@@ -181,6 +185,7 @@ impl Hub {
             chat: RwLock::new(String::new()),
             chat_on: AtomicBool::new(false),
             calls: RwLock::new(Vec::new()),
+            table: RwLock::new(Vec::new()),
             watching: Mutex::new(HashMap::new()),
             wards: Mutex::new(Wards::default()),
             stop: AtomicBool::new(false),

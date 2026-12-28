@@ -10,7 +10,7 @@ use island_core::land::Prop;
 use island_core::rng::{mix, unit};
 use island_core::site::CRATER;
 use island_core::{Kind, Mark, Sector, Sort, Vec2, CELL, SECTOR_CELLS};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// World units in a pixel of the game's art.
 const ART: f32 = 3.0;
@@ -198,47 +198,81 @@ fn step(cell: (i32, i32)) -> Vec2 {
     Vec2::new(cell.0 as f32 + 0.25 + 0.5 * unit(hash), cell.1 as f32 + 0.25 + 0.5 * unit(hash.rotate_left(23))) * CELL
 }
 
-/// The paths on the screen: from each trodden cell to those beside it, bare earth in blocks, the more worn the wider.
-pub fn paths(frame: &mut Frame, view: View, fields: &HashMap<Sector, Field>) {
-    let screen = Vec2::new(frame.w as f32, frame.h as f32) / view.k;
-    let seen = |p: Vec2| p.x > view.left - 2.0 * CELL && p.x < view.left + screen.x + 2.0 * CELL && p.y > view.top - 2.0 * CELL && p.y < view.top + screen.y + 2.0 * CELL;
-    let cells: HashMap<(i32, i32), f32> = fields
+/// The ground of the paths as it was last reckoned: for what cells, and each worn square of it with how it shows.
+#[derive(Default)]
+pub struct Paths {
+    of: u64,
+    worn: Vec<((i32, i32), [u8; 4])>,
+}
+
+/// A worn square is one dot of the art.
+const WORN: f32 = ART * 3.0;
+
+/// The paths on the screen: ground worn by feet from each trodden cell to those beside it, bare in the middle and
+/// giving way to the grass dot by dot. Reckoned anew only when what is trodden has changed.
+pub fn paths(frame: &mut Frame, view: View, fields: &HashMap<Sector, Field>, kept: &mut Paths) {
+    let cells: BTreeMap<(i32, i32), f32> = fields
         .iter()
-        .flat_map(|(sector, field)| field.paths.iter().map(move |&(column, row, worn)| ((sector.0 * SECTOR_CELLS + i32::from(column), sector.1 * SECTOR_CELLS + i32::from(row)), f32::from(worn) / 255.0)))
-        .filter(|(cell, _)| seen(step(*cell)))
+        .flat_map(|(sector, field)| field.paths.iter().map(move |&(column, row, worn)| ((sector.0 * SECTOR_CELLS + i32::from(column), sector.1 * SECTOR_CELLS + i32::from(row)), f32::from(worn >> 3) / 31.0)))
         .collect();
-    let mut pen = Pen { frame, view, block: (ART * view.k).round().max(1.0) };
-    // Steps lie over each other where two ways meet: each block is drawn once, or the crossing would be darker.
-    let mut laid = HashSet::new();
-    let side = 9.0_f32.max(1.5 / view.k);
-    for (&cell, &worn) in &cells {
+    let of = cells.iter().fold(cells.len() as u64, |all, (cell, worn)| mix(all ^ mix((cell.0 as u64) << 32 ^ u64::from(cell.1 as u32)) ^ (worn * 31.0) as u64));
+    if of != kept.of {
+        *kept = Paths { of, worn: worn(&cells) };
+    }
+    let side = (WORN * view.k).max(1.0);
+    for (square, ink) in &kept.worn {
+        let from = view.place(Vec2::new(square.0 as f32, square.1 as f32) * WORN);
+        if from.x > -side && from.y > -side && from.x < frame.w as f32 && from.y < frame.h as f32 {
+            // To where the next one begins, so that there is neither a gap nor a seam between two.
+            let to = from + side;
+            let (x, y) = (from.x.round() as i32, from.y.round() as i32);
+            frame.rect(x, y, to.x.round() as i32 - x, to.y.round() as i32 - y, *ink);
+        }
+    }
+}
+
+fn worn(cells: &BTreeMap<(i32, i32), f32>) -> Vec<((i32, i32), [u8; 4])> {
+    // How bare each square is: where two ways meet, as bare as the barer.
+    let mut bare: BTreeMap<(i32, i32), f32> = BTreeMap::new();
+    for (&cell, &worn) in cells {
         for (dx, dy) in [(1, 0), (0, 1), (1, 1), (-1, 1)] {
-            let next = (cell.0 + dx, cell.1 + dy);
-            let Some(&far) = cells.get(&next) else { continue };
+            let Some(&far) = cells.get(&(cell.0 + dx, cell.1 + dy)) else { continue };
             // Not across a corner when the way round it is trodden too.
             if dx != 0 && dy != 0 && (cells.contains_key(&(cell.0 + dx, cell.1)) || cells.contains_key(&(cell.0, cell.1 + dy))) {
                 continue;
             }
-            let (from, to) = (step(cell), step(next));
-            let along = (to - from).normalize_or_zero();
-            let steps = (from.distance(to) / side).ceil() as i32;
+            let (from, to) = (step(cell), step((cell.0 + dx, cell.1 + dy)));
+            let steps = (from.distance(to) / (WORN * 0.7)).ceil().max(1.0) as i32;
             for n in 0..=steps {
-                let part = n as f32 / steps.max(1) as f32;
-                let width = ((8.0 + 22.0 * (worn + (far - worn) * part)) / side).ceil() as i32;
-                for across in -width / 2..=width / 2 {
-                    let p = from.lerp(to, part) + along.perp() * (across as f32 * side);
-                    let square = ((p.x / side).floor() as i32, (p.y / side).floor() as i32);
-                    let grain = unit(island_core::rng::at(0x51, square.0, square.1));
-                    // The edges fray.
-                    if (across.abs() * 2 >= width && grain < 0.45) || !laid.insert(square) {
-                        continue;
+                let part = n as f32 / steps as f32;
+                let trodden = worn + (far - worn) * part;
+                let half = 20.0 + 26.0 * trodden;
+                let middle = from.lerp(to, part);
+                let reach = (half / WORN).ceil() as i32;
+                let about = ((middle.x / WORN).floor() as i32, (middle.y / WORN).floor() as i32);
+                for row in -reach..=reach {
+                    for column in -reach..=reach {
+                        let square = (about.0 + column, about.1 + row);
+                        let out = (Vec2::new(square.0 as f32 + 0.5, square.1 as f32 + 0.5) * WORN).distance(middle) / half;
+                        let here = (1.0 - out) * (0.5 + 0.5 * trodden);
+                        if here > 0.0 {
+                            let most = bare.entry(square).or_default();
+                            *most = most.max(here);
+                        }
                     }
-                    let shade = (22.0 * grain) as u8;
-                    pen.slab((Vec2::new(square.0 as f32, square.1 as f32) + 0.5) * side, side, side, [150 + shade, 118 + shade, 76 + shade, 175]);
                 }
             }
         }
     }
+    let shown = |(square, bare): ((i32, i32), f32)| {
+        let grain = unit(island_core::rng::at(0x51, square.0, square.1));
+        // The edge is a scatter of dots, the middle whole.
+        (bare * 2.6 > grain).then(|| {
+            let shade = (18.0 * grain) as u8;
+            (square, [126 + shade, 104 + shade, 62 + shade, (60.0 + 90.0 * bare.min(0.7) / 0.7) as u8])
+        })
+    };
+    bare.into_iter().filter_map(shown).collect()
 }
 
 /// The marking of a breed on one of a kind: which rows of its picture are drawn over again, how many, and in what
@@ -294,7 +328,7 @@ mod tests {
     fn a_path_joins_its_cells() {
         let path = |cells: Vec<(u8, u8, u8)>| {
             let fields = HashMap::from([((0, 0), Field { paths: cells, ..Field::default() })]);
-            a_frame(|frame, view| paths(frame, view, &fields))
+            a_frame(|frame, view| paths(frame, view, &fields, &mut Paths::default()))
         };
         let (one, long) = (path(vec![(5, 5, 255)]), path(vec![(4, 5, 255), (5, 5, 255), (6, 5, 255)]));
         assert!(one == 0 && long > 300, "{one} and {long}");

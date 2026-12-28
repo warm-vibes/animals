@@ -628,7 +628,8 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 let code = if dev { None } else { app.book.seen(&Seen { uid, name: &person.name, start: person.start.as_deref(), writes: person.writes, tz, opened: true }) };
                 // Whether the page is to ask, at a strong moment of their own animal, if the bot may write to them.
                 let ask = !dev && push::on(&app.book) && app.book.letters(uid) == (false, false);
-                let mut told = json!({"letters": {"ask": ask}, "admin": admin, "name": person.name, "code": code, "earned": null, "streams": null});
+                let ward = app.hub.wards.lock().map_or(Value::Null, |wards| wards.mine(uid));
+                let mut told = json!({"letters": {"ask": ask}, "admin": admin, "name": person.name, "code": code, "earned": null, "streams": null, "ward": ward});
                 if admin {
                     let (stars, orders) = app.book.earned();
                     told["earned"] = json!({"stars": stars, "orders": orders});
@@ -641,7 +642,8 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         // Said now and then by a page that is open: its viewer is here. And what has just happened to their animal.
         "mine" => {
             let (moment, danger) = app.hub.wards.lock().map_or((None, None), |wards| (wards.moment(person.id, unix()).map(str::to_owned), wards.danger(person.id)));
-            let mut told = json!({"moment": moment});
+            let ward = app.hub.wards.lock().map_or(Value::Null, |wards| wards.mine(person.id));
+            let mut told = json!({"moment": moment, "ward": ward});
             if let Some(danger) = danger {
                 told["danger"] = json!(danger);
             }
@@ -700,12 +702,12 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         },
         "adopt" => {
             let (reply, answer) = oneshot::channel();
-            app.hub.send(Ask::Adopt { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, reply });
+            app.hub.send(Ask::Adopt { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, swap: body["swap"].as_bool() == Some(true), reply });
             if answer.await.unwrap_or(false) {
                 aside(&app, move |app| app.step(uid, Step::Acted)).await;
                 done(json!({"ok": true}))
             } else {
-                say(StatusCode::CONFLICT, "Не вышло: зверь уже под опекой или у тебя уже есть подопечный")
+                say(StatusCode::CONFLICT, "Этого зверя уже взяли. Выбери другого")
             }
         }
         "find" => {

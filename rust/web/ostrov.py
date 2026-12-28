@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes assets/ostrov.woff2, the page's display face, out of the same dots as the drawn words of assets/pixel.js: the
+"""Makes assets/ostrov.woff2, the page's display face, and the same for the video in crates/island-draw/art, out of the same dots as the drawn words of assets/pixel.js: the
 capitals, figures and signs are read from there, the small and the Latin letters are below. A letter is 7 dots high and
 about 4 wide, and a dot is a tenth of the font's size: 20px, 30px and, where the screen is that fine, 15px fall on
 whole pixels. Needs fonttools and brotli:  python3 rust/web/ostrov.py"""
@@ -34,6 +34,7 @@ low = {
  '(':'.#/#./#./#./#./#./.#',')':'#./.#/.#/.#/.#/.#/#.','/':'..#/..#/.#./.#./.#./#../#..','…':'#.#.#','№':'#..#.##./##.##..#/##.##..#/#.##.##./#.##..../#..#.###/#..#....','%':'##..#/##.#./..#../.#.##/#..##',
 }
 for ch, art in low.items(): put(ch, art)
+put('★', '...#.../..###../#######/.#####./..###../.##.##./.#...#.')
 for ch, art, top in [('д','.###./.#.#./.#.#./.#.#./#####/#...#',2),('р','###./#..#/#..#/#..#/###./#.../#...',2),('у','#..#/#..#/#..#/#..#/.###/...#/###.',2),
   ('ф','..#../..#../.###./#.#.#/#.#.#/#.#.#/.###./..#../..#..',0),('ц','#..#./#..#./#..#./#..#./#####/....#',2),('щ','#.#.#./#.#.#./#.#.#./#.#.#./######/.....#',2),
   ('g','.###/#..#/#..#/#..#/.###/...#/###.',2),('j','..#/.../..#/..#/..#/..#/..#/..#/##.',0),('q','.###/#..#/#..#/#..#/.###/...#/...#',2),
@@ -80,5 +81,7 @@ for n in metrics: metrics[n] = (metrics[n][0], glyphs[n].xMin if glyphs[n].numbe
 fb.setupHorizontalMetrics(metrics); fb.setupHorizontalHeader(ascent=850, descent=-250)
 fb.setupNameTable({'familyName': 'Ostrov', 'styleName': 'Regular', 'uniqueFontIdentifier': 'Ostrov 1', 'fullName': 'Ostrov', 'psName': 'Ostrov-Regular', 'version': 'Version 1.0'})
 fb.setupOS2(sTypoAscender=850, sTypoDescender=-250, sTypoLineGap=0, usWinAscent=950, usWinDescent=300, sxHeight=500, sCapHeight=700, usWeightClass=700); fb.setupPost()
+# The video writes with the same letters, and asks for them as they are.
+fb.font.save(f'{HERE}/../crates/island-draw/art/ostrov.ttf')
 f = fb.font; f.flavor = 'woff2'; f.save(f'{HERE}/assets/ostrov.woff2')
 print(len(cmap), 'letters,', os.path.getsize(f'{HERE}/assets/ostrov.woff2'), 'bytes')

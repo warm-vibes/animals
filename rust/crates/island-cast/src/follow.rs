@@ -7,6 +7,7 @@
 //! the folder both share, and its `/now`; what the video says to its viewers, from its `/call`.
 
 use crate::hub::{unix, Hub, Stretch};
+use island_draw::kit::Face;
 use crate::pay::Book;
 use island_core::feed::{Beat, Patch};
 use island_core::Sector;
@@ -58,6 +59,21 @@ fn from_here(next: u64, first: u64, seq: u64) -> u64 {
     if next < first || next + LAG < seq { seq.saturating_sub(2).max(first).max(1) } else { next }
 }
 
+/// The cards on the table of the server it follows, out of that one's `/now`.
+fn table_of(now: &serde_json::Value) -> Vec<Face> {
+    let of = |list: &str, icon: &str| {
+        let read = |card: &serde_json::Value| {
+            let stars = card["stars"].as_u64()? as u32;
+            // A power has no rarity of its own: it goes by its price, as on the page.
+            let rank = card["rarity"].as_u64().map_or([50, 100, 200].iter().filter(|least| stars >= **least).count() as u8, |rank| rank as u8);
+            let kind = card["kind"].as_u64().map(|kind| kind as u8);
+            Some(Face { name: card["label"].as_str()?.to_owned(), icon: card[icon].as_str().unwrap_or_default().to_owned(), good: card["good"].as_bool()?, rank, price: stars, kind })
+        };
+        now[list].as_array().map(|cards| cards.iter().filter_map(read).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    [of("deck", "icon"), of("menu", "id")].concat()
+}
+
 /// Follows the feed at `from` for good. Never returns.
 pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
     let from = from.trim_end_matches('/').to_owned();
@@ -78,6 +94,9 @@ pub async fn run(hub: Arc<Hub>, book: Arc<Book>, from: String) {
             asked_now = unix();
             let now: Option<serde_json::Value> = fetch(&client, &format!("{from}/now")).await.ok().flatten().and_then(|body| serde_json::from_slice(&body).ok());
             if let Some(now) = &now {
+                if let Ok(mut table) = hub.table.write() {
+                    *table = table_of(now);
+                }
                 if now["tv_want"].as_bool() == Some(true) {
                     hub.tv_wanted.store(unix(), Ordering::Relaxed);
                 }
@@ -128,5 +147,13 @@ mod tests {
         assert_eq!(from_here(151, 160, 175), 173);
         assert_eq!(from_here(151, 100, 155), 151, "a little behind is made up");
         assert_eq!(from_here(151, 100, 180), 178, "a long way behind is not");
+    }
+
+    #[test]
+    fn the_table_is_read_out_of_the_other_servers_numbers() {
+        let now = serde_json::json!({"deck": [{"label": "Щит оленей", "icon": "heal", "stars": 40, "good": true, "rarity": 2, "kind": 0}], "menu": [{"id": "fire", "label": "Пожар", "stars": 100, "good": false}, {"id": "odd"}]});
+        let table = table_of(&now);
+        let told: Vec<_> = table.iter().map(|face| (face.name.as_str(), face.icon.as_str(), face.rank, face.price, face.kind)).collect();
+        assert_eq!(told, [("Щит оленей", "heal", 2, 40, Some(0)), ("Пожар", "fire", 2, 100, None)]);
     }
 }

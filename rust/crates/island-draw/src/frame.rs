@@ -16,6 +16,13 @@ impl Picture {
         if !rest.is_empty() || px.len() != w * h || w == 0 {
             return None;
         }
+        Some(Self::of(w, px.to_vec()))
+    }
+
+    /// From pixels, in rows of `w`.
+    #[must_use]
+    pub fn of(w: usize, px: Vec<[u8; 4]>) -> Self {
+        let w = w.max(1);
         let spans = px
             .chunks_exact(w)
             .map(|row| {
@@ -24,7 +31,7 @@ impl Picture {
                 (first, last)
             })
             .collect();
-        Some(Self { w, h, px: px.to_vec(), spans })
+        Self { w, h: px.len() / w, px, spans }
     }
 }
 

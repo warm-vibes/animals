@@ -32,6 +32,7 @@ use crate::hub::Hub;
 use island_core::feed::{Said, HEARD};
 use island_draw::hear::Listener;
 use island_draw::hud::{self, Words};
+use island_draw::kit::Kit;
 use island_draw::scene::Art;
 use island_draw::text::Pen;
 use island_draw::{Frame, Scene, Timeline, View};
@@ -574,7 +575,7 @@ fn guide(words: &mut Words, invite: &dyn Fn() -> String) {
 
 /// One run of the encoder: from its start until video is no longer wanted, or it stops or hangs. `private` is
 /// whether a sender can be told its key otherwise than on its command line.
-fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> String, private: bool) {
+fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invite: &dyn Fn() -> String, private: bool) {
     let started = std::fs::create_dir_all(hls).and_then(|()| sound_door()).and_then(|(door, port)| Ok((encoder(hls, port).spawn()?, door)));
     let (mut child, door) = match started {
         Ok(started) => started,
@@ -629,6 +630,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
     let mut platforms = Platforms { hls: hls.to_owned(), clock: since, private, all: Vec::new() };
     let mut reel = Reel::new(hub);
     let mut scene = Scene::new(0);
+    scene.crisp = true;
     let mut frame = Frame::new(SIZE.0, SIZE.1);
     let mut before: Option<View> = None;
     let mut words = Words::default();
@@ -636,20 +638,13 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
     loop {
-        if let Some(caption) = reel.take(hub) {
-            words.caption = Some(caption);
-        }
+        reel.take(hub);
         reel.roll(step);
         let (said, blows) = reel.line.advance(reel.head);
         for one in said {
             match one {
-                Said::Caption { text, seconds, .. } => {
-                    if text.starts_with("Пополнение") {
-                        listener.sting(Sting::Born);
-                    }
-                    words.caption = Some((text, seconds));
-                }
-                Said::News { log: true, .. } => {}
+                // Whoever has paid is seen with their card.
+                Said::Caption { .. } | Said::News { log: true, .. } => {}
                 Said::News { text, tone, ring, .. } => {
                     if ring >= HEARD {
                         listener.news(&tone);
@@ -681,7 +676,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
             let tiles = if before.is_some_and(|before| near(before, view)) { TILES } else { usize::MAX };
             before = Some(view);
             let drawn = scene.draw(&mut frame, &reel.line, reel.head, step as f32, view, art, tiles);
-            hud::draw(&mut frame, &reel.line, art, &words, &drawn.labels, pen);
+            hud::draw(&mut frame, &reel.line, art, &words, &drawn.labels, pen, kit);
         } else if away {
             // Nothing of the world has come since the video began: there is only the word to show.
             frame.rect(0, 0, SIZE.0 as i32, SIZE.1 as i32, [18, 24, 32, 255]);
@@ -700,6 +695,7 @@ fn show(hub: &Hub, hls: &Path, art: &Art, pen: &mut Pen, invite: &dyn Fn() -> St
         std::thread::sleep(wait);
         if frames.is_multiple_of(u64::from(RATE)) {
             words.call = hub.call();
+            words.table = hub.table.read().map(|table| table.clone()).unwrap_or_default();
             if frames.is_multiple_of(GUIDED) {
                 guide(&mut words, invite);
             }
@@ -738,9 +734,9 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
     let hls: PathBuf = data.join("hls");
     // Pieces left by an earlier run of the server are not this one's video.
     let _ = std::fs::remove_dir_all(&hls);
-    let (art, mut pen) = match (art::load(game), art::pen()) {
-        (Ok(art), Ok(pen)) => (art, pen),
-        (Err(e), _) | (_, Err(e)) => {
+    let (art, mut pen, mut kit) = match (art::load(game), art::page_pen(), art::kit()) {
+        (Ok(art), Ok(pen), Ok(kit)) => (art, pen, kit),
+        (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => {
             eprintln!("video: {e}");
             return;
         }
@@ -757,7 +753,7 @@ pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String
             continue;
         }
         let began = Instant::now();
-        show(hub, &hls, &art, &mut pen, invite, private);
+        show(hub, &hls, &art, (&mut pen, &mut kit), invite, private);
         hub.tv_on.store(0, Ordering::Relaxed);
         // A player that comes now must be told to wait, not handed the list of a video that has ended.
         let _ = std::fs::remove_dir_all(&hls);

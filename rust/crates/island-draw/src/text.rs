@@ -11,7 +11,8 @@ const DARKNESS: f32 = 230.0 / 255.0;
 const AROUND: [(isize, isize); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)];
 
 pub struct Pen {
-    font: Font,
+    /// The font, and those a letter is taken from when it has none.
+    fonts: Vec<Font>,
     glyphs: HashMap<(char, u32), (Metrics, Vec<u8>)>,
     /// Each letter's border, by its size and the border's width: how wide the mask is, and the mask.
     borders: HashMap<(char, u32, i32), (usize, Vec<u8>)>,
@@ -42,13 +43,35 @@ fn border(mask: &[u8], w: usize, edge: usize) -> (usize, Vec<u8>) {
 
 /// A letter's mask. One the font has no shape for is drawn as nothing and takes no room: the font's own stand-in
 /// for it is an empty box, and a name is not to end in boxes.
-fn shape(font: &Font, c: char, size: u32) -> (Metrics, Vec<u8>) {
-    if font.lookup_glyph_index(c) == 0 { (Metrics::default(), Vec::new()) } else { font.rasterize(c, size as f32) }
+fn shape(fonts: &[Font], c: char, size: u32) -> (Metrics, Vec<u8>) {
+    let Some(at) = fonts.iter().position(|font| font.lookup_glyph_index(c) != 0) else { return (Metrics::default(), Vec::new()) };
+    // Letters of a plain font beside those drawn in dots: a little smaller, to stand as high.
+    fonts[at].rasterize(c, size as f32 * if at == 0 { 1.0 } else { 0.86 })
 }
 
 impl Pen {
     pub fn new(font: &[u8]) -> Result<Self, &'static str> {
-        Ok(Self { font: Font::from_bytes(font, FontSettings::default())?, glyphs: HashMap::new(), borders: HashMap::new() })
+        Ok(Self { fonts: vec![Font::from_bytes(font, FontSettings::default())?], glyphs: HashMap::new(), borders: HashMap::new() })
+    }
+
+    /// The same pen with another font for the letters its own lacks.
+    ///
+    /// # Errors
+    /// When that is no font.
+    pub fn or(mut self, font: &[u8]) -> Result<Self, &'static str> {
+        self.fonts.push(Font::from_bytes(font, FontSettings::default())?);
+        Ok(self)
+    }
+
+    /// `text` from `x` on with its foot at `y`, in the page's two inks: the upper part of a letter in the first, the
+    /// lower in the second; with a dark border `edge` wide.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inked(&mut self, frame: &mut Frame, text: &str, x: f32, y: f32, size: u32, ink: [[u8; 4]; 2], edge: i32) {
+        if edge > 0 {
+            self.edge(frame, text, x, y, size, edge);
+        }
+        let turn = y.round() as i32 - (size * 3 / 10) as i32;
+        self.lay(frame, text, x, y, size, |row| if row < turn { ink[0] } else { ink[1] });
     }
 
     pub fn width(&mut self, text: &str, size: u32) -> f32 {
@@ -56,7 +79,7 @@ impl Pen {
     }
 
     fn glyph(&mut self, c: char, size: u32) -> &(Metrics, Vec<u8>) {
-        self.glyphs.entry((c, size)).or_insert_with(|| shape(&self.font, c, size))
+        self.glyphs.entry((c, size)).or_insert_with(|| shape(&self.fonts, c, size))
     }
 
     /// `text` with its middle at `x` and its foot at `y`; `edge` is the dark border's width, 0 for none.
@@ -73,7 +96,7 @@ impl Pen {
     fn edge(&mut self, frame: &mut Frame, text: &str, x: f32, y: f32, size: u32, edge: i32) {
         let mut pen = x;
         for c in text.chars() {
-            let (metrics, mask) = self.glyphs.entry((c, size)).or_insert_with(|| shape(&self.font, c, size));
+            let (metrics, mask) = self.glyphs.entry((c, size)).or_insert_with(|| shape(&self.fonts, c, size));
             let (wide, dark) = self.borders.entry((c, size, edge)).or_insert_with(|| border(mask, metrics.width, edge as usize));
             let left = pen.round() as i32 + metrics.xmin - edge;
             let top = y.round() as i32 - metrics.height as i32 - metrics.ymin - edge;
@@ -89,6 +112,11 @@ impl Pen {
     }
 
     pub fn write(&mut self, frame: &mut Frame, text: &str, x: f32, y: f32, size: u32, color: [u8; 4]) {
+        self.lay(frame, text, x, y, size, |_| color);
+    }
+
+    /// The letters, each row of the frame in a colour of its own.
+    fn lay(&mut self, frame: &mut Frame, text: &str, x: f32, y: f32, size: u32, color: impl Fn(i32) -> [u8; 4]) {
         let mut pen = x;
         for c in text.chars() {
             let (metrics, mask) = self.glyph(c, size);
@@ -96,8 +124,9 @@ impl Pen {
             let top = y.round() as i32 - metrics.height as i32 - metrics.ymin;
             if metrics.width > 0 {
                 for (row, line) in mask.chunks_exact(metrics.width).enumerate() {
+                    let ink = color(top + row as i32);
                     for (column, &share) in line.iter().enumerate().filter(|(_, share)| **share > 0) {
-                        frame.dot(left + column as i32, top + row as i32, color, share);
+                        frame.dot(left + column as i32, top + row as i32, ink, share);
                     }
                 }
             }

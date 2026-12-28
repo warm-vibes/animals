@@ -292,7 +292,7 @@ impl Listener {
     /// A bout is heard to begin, to come to its last seconds, and to end.
     fn bout(&mut self, line: &Timeline) {
         let Some(bout) = &line.bout else { return };
-        let struck = if bout.phase == STRUGGLE && bout.left <= 15.0 { 3 - (bout.left / 5.0).min(2.0) as u8 } else { 0 };
+        let struck = if bout.phase == STRUGGLE && bout.left <= 10.0 { 2 - (bout.left / 5.0).min(1.0) as u8 } else { 0 };
         let now = (bout.n, bout.phase, struck);
         if now == self.bout {
             return;

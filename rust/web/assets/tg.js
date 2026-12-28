@@ -11,6 +11,12 @@ export const tg = real || (devKey ? { initData: `dev:${devKey}`, openInvoice: (_
 // Said at once, before the island is there: Telegram takes its own curtain away, and ours is under it.
 const SEA = '#1f3d63'
 if (tg) { tg.ready(); tg.expand(); try { tg.disableVerticalSwipes(); tg.setHeaderColor(SEA); tg.setBackgroundColor(SEA) } catch (_) { /* an older Telegram */ } }
+// The whole screen from the start, on a phone: Telegram's own buttons then lie over the top, and the page's edges
+// (`--st`) leave them their place. One who leaves it is not put back.
+if (real && /^(ios|android)/.test(real.platform || '') && real.isVersionAtLeast && real.isVersionAtLeast('8.0')) {
+  try { real.onEvent('fullscreenFailed', () => {}); real.requestFullscreen() } catch (_) { /* it stays as tall as it is */ }
+  for (const what of ['fullscreenChanged', 'safeAreaChanged', 'contentSafeAreaChanged']) real.onEvent(what, () => dispatchEvent(new Event('resize')))
+}
 
 /** A touch the hand feels: 'tap', 'pick', 'ok', 'bad'. An older Telegram, or a phone without it, does nothing. */
 export function buzz(how = 'tap') {
@@ -55,6 +61,12 @@ export async function buy(what, body, want) {
   return how === 'paid'
 }
 
+/** The viewer's animal as the server tells of it; and, once, how the one before it ended. */
+export function own(ward) {
+  if (ward && ward.passed) tell('passed', ward)
+  return ward && ward.id ? ward : null
+}
+
 /** Who the viewer is, asked anew. */
 export async function readMe() {
   if (!tg) return {}
@@ -62,6 +74,7 @@ export async function readMe() {
   if (r.error) { if (!real) toast(r.error); return r }
   // A server that does not tell of the viewer's own animal leaves the page with what it saw itself.
   game.wards = 'ward' in r
+  if (game.wards) r.ward = own(r.ward)
   if (!game.wards && game.me.ward) r.ward = game.me.ward
   game.me = r; tell('me'); return r
 }

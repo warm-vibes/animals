@@ -2,9 +2,9 @@
 // always at hand.
 import { $, burst, capital, el, game, move, on, pop, stars, tell, toast } from './core.js'
 import { card, enliven, RARE, sprite, write } from './pixel.js'
-import { drawer, layer, mind } from './sheet.js'
+import { drawer, layer, mind, openSheet, shutSheet } from './sheet.js'
 import { play } from './sound.js'
-import { ask, buzz, post, readMe, tg } from './tg.js'
+import { ask, buzz, own as keep, post, readMe, tg } from './tg.js'
 
 
 const box = $('animal'), story = $('animalStory'), act = $('animalAct'), gift = $('animalGift')
@@ -86,6 +86,8 @@ gift.onclick = () => tell('power', gift.dataset.power, +gift.dataset.kind)
 act.onclick = async () => {
   const a = shown; if (!a) return
   if (game.me.ward && game.me.ward.id === a.id) { hideAnimal(); return tell('fly', game.me.ward) }
+  const old = game.me.ward
+  if (old) return swap(old, a)
   act.disabled = true
   const taken = await ask('adopt', { id: a.id }, `a_${game.state.number}_${a.id}`)
   act.disabled = false
@@ -94,6 +96,29 @@ act.onclick = async () => {
   // Known here from this moment; a server that tells of wards says it better when next asked.
   if (!game.me.ward) { game.me.ward = { id: a.id, name: a.name, kind: game.state.kinds.findIndex(k => k.one === a.kind), generation: 1, last: '' }; tell('me'); pop($('ward')) }
 }
+
+// One has an animal already: it is shown, and may be changed for this one.
+function swap(old, a) {
+  const box = el('div', 'story'), find = el('button', 'b3 jd wide'), change = el('button', 'b3 gd wide')
+  find.append(el('b', '', 'Найти')); change.append(el('b', '', 'Сменить'))
+  find.onclick = () => { shutSheet(); hideAnimal(); tell('fly', old) }
+  change.onclick = async () => {
+    change.disabled = true
+    if (await ask('adopt', { id: a.id, swap: true })) { game.me.ward = null; burst(act, true); play('good'); hideAnimal(); shutSheet(); toast(`${a.name} теперь под твоей опекой`); setTimeout(readMe, 1500) }
+    change.disabled = false
+  }
+  box.append(el('p', '', `Сейчас с тобой ${old.name}. Найти или взять вместо ${a.name}?`), find, change); openSheet(box, 'Твой зверь', 'good')
+}
+
+// How one's animal ended, said once: what took it, and who of its family goes on.
+on('passed', w => {
+  let known = ''; try { known = localStorage.getItem('passed') || '' } catch (_) { /* told again, then */ }
+  if (known === w.passed) return
+  try { localStorage.setItem('passed', w.passed) } catch (_) { /* as above */ }
+  const box = el('div', 'story'), go = el('button', 'b3 jd wide'); go.append(el('b', '', w.id ? 'К зверю' : 'Понятно'))
+  go.onclick = () => { shutSheet(); if (w.id) tell('fly', w) }
+  box.append(el('p', '', w.passed), el('p', '', w.id ? `Твой род продолжает ${w.name}` : 'Выбери нового зверя: коснись любого на острове'), go); openSheet(box, 'Прощание', 'good')
+})
 
 // ---------------------------------------------------------------- one's own
 // `/api/me` tells of it as `ward`: { id, name, kind, generation, last, at }, and says null when there is none. Until
@@ -118,7 +143,8 @@ let since = 0
 on('second', () => { if (game.wards && ++since >= 60) { since = 0; readMe() } })
 // Whether anything threatens it, asked now and then: that alone of all that befalls it is said aloud.
 let unasked = 20
-on('second', async () => { if (!tg || ++unasked < 40) return; unasked = 0; const r = await post('mine', {}); if (r.danger) tell('danger', r.danger) })
+on('second', async () => { if (!tg || ++unasked < 40) return; unasked = 0; const r = await post('mine', {}); if (r.danger) tell('danger', r.danger)
+  if ('ward' in r) { game.wards = true; const w = keep(r.ward), was = game.me.ward; if ((w && w.id) !== (was && was.id)) { game.me.ward = w; tell('me') } else if (w) Object.assign(was, w) } })
 // The chronicle names whoever's animal has died; when it is one's own, the button goes until the server names an heir.
 on('log', text => {
   const w = game.me.ward

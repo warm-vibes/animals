@@ -218,6 +218,19 @@ impl World {
         true
     }
 
+    /// Lets the viewer's animal go free, so that they may take another: their line goes on from the one they take.
+    pub fn release(&mut self, viewer: &str) {
+        for a in &mut self.animals {
+            a.co_keepers.retain(|(key, _)| key != viewer);
+            if a.ward.as_ref().is_some_and(|(key, _)| key == viewer) {
+                a.ward = if a.co_keepers.is_empty() { None } else { Some(a.co_keepers.remove(0)) };
+            }
+        }
+        if let Some(line) = self.lines.get_mut(viewer) {
+            line.bearer = None;
+        }
+    }
+
     /// A viewer is here: their line sleeps no more, and one with no animal to lead it finds one if it can.
     pub fn greet(&mut self, viewer: &str) {
         let time = self.time;

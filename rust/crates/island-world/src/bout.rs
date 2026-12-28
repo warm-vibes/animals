@@ -13,33 +13,35 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Seconds from one bout's beginning to the next's, before the first of a world, and before another try when there is
 /// no one to be in one.
-const EVERY: f64 = 480.0;
+const EVERY: f64 = 240.0;
 const FIRST: f64 = 75.0;
 const AGAIN: f64 = 5.0;
 /// Seconds of its three phases.
-pub const OMEN: f64 = 45.0;
-pub const STRUGGLE: f64 = 150.0;
-pub const OUTCOME: f64 = 12.0;
+pub const OMEN: f64 = 18.0;
+pub const STRUGGLE: f64 = 50.0;
+pub const OUTCOME: f64 = 9.0;
 /// The last seconds of the struggle: the world goes slowly and a push counts for two.
-pub const LAST: f64 = 15.0;
+pub const LAST: f64 = 10.0;
+/// The last seconds in which its chance is said in a word.
+const WORDS: f64 = 25.0;
 const SLOW: f32 = 0.45;
 /// Seconds between two free pushes of one person.
-pub const PUSH_EVERY: f64 = 3.0;
+pub const PUSH_EVERY: f64 = 2.0;
 /// What a free push moves the rope by, of the 1 from its middle to an end, while few pull; the more there are, the less
 /// each of them does, so that a crowd is not over in a second. And what a Star moves it by, however many there are.
 const PUSH: f32 = 0.035;
 const FEW: f32 = 3.0;
 const PER_STAR: f32 = 0.004;
 /// A side no one has pulled for so long is pulled for by nature: a little of itself, and in answer to the other.
-const ALONE: f64 = 20.0;
-const NATURE_PULLS: f32 = 0.003;
+const ALONE: f64 = 7.0;
+const NATURE_PULLS: f32 = 0.008;
 const NATURE_ANSWERS: f32 = 0.05;
 /// The most people one bout remembers: past it a new one is not heard, and the world stays its size.
 const PEOPLE: usize = 20_000;
 /// With fewer of its kind than this, or no other of its sex, an animal that loses is spared.
 const KIND_AT_LEAST: usize = 5;
 /// How far off a hunter may be to come for it.
-const REACH: f32 = 2600.0;
+const REACH: f32 = 1500.0;
 const PACK: usize = 4;
 /// The last heroes, who are let be.
 const RESTS: usize = 6;
@@ -147,8 +149,13 @@ pub struct Bout {
     /// It has been decided, and it is dead.
     fell: bool,
     title: String,
+    /// How near it was, when chance went against the rope.
+    after: String,
+    /// Whose hand it was, in words.
     decided: String,
     right: String,
+    /// Whom to care for after it, and why.
+    next: Option<(u32, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,8 +193,26 @@ impl Bouts {
 }
 
 impl Bout {
+    /// How sure the end is, where the rope lies: near the middle anyone's, but who has clearly pulled it over has all
+    /// but won (0.6 of the rope is 0.85, 0.65 is 0.93). Else the best pull would be lost to a throw.
+    fn sure(&self) -> f32 {
+        (1.0 / (1.0 + (-17.3 * (self.chance() - 0.5)).exp())).clamp(0.02, 0.98)
+    }
+
+    /// Where the knot is, of 1: what viewers are shown.
     fn chance(&self) -> f32 {
         (0.5 + 0.45 * self.pull).clamp(0.05, 0.95)
+    }
+
+    /// The same in a word, for its last seconds.
+    fn word(&self) -> &'static str {
+        match (self.chance() * 100.0).round() as u32 {
+            65.. => by(self.female, "Почти спасена", "Почти спасён"),
+            56..65 => "Есть надежда",
+            45..56 => "На волоске",
+            36..45 => "Силы тают",
+            _ => by(self.female, "Почти потеряна", "Почти потерян"),
+        }
     }
 
     /// Moves the rope for one side, and remembers whose hand it was.
@@ -265,6 +290,9 @@ impl World {
             line: bout.line.clone(),
             threat: bout.threat.name().to_owned(),
             odds: (bout.chance() * 100.0).round() as u8,
+            word: if bout.phase == Phase::Struggle && bout.left(self.bouts.clock) <= WORDS { bout.word().to_owned() } else { String::new() },
+            after: bout.after.clone(),
+            next: bout.next.clone(),
             people: [bout.people(0), bout.people(1)],
             guessed: [guessed(true), guessed(false)],
             push: bout.by.clone(),
@@ -349,6 +377,9 @@ impl World {
             let to = self.nearest_land(bout.ground, 240.0).unwrap_or(bout.ground);
             self.sent(bout.hero, to, false, until);
         }
+        if bout.phase == Phase::Struggle && (now as u64).is_multiple_of(4) || (8.0..9.0).contains(&bout.left(now)) {
+            self.bring_foes(bout);
+        }
         // The nearer to its end, the nearer they are.
         let gap = if bout.phase == Phase::Omen { 270.0 } else { 80.0 + 85.0 * (bout.pull + 1.0) };
         for (n, id) in bout.foes.clone().into_iter().enumerate() {
@@ -416,12 +447,20 @@ impl World {
 
     /// The rope as it lies, and chance; then it is done.
     fn bout_ends(&mut self, bout: &mut Bout) {
-        bout.lives = self.rng.chance(bout.chance());
+        bout.lives = self.rng.chance(bout.sure());
         let same = || self.animals.iter().filter(|a| a.kind == bout.kind && a.health > 0.0);
         let spared = !bout.lives && (same().count() < KIND_AT_LEAST || same().filter(|a| a.female == bout.female && a.grown()).count() < 2);
-        let side = &bout.sides[usize::from(!bout.lives)];
-        let most = side.by.iter().max_by(|a, b| a.1.total_cmp(b.1)).map_or(NATURE, |(name, _)| name.as_str());
-        bout.decided = most.to_owned();
+        let strongest = |side: usize| bout.sides[side].by.iter().max_by(|a, b| a.1.total_cmp(b.1)).map_or(NATURE, |(name, _)| name.as_str()).to_owned();
+        // Chance has gone against the rope: that is told, and so is who had nearly done it.
+        let robbed = (bout.chance() - 0.5) * if bout.lives { -1.0 } else { 1.0 } > 0.02;
+        let (hand, nearly) = (strongest(usize::from(!bout.lives)), strongest(usize::from(bout.lives)));
+        (bout.decided, bout.after) = match (robbed, bout.lives) {
+            (false, _) if hand == NATURE => ("Так решила природа".to_owned(), String::new()),
+            (false, _) => (format!("Решающая рука: {hand}"), String::new()),
+            (true, _) if nearly == NATURE => ("Решил случай".to_owned(), String::new()),
+            (true, false) => (format!("До конца рядом: {nearly}"), "Не хватило чуть-чуть".to_owned()),
+            (true, true) => (format!("Огонь почти победил: {nearly}"), "Чудом".to_owned()),
+        };
         let right: Vec<&str> = bout.guesses.values().filter(|(_, said)| *said == bout.lives).map(|(name, _)| name.as_str()).collect();
         bout.right = named(&right);
         bout.title = match (bout.lives, spared) {
@@ -474,7 +513,34 @@ impl World {
         if fell && let Some(child) = self.animals.iter_mut().find(|a| a.id == bout.child && a.health > 0.0) {
             (child.tale.orphan, child.tale.grudge) = (true, foe);
         }
+        bout.next = self.whom_next(bout, fell);
         self.events.push(Event::Bout { title: bout.title.clone(), by: bout.decided.clone(), lives: bout.lives || spared });
+    }
+
+    /// Whom those who pulled may take under their care now: the orphan, or the one that won; and the hero that lives.
+    fn whom_next(&self, bout: &Bout, fell: bool) -> Option<(u32, String)> {
+        let free = |id: u32| self.animals.iter().find(|a| a.id == id && a.health > 0.0 && a.ward.is_none());
+        if !fell {
+            return free(bout.hero).map(|a| (a.id, format!("{} ещё {}", a.name(), by(a.female, "слаба", "слаб"))));
+        }
+        let orphan = free(bout.child).map(|a| (a.id, format!("{} {}", a.name(), by(a.female, "осталась одна", "остался один"))));
+        orphan.or_else(|| bout.foes.first().and_then(|id| free(*id)).map(|a| (a.id, format!("{} {} верх", a.name(), by(a.female, "взяла", "взял")))))
+    }
+
+    /// Hunters that a lake or a long way keeps from their prey are brought to where they can come at it, out of sight.
+    fn bring_foes(&mut self, bout: &Bout) {
+        let isle = self.isle_at(bout.at);
+        for id in &bout.foes {
+            let Some(from) = self.animals.iter().find(|a| a.id == *id).map(|a| a.at) else { continue };
+            if from.distance(bout.at) < 700.0 {
+                continue;
+            }
+            let turned = (from - bout.at).to_angle();
+            let place = (0..16).map(|n| bout.at + Vec2::from_angle(turned + n as f32 * 0.39) * 950.0).find(|p| self.isle_at(*p) == isle && (0..6).all(|n| self.walkable(p.lerp(bout.at, n as f32 / 6.0))));
+            if let (Some(place), Some(a)) = (place, self.animals.iter_mut().find(|a| a.id == *id)) {
+                (a.at, a.goal, a.velocity) = (place, bout.at, Vec2::ZERO);
+            }
+        }
     }
 
     /// Finds one with something to lose and what comes for it. False when there is no one.
@@ -529,7 +595,7 @@ impl World {
         bouts.on = Some(Bout {
             n: bouts.count, hero: id, name, female, kind, threat, phase: Phase::Omen, foes, child, line, ground: at, at, until: now + OMEN, pull,
             sides: [Side { last: f64::MIN, ..Side::default() }, Side { last: f64::MIN, ..Side::default() }],
-            pushed: BTreeMap::new(), by: None, guesses: BTreeMap::new(), lives: false, fell: false, title: String::new(), decided: String::new(), right: String::new(),
+            pushed: BTreeMap::new(), by: None, guesses: BTreeMap::new(), lives: false, fell: false, title: String::new(), after: String::new(), decided: String::new(), right: String::new(), next: None,
         });
         true
     }
@@ -638,17 +704,17 @@ mod tests {
     fn the_first_comes_within_two_minutes_and_one_always_ends_and_another_comes() {
         for seed in [7, 300] {
             let mut world = World::new(seed, 1);
-            live(&mut world, 119.0);
+            live(&mut world, FIRST + OMEN - 1.0);
             let first = world.bouts.on.as_ref().map(|bout| bout.n);
             assert_eq!(first, Some(1), "seed {seed}");
-            live(&mut world, 60.0);
+            live(&mut world, 26.0);
             assert_eq!(world.bouts.on.as_ref().map(|bout| bout.phase), Some(Phase::Struggle));
             let bout = world.bouts.on.clone().expect("a bout");
             for id in &bout.foes {
                 let foe = world.animals.iter().find(|a| a.id == *id).expect("a hunter");
-                assert!(foe.at.distance(bout.at) < 900.0, "seed {seed}: it is beside its prey by now");
+                assert!(foe.at.distance(bout.at) < 600.0, "seed {seed}: it is beside its prey by now");
             }
-            live(&mut world, OMEN + STRUGGLE + OUTCOME - 60.0);
+            live(&mut world, STRUGGLE + OUTCOME - 20.0);
             assert!(world.bouts.on.is_none() && world.bouts.next_in() > 60.0, "seed {seed}");
             live(&mut world, EVERY);
             assert_eq!(world.bouts.count, 2);
@@ -706,12 +772,36 @@ mod tests {
             let told = world.bout_told().expect("an outcome");
             if told.lives {
                 won += 1;
-                assert_eq!(told.decided, "Аня");
+                assert_eq!(told.decided, "Решающая рука: Аня");
                 let hero = world.animals.iter().find(|a| a.id == told.hero).expect("it lives");
                 assert_eq!(hero.tale.scars, 1);
             }
         }
         assert!(won >= 4, "{won} of 6");
+    }
+
+    #[test]
+    fn who_has_pulled_the_rope_well_over_is_seldom_robbed_and_a_near_thing_is_told() {
+        let mut bout = at(Phase::Struggle, 7).bouts.on.expect("a bout");
+        let mut chance = |rope: f32| {
+            bout.pull = (rope - 0.5) / 0.45;
+            bout.sure()
+        };
+        assert!((chance(0.5) - 0.5).abs() < 0.01 && chance(0.52) < 0.6 && chance(0.48) > 0.4);
+        assert!((chance(0.6) - 0.85).abs() < 0.01 && (chance(0.4) - 0.15).abs() < 0.01);
+        assert!(chance(0.65) > 0.92 && chance(0.35) < 0.08 && chance(0.95) <= 1.0);
+        let mut world = at(Phase::Struggle, 7);
+        world.paid_push("Аня", true, 1);
+        for _ in 0..400 {
+            let mut end = world.bouts.on.clone().expect("a bout");
+            end.pull = 0.1;
+            world.bout_ends(&mut end);
+            if !end.lives {
+                assert_eq!((end.after.as_str(), end.decided.as_str()), ("Не хватило чуть-чуть", "До конца рядом: Аня"));
+                return;
+            }
+        }
+        panic!("it never lost");
     }
 
     #[test]

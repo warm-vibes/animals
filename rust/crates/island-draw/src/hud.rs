@@ -1,14 +1,35 @@
-//! The words on video, for viewers who watch on a platform and cannot tap: each kind's number, the world's mood,
-//! the season, the news, what the camera shows, and where to take part.
+//! What stands over the picture on video, for viewers who watch on a platform and cannot tap: the page as a player sees
+//! it on a wide screen, drawn with the page's own materials (`kit`). The rope of good and ill, the animals by number, the two
+//! sides, a bout, the cards as they are played, and where to take part.
 
 use crate::frame::{Frame, Picture};
+use crate::kit::{Cloth, Face, Kit, CARD};
 use crate::scene::{Art, Label};
 use crate::text::Pen;
-use crate::timeline::Timeline;
-use island_core::feed::{Bout, OMEN, OUTCOME, STRUGGLE};
+use crate::timeline::{Timeline, PLAYED};
+use island_core::feed::{Bout, Play, OMEN, OUTCOME, STRUGGLE};
 use island_core::Kind;
 
 const SEASONS: [&str; 4] = ["Весна", "Лето", "Осень", "Зима"];
+
+type Ink = [[u8; 4]; 2];
+/// The page's inks: a letter's upper half, and its lower.
+const INK: Ink = [[255, 253, 242, 255], [241, 215, 158, 255]];
+const GOLD: Ink = [[255, 246, 176, 255], [255, 184, 31, 255]];
+const JADE: Ink = [[226, 255, 230, 255], [107, 232, 154, 255]];
+const EMBER: Ink = [[255, 217, 176, 255], [255, 106, 60, 255]];
+const RED: Ink = [[255, 208, 192, 255], [255, 75, 46, 255]];
+const DARK: Ink = [[59, 42, 16, 255]; 2];
+const PALE: Ink = [[255, 241, 230, 255]; 2];
+/// The font's sizes: its letters are seven tenths of these high, and only tens fall on whole pixels.
+const SMALL: u32 = 30;
+const LARGE: u32 = 40;
+/// The size this is laid out for; a frame of another keeps the same sizes and the same distances from its edges.
+const FACE: (usize, usize) = (252, 88);
+/// Now and then, when nothing else is on, the cards that may be played are fanned out for so many seconds.
+const FAN_EVERY: f32 = 50.0;
+const FAN: f32 = 8.0;
+const FANNED: usize = 4;
 
 /// What stands over the picture just now.
 #[derive(Debug, Default)]
@@ -21,12 +42,26 @@ pub struct Words {
     pub code: Option<Picture>,
     /// What to do there, and how to take part from a platform's chat: the server's `/call`.
     pub call: Vec<String>,
+    /// The cards that may be played now, the living ones first, with what they cost.
+    pub table: Vec<Face>,
+    /// Seconds since the cards were last fanned out.
+    fanned: f32,
 }
 
 impl Words {
     pub fn pass(&mut self, seconds: f32) {
         self.news = self.news.take().map(|(text, tone, left)| (text, tone, left - seconds)).filter(|n| n.2 > 0.0);
         self.caption = self.caption.take().map(|(text, left)| (text, left - seconds)).filter(|c| c.1 > 0.0);
+        self.fanned = (self.fanned + seconds) % FAN_EVERY;
+    }
+
+    /// Fans the cards out now, whenever they last were.
+    pub const fn fan(&mut self) {
+        self.fanned = FAN_EVERY - FAN * 0.6;
+    }
+
+    fn price(&self, icon: &str) -> Option<u32> {
+        self.table.iter().rfind(|face| face.icon == icon).map(|face| face.price)
     }
 }
 
@@ -42,28 +77,16 @@ fn lines(pen: &mut Pen, text: &str, tall: u32, wide: f32) -> Vec<String> {
     lines
 }
 
-/// The end of a world: all goes dark, and it is said who did it.
-fn mourning(frame: &mut Frame, title: &str, pen: &mut Pen, s: f32) {
-    let (w, h) = (frame.w as i32, frame.h as i32);
-    frame.rect(0, 0, w, h, [10, 6, 10, 175]);
-    let (first, rest) = title.split_once(". ").unwrap_or((title, ""));
-    let size = |v: f32| (v * s) as u32;
-    pen.middle(frame, &first.to_uppercase(), w as f32 / 2.0, h as f32 * 0.42, size(76.0), [255, 120, 90, 255], 4);
-    let told = lines(pen, rest, size(36.0), w as f32 * 0.86);
-    for (n, line) in told.iter().enumerate() {
-        pen.middle(frame, line, w as f32 / 2.0, h as f32 * 0.42 + (64.0 + 46.0 * n as f32) * s, size(36.0), [255, 236, 200, 255], 3);
+/// A line cut where it no longer fits.
+fn cut(pen: &mut Pen, text: &str, tall: u32, wide: f32) -> String {
+    if pen.width(text, tall) <= wide {
+        return text.to_owned();
     }
-}
-
-/// Words in the middle, as large as they may be and still inside the frame.
-fn fitted(frame: &mut Frame, text: &str, y: f32, tall: f32, ink: [u8; 4], pen: &mut Pen, s: f32) {
-    let mut size = (tall * s) as u32;
-    while size > (18.0 * s) as u32 && pen.width(text, size) > frame.w as f32 - 48.0 * s {
-        size -= 2;
+    let mut short: String = text.to_owned();
+    while !short.is_empty() && pen.width(&short, tall) + pen.width("…", tall) > wide {
+        short.pop();
     }
-    let (wide, w) = (pen.width(text, size), frame.w as f32);
-    frame.rect(((w - wide) / 2.0 - 14.0 * s) as i32, (y - size as f32) as i32, (wide + 28.0 * s) as i32, (size as f32 * 1.35) as i32, [20, 14, 10, 185]);
-    pen.middle(frame, text, w / 2.0, y, size, ink, 2);
+    format!("{}…", short.trim_end())
 }
 
 fn clock(seconds: f32) -> String {
@@ -71,175 +94,313 @@ fn clock(seconds: f32) -> String {
     format!("{}:{:02}", left / 60, left % 60)
 }
 
-/// A bout, over all else that is told: who it is about, the rope with its two sides, the clock, and how it came out.
-/// It keeps to the upper third: its hero is in the middle of the picture.
-fn bout(frame: &mut Frame, bout: &Bout, art: &Art, pen: &mut Pen, s: f32) {
-    const GOOD: [u8; 4] = [120, 240, 150, 255];
-    const ILL: [u8; 4] = [255, 140, 100, 255];
-    let w = frame.w as f32;
-    let (wide, px) = ((860.0 * s).min(w - 32.0 * s), |v: f32| (v * s) as i32);
-    let left = (w - wide) / 2.0;
-    let size = |v: f32| (v * s) as u32;
-    let last = bout.phase == STRUGGLE && bout.left <= 15.0;
-    let ground = if last { [92, 14, 8, 225] } else { [20, 14, 10, 215] };
-    frame.rect(left as i32, px(10.0), wide as i32, px(146.0), ground);
-    if let Some(picture) = art.animals.get(usize::from(bout.kind)) {
-        frame.draw(picture, [0, 0, 32, 32], [left + 10.0 * s, 4.0 * s, 72.0 * s, 72.0 * s], 255);
+/// All that is drawn with.
+struct Desk<'a> {
+    frame: &'a mut Frame,
+    pen: &'a mut Pen,
+    kit: &'a mut Kit,
+    art: &'a Art,
+    w: i32,
+    h: i32,
+}
+
+impl Desk<'_> {
+    fn middle(&mut self, text: &str, x: i32, y: i32, tall: u32, ink: Ink, edge: i32) {
+        let from = x as f32 - (self.pen.width(text, tall) / 2.0).round();
+        self.pen.inked(self.frame, text, from, y as f32, tall, ink, edge);
     }
-    pen.write(frame, &bout.name, left + 90.0 * s, 56.0 * s, size(38.0), [255, 236, 170, 255]);
-    let time = if bout.phase == OUTCOME { String::new() } else { clock(bout.left) };
-    let long = pen.width(&time, size(44.0));
-    pen.write(frame, &time, left + wide - long - 18.0 * s, 58.0 * s, size(44.0), if last { [255, 214, 96, 255] } else { [255; 4] });
-    // The rope.
-    let (from, span, top, tall) = (left + 16.0 * s, wide - 32.0 * s, px(74.0), px(32.0));
-    let knot = match (bout.phase, bout.lives) {
-        (OUTCOME, true) => 1.0,
-        (OUTCOME, false) => 0.0,
-        _ => f32::from(bout.odds) / 100.0,
-    };
-    frame.rect(from as i32 - 3, top - 3, span as i32 + 6, tall + 6, [12, 8, 6, 255]);
-    frame.rect(from as i32, top, span as i32, tall, [226, 66, 36, 255]);
-    frame.rect(from as i32, top, (span * knot) as i32, tall, [62, 196, 106, 255]);
-    let strand = px(18.0).max(4);
-    for n in 0..(span as i32 / strand) {
-        frame.rect(from as i32 + n * strand, top, px(4.0).max(1), tall, [0, 0, 0, 40]);
+
+    fn left(&mut self, text: &str, x: i32, y: i32, tall: u32, ink: Ink, edge: i32) {
+        self.pen.inked(self.frame, text, x as f32, y as f32, tall, ink, edge);
     }
-    let at = (from + span * knot) as i32;
-    frame.rect(at - px(8.0), top - px(8.0), px(16.0), tall + px(16.0), [12, 8, 6, 255]);
-    frame.rect(at - px(5.0), top - px(5.0), px(10.0), tall + px(10.0), [255, 244, 214, 255]);
-    let odds = bout.odds;
-    let (good, ill) = if bout.phase == OMEN { (format!("ВЫЖИВЕТ {odds}%"), format!("{}% ПОГИБНЕТ", 100 - odds)) } else { (format!("СПАСИ {odds}%"), format!("{}% СОЖГИ", 100 - odds)) };
-    pen.write(frame, &good, from, 144.0 * s, size(30.0), GOOD);
-    let long = pen.width(&ill, size(30.0));
-    pen.write(frame, &ill, from + span - long, 144.0 * s, size(30.0), ILL);
-    match bout.phase {
-        OUTCOME => {
-            fitted(frame, &bout.title.to_uppercase(), 206.0 * s, 42.0, if bout.lives { GOOD } else { ILL }, pen, s);
-            fitted(frame, &format!("Решающая рука: {}", bout.decided), 240.0 * s, 26.0, [255, 226, 150, 255], pen, s);
-            if !bout.right.is_empty() {
-                fitted(frame, &format!("Угадали: {}", bout.right), 272.0 * s, 22.0, [255; 4], pen, s);
+
+    /// The same, cut where the room for it ends.
+    fn within(&mut self, text: &str, x: i32, y: i32, tall: u32, ink: Ink, room: f32) {
+        let told = cut(self.pen, text, tall, room);
+        self.left(&told, x, y, tall, ink, 2);
+    }
+
+    fn right(&mut self, text: &str, x: i32, y: i32, tall: u32, ink: Ink, edge: i32) {
+        let from = x as f32 - self.pen.width(text, tall).round();
+        self.pen.inked(self.frame, text, from, y as f32, tall, ink, edge);
+    }
+
+    /// The kinds and their numbers; harmony, the rope of good and ill; and how the world fares.
+    fn top(&mut self, line: &Timeline) {
+        for kind in Kind::ALL {
+            let x = 16 + 68 * kind.index() as i32;
+            self.kit.slab(self.frame, x, 10, (64, 82), Cloth::Dark);
+            self.frame.draw(&self.art.animals[kind.index()], [2, 100, 28, 24], [(x + 4) as f32, 12.0, 56.0, 48.0], 255);
+            let count = line.counts[kind.index()];
+            self.middle(&count.to_string(), x + 33, 83, SMALL, if count < 6 { RED } else { INK }, 2);
+        }
+        let (wide, x) = (500, (self.w - 500) / 2);
+        self.kit.slab(self.frame, x, 10, (wide as usize, 64), Cloth::Wood);
+        self.kit.icon(self.frame, "leaf", x + 16, 25, 2);
+        self.kit.icon(self.frame, "flame", x + wide - 44, 25, 2);
+        let share = (line.mood / 100.0).clamp(0.0, 1.0);
+        let (from, span) = (x + 62, wide - 124);
+        self.kit.rope(self.frame, from, 25, (span as usize, 28), share, true);
+        let gem = from + (span as f32 * share) as i32;
+        self.kit.gem(self.frame, gem, 39, line.stage.min(2));
+        self.middle(&format!("{:.0}", line.mood), gem + 1, 50, SMALL, if line.stage == 2 { INK } else { DARK }, 0);
+        let (state, ink) = match line.stage {
+            1 => ("ЗОЛОТОЙ ВЕК", GOLD),
+            2 => ("АД", RED),
+            _ if line.mood <= 40.0 => ("НА КРАЮ", EMBER),
+            _ if line.mood >= 62.0 => ("ВСЁ ЦВЕТЁТ", JADE),
+            _ => ("РАВНОВЕСИЕ", INK),
+        };
+        self.right(state, self.w - 18, 40, SMALL, ink, 2);
+        let season = SEASONS[usize::from(line.sky.season.min(3))];
+        self.right(&format!("{season}, год {}", line.sky.year), self.w - 18, 74, SMALL, INK, 2);
+    }
+
+    /// The two sides in the corners, each with what its first card costs.
+    fn faces(&mut self, words: &Words) {
+        let y = self.h - FACE.1 as i32 - 12;
+        for (x, cloth, icon, word, first) in [(16, Cloth::Good, "leaf", "СПАСИ", "rain"), (self.w - 16 - FACE.0 as i32, Cloth::Ill, "flame", "СОЖГИ", "fire")] {
+            self.kit.slab(self.frame, x, y, FACE, cloth);
+            self.kit.icon(self.frame, icon, x + 30, y + 18, 3);
+            let price = words.price(first);
+            let foot = if price.is_some() { y + 44 } else { y + 54 };
+            self.middle(word, x + 160, foot, LARGE, INK, 2);
+            if let Some(price) = price {
+                self.middle(&format!("{price}★"), x + 160, foot + 28, SMALL, GOLD, 2);
             }
         }
-        STRUGGLE => match &bout.push {
-            Some((who, true)) => fitted(frame, &format!("{who} спасает"), 194.0 * s, 28.0, GOOD, pen, s),
-            Some((who, false)) => fitted(frame, &format!("{who} жжёт"), 194.0 * s, 28.0, ILL, pen, s),
-            None => fitted(frame, &format!("{} против: {}", bout.threat, bout.name), 194.0 * s, 28.0, [255; 4], pen, s),
-        },
-        _ => fitted(frame, &bout.line, 194.0 * s, 30.0, [255; 4], pen, s),
     }
-}
 
-/// The kinds and their numbers, how the world fares, when the next bout is, and the news when there are any.
-fn numbers(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, pen: &mut Pen, s: f32) {
-    let w = frame.w as i32;
-    let px = |v: f32| (v * s) as i32;
-    let size = |v: f32| (v * s) as u32;
-    // The kinds and their numbers, a row at the top.
-    let slot = px(118.0);
-    let row = slot * 5;
-    let left = (w - row) / 2;
-    frame.rect(left - px(10.0), px(12.0), row + px(20.0), px(56.0), [20, 16, 10, 190]);
-    for kind in Kind::ALL {
-        let x = left + slot * kind.index() as i32;
-        let side = 44.0 * s;
-        frame.draw(&art.animals[kind.index()], [0, 0, 32, 32], [x as f32, 18.0 * s, side, side], 255);
-        let few = line.counts[kind.index()] < 6;
-        let ink = if few { [255, 150, 130, 255] } else { [255; 4] };
-        pen.write(frame, &line.counts[kind.index()].to_string(), x as f32 + 50.0 * s, 52.0 * s, size(28.0), ink);
+    /// Where to take part: the code for a phone's camera, and the address for whoever types it.
+    fn gate(&mut self, words: &Words) {
+        let Some(code) = &words.code else { return };
+        let side = (code.w * 4) as i32;
+        let (wide, tall) = (side + 24, side + 62);
+        let (x, y) = (self.w - 16 - wide, self.h - FACE.1 as i32 - 24 - tall);
+        self.kit.slab(self.frame, x, y, (wide as usize, tall as usize), Cloth::Wood);
+        self.frame.rect(x + 10, y + 10, side + 4, side + 4, [255; 4]);
+        self.frame.draw(code, [0, 0, code.w, code.h], [(x + 12) as f32, (y + 12) as f32, side as f32, side as f32], 255);
+        self.middle("Играй", x + wide / 2, y + tall - 16, SMALL, GOLD, 2);
     }
-    // Harmony: a bar from hell's red to gold.
-    let (bar, top) = (px(420.0), px(78.0));
-    let from = (w - bar) / 2;
-    frame.rect(from - 2, top - 2, bar + 4, px(14.0) + 4, [20, 16, 10, 200]);
-    let share = (line.mood / 100.0).clamp(0.0, 1.0);
-    let colour = if share > 0.8 {
-        [250, 200, 70, 255]
-    } else if share < 0.3 {
-        [214, 60, 44, 255]
-    } else {
-        [110, 180, 80, 255]
-    };
-    frame.rect(from, top, (bar as f32 * share) as i32, px(14.0), colour);
-    let state = match line.stage {
-        1 => "ЗОЛОТОЙ ВЕК",
-        2 => "АД",
-        _ if line.mood <= 40.0 => "НА КРАЮ",
-        _ => "гармония",
-    };
-    let season = SEASONS[usize::from(line.sky.season.min(3))];
-    let mut about = format!("{state} {:.0}%  ·  {season}, год {}  ·  мир №{}", line.mood, line.sky.year, line.number);
-    if let Some(breed) = line.breeds.first() {
-        // The largest breed stands beside the counts where there is room for it.
-        let longer = format!("{about}  ·  {breed}");
-        if (pen.width(&longer, size(20.0)) as i32) < w - px(24.0) {
-            about = longer;
+
+    /// At the foot between the two sides: when the next bout is, what to do, and where.
+    fn foot(&mut self, line: &Timeline, words: &Words) {
+        let (middle, room) = (self.w / 2, (self.w - 2 * FACE.0 as i32 - 80) as f32);
+        let mut y = self.h - 16;
+        if !words.invite.is_empty() {
+            self.middle(&words.invite, middle, y, SMALL, INK, 2);
+            y -= 34;
+        }
+        for (n, told) in words.call.iter().enumerate().rev().filter(|(_, told)| !told.is_empty()) {
+            let told = told.replace('⭐', "★");
+            for one in lines(self.pen, &told, SMALL, room).iter().rev() {
+                self.middle(one, middle, y, SMALL, if n == 0 { GOLD } else { JADE }, 2);
+                y -= 34;
+            }
+        }
+        if line.next_bout > 0.0 {
+            let told = format!("Схватка через {}", clock(line.next_bout));
+            let wide = self.pen.width(&told, SMALL) as i32 + 32;
+            self.kit.slab(self.frame, middle - wide / 2, y - 36, (wide as usize, 44), Cloth::Dark);
+            self.middle(&told, middle, y - 6, SMALL, GOLD, 2);
         }
     }
-    pen.middle(frame, &about, w as f32 / 2.0, top as f32 + 40.0 * s, size(20.0), [255; 4], 2);
-    if let Some((text, tone, _)) = words.news.as_ref().filter(|_| line.title.is_empty()) {
-        let (back, ink) = match tone.as_str() {
-            "good" => ([226, 244, 200, 240], [28, 60, 20, 255]),
-            "bad" | "loss" => ([70, 16, 12, 240], [255, 220, 200, 255]),
-            "gold" | "evolve" | "wonder" => ([250, 206, 90, 245], [60, 36, 4, 255]),
-            "hell" => ([120, 10, 6, 245], [255, 236, 190, 255]),
-            _ => ([233, 216, 166, 240], [51, 33, 15, 255]),
+
+    fn news(&mut self, text: &str, tone: &str) {
+        let (cloth, ink) = match tone {
+            "good" => (Cloth::Fair, DARK),
+            "bad" | "loss" | "hell" => (Cloth::Bad, PALE),
+            "gold" | "evolve" | "wonder" => (Cloth::Gold, DARK),
+            _ => (Cloth::Paper, DARK),
         };
-        // A line with a long name in it is written smaller until all of it is inside the frame.
-        let mut tall = size(34.0);
-        while tall > size(20.0) && pen.width(text, tall) as i32 + px(48.0) > w - px(24.0) {
-            tall -= 2;
+        let told = lines(self.pen, text, SMALL, 620.0);
+        let wide = told.iter().map(|one| self.pen.width(one, SMALL)).fold(0.0, f32::max) as i32 + 56;
+        self.kit.slab(self.frame, (self.w - wide) / 2, 104, (wide as usize, 34 * told.len() + 30), cloth);
+        for (n, one) in told.iter().enumerate() {
+            self.middle(one, self.w / 2, 104 + 40 + 34 * n as i32, SMALL, ink, i32::from(cloth == Cloth::Bad));
         }
-        let wide = pen.width(text, tall) as i32 + px(48.0);
-        frame.rect((w - wide) / 2, px(150.0), wide, px(58.0), back);
-        pen.middle(frame, text, w as f32 / 2.0, 190.0 * s, tall, ink, 0);
-    } else if line.title.is_empty() && line.next_bout > 0.0 {
-        pen.middle(frame, &format!("Схватка через {}", clock(line.next_bout)), w as f32 / 2.0, 152.0 * s, size(26.0), [255, 214, 96, 255], 2);
+    }
+
+    /// A bout, where the page has it: who it is about, the clock, the rope, and how it came out.
+    fn bout(&mut self, bout: &Bout, words: &Words) {
+        const SIZE: (usize, usize) = (716, 204);
+        let last = bout.phase == STRUGGLE && bout.left <= 10.0;
+        let (x, y) = ((self.w - SIZE.0 as i32) / 2, self.h - SIZE.1 as i32 - 12);
+        let (right, room) = (x + SIZE.0 as i32 - 20, SIZE.0 as f32 - 130.0);
+        self.kit.slab(self.frame, x, y, SIZE, if last { Cloth::Hot } else { Cloth::Told });
+        self.kit.porthole(self.frame, x + 14, y + 12, 76);
+        if let Some(animal) = self.art.animals.get(usize::from(bout.kind)) {
+            self.frame.draw(animal, [2, 4, 28, 28], [(x + 24) as f32, (y + 20) as f32, 56.0, 56.0], 255);
+        }
+        let over = bout.phase == OUTCOME;
+        if over {
+            self.within(&bout.title, x + 104, y + 46, LARGE, if bout.lives { JADE } else { EMBER }, room);
+            if !bout.after.is_empty() {
+                let from = self.pen.width(&bout.title, LARGE) as i32 + 18;
+                self.within(&bout.after, x + 104 + from, y + 46, SMALL, GOLD, room - from as f32);
+            }
+            self.within(&bout.decided, x + 104, y + 82, SMALL, GOLD, room);
+        } else {
+            self.right(&clock(bout.left), right, y + 46, LARGE, if last { RED } else { GOLD }, 2);
+            self.within(&bout.name, x + 104, y + 46, LARGE, GOLD, room - 90.0);
+            let (told, ink) = match (&bout.push, bout.phase) {
+                (Some((who, true)), STRUGGLE) => (format!("{who} спасает"), JADE),
+                (Some((who, false)), STRUGGLE) => (format!("{who} жжёт"), EMBER),
+                (None, STRUGGLE) => (format!("{} против: {}", bout.threat, bout.name), INK),
+                _ => (bout.line.clone(), INK),
+            };
+            let told = if bout.phase == OMEN { told.split(". ").last().unwrap_or_default().to_owned() } else { told };
+            self.within(&told, x + 104, y + 82, SMALL, ink, room);
+        }
+        let share = match (over, bout.lives) {
+            (true, true) => 1.0,
+            (true, false) => 0.0,
+            _ => f32::from(bout.odds) / 100.0,
+        };
+        let (from, span) = (x + 24, SIZE.0 as i32 - 48);
+        self.kit.rope(self.frame, from, y + 104, (span as usize, 34), share, false);
+        self.kit.gem(self.frame, from + (span as f32 * share) as i32, y + 121, 3);
+        if over {
+            let told = if bout.right.is_empty() { "Исход никто не угадал".to_owned() } else { format!("Угадали: {}", bout.right) };
+            let told = cut(self.pen, &told, SMALL, SIZE.0 as f32 - 48.0);
+            self.middle(&told, self.w / 2, y + 180, SMALL, INK, 2);
+        } else {
+            let (good, ill) = if bout.phase == OMEN { ("Выживет", "Погибнет") } else { ("Спаси", "Сожги") };
+            self.left(&format!("{good} {}%", bout.odds), from, y + 180, SMALL, JADE, 2);
+            self.right(&format!("{}% {ill}", 100 - bout.odds), from + span, y + 180, SMALL, EMBER, 2);
+            self.middle(&bout.word, self.w / 2, y + 180, SMALL, GOLD, 2);
+        }
+        // How to take part, over it: from the chat while one is read, and else with a phone.
+        if !over && let Some(how) = words.call.last() {
+            let how = if bout.phase == OMEN { bout.line.split(". ").next().unwrap_or(how) } else { how };
+            self.middle(how, self.w / 2, y - 14, SMALL, GOLD, 2);
+        }
+        if bout.phase == OMEN && let Some(how) = words.call.first() {
+            self.middle(how, self.w / 2, y - 48, SMALL, INK, 2);
+        }
+    }
+
+    /// A card played: dealt from its side's corner, held up with the name of whoever played it, and thrown at the rope.
+    fn play(&mut self, line: &Timeline, play: &Play, since: f32, words: &Words) {
+        const DOTS: usize = 5;
+        let price = words.table.iter().find(|face| face.name == play.name).map_or(play.price, |face| face.price);
+        let face = Face { name: play.name.clone(), icon: play.icon.clone(), good: play.good, rank: play.rank, price, kind: play.kind };
+        let (tall, side) = ((CARD.1 * DOTS) as f32, if play.good { 1.0 } else { -1.0 });
+        let edge = if play.good { 0.0 } else { self.w as f32 };
+        let corner = (edge + side * 142.0, self.h as f32 - 60.0);
+        // An ill card is held beside the code, never over it.
+        let held = (edge + side * if play.good { 140.0 } else { 320.0 }, self.h as f32 - if line.bout.is_some() { 380.0 } else { 330.0 });
+        let share = (line.mood / 100.0).clamp(0.0, 1.0);
+        let rope = match &line.bout {
+            Some(bout) => (self.w as f32 / 2.0 + (f32::from(bout.odds) / 100.0 - 0.5) * 668.0, self.h as f32 - 95.0),
+            None => (self.w as f32 / 2.0 + (share - 0.5) * 376.0, 39.0),
+        };
+        let toward = |from: (f32, f32), to: (f32, f32), t: f32| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        let (at, size) = if since < 0.35 {
+            let t = 1.0 - (1.0 - since / 0.35).powi(3);
+            (toward(corner, held, t), 0.3 + 0.7 * t)
+        } else if since < PLAYED - 0.5 {
+            (held, 1.0)
+        } else {
+            let t = ((since - PLAYED + 0.5) / 0.5).clamp(0.0, 1.0).powi(2);
+            (toward(held, rope, t), 1.0 - 0.88 * t)
+        };
+        self.kit.lay_card(self.frame, &face, DOTS, at, size, &self.art.animals, self.pen);
+        if since > 0.25 && since < PLAYED - 0.45 {
+            let who = cut(self.pen, &play.by, LARGE, 330.0);
+            let half = self.pen.width(&who, LARGE) as i32 / 2 + 12;
+            let x = (held.0 as i32).clamp(half, (self.w - half).max(half));
+            self.middle(&who, x, (held.1 - tall / 2.0) as i32 - 12, LARGE, if play.good { JADE } else { EMBER }, 2);
+        }
+    }
+
+    /// The cards that may be played, in a quiet fan; each in turn stands up.
+    fn fan(&mut self, words: &Words, since: f32) {
+        const DOTS: usize = 4;
+        let cards: Vec<&Face> = words.table.iter().take(FANNED).collect();
+        if cards.is_empty() {
+            return;
+        }
+        // Up from under the edge, and down again.
+        let up = (since / 0.5).min((FAN - since) / 0.5).clamp(0.0, 1.0);
+        let up = up * up * (3.0 - 2.0 * up);
+        let on = (since / (FAN / cards.len() as f32)) as usize % cards.len();
+        let step = (CARD.0 * DOTS) as f32 + 6.0;
+        let base = self.h as f32 - 112.0 + (1.0 - up) * 240.0;
+        for (n, face) in cards.iter().enumerate() {
+            let out = n as f32 - (cards.len() - 1) as f32 / 2.0;
+            let y = base + out.abs().powi(2) * 5.0 - if n == on { 22.0 } else { 0.0 };
+            self.kit.lay_card(self.frame, face, DOTS, (self.w as f32 / 2.0 + out * step, y), 1.0, &self.art.animals, self.pen);
+        }
+        if up >= 1.0 {
+            let face = cards[on];
+            self.middle(&format!("{}  {}★", face.name, face.price), self.w / 2, (base - 146.0) as i32, LARGE, if face.good { JADE } else { EMBER }, 2);
+        }
+    }
+
+    /// The end of a world: all goes dark, and it is said who did it.
+    fn mourning(&mut self, title: &str) {
+        self.frame.rect(0, 0, self.w, self.h, [10, 6, 10, 175]);
+        let (first, rest) = title.split_once(". ").unwrap_or((title, ""));
+        let (middle, y) = (self.w / 2, self.h * 42 / 100);
+        self.middle(&first.to_uppercase(), middle, y, 70, EMBER, 4);
+        for (n, one) in lines(self.pen, rest, LARGE, self.w as f32 * 0.86).iter().enumerate() {
+            self.middle(one, middle, y + 60 + 46 * n as i32, LARGE, INK, 2);
+        }
     }
 }
 
-pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen) {
+/// A shade under the words at the top and at the foot, as the page has it.
+fn shade(frame: &mut Frame) {
     let (w, h) = (frame.w as i32, frame.h as i32);
-    let s = (frame.w.min(frame.h) as f32 / 720.0).max(0.6);
-    let px = |v: f32| (v * s) as i32;
-    let size = |v: f32| (v * s) as u32;
-    for label in labels {
-        let colour = if label.ward.is_empty() { [255; 4] } else { [255, 214, 96, 255] };
-        pen.middle(frame, &label.name, label.at.x, label.at.y - 4.0 * s, size(22.0), colour, 2);
-        if !label.sign.is_empty() && label.ward.is_empty() {
-            pen.middle(frame, label.sign, label.at.x, label.at.y - 28.0 * s, size(16.0), [255, 200, 170, 255], 2);
-        }
-        if !label.ward.is_empty() {
-            pen.middle(frame, &label.ward, label.at.x, label.at.y - 30.0 * s, size(17.0), [255; 4], 2);
-        }
+    for y in 0..88 {
+        frame.rect(0, y, w, 1, [14, 9, 6, (130 - y * 130 / 88) as u8]);
     }
-    if let Some(told) = line.bout.as_ref().filter(|_| line.title.is_empty()) {
-        bout(frame, told, art, pen, s);
-    } else {
-        numbers(frame, line, art, words, pen, s);
+    for y in 0..150 {
+        frame.rect(0, h - 1 - y, w, 1, [16, 11, 7, (180 - y * 180 / 150) as u8]);
+    }
+}
+
+pub fn draw(frame: &mut Frame, line: &Timeline, art: &Art, words: &Words, labels: &[Label], pen: &mut Pen, kit: &mut Kit) {
+    let (w, h) = (frame.w as i32, frame.h as i32);
+    shade(frame);
+    let mut desk = Desk { frame, pen, kit, art, w, h };
+    for label in labels {
+        let (x, y) = (label.at.x.round() as i32, label.at.y.round() as i32 - 4);
+        desk.middle(&label.name, x, y, SMALL, if label.ward.is_empty() { INK } else { GOLD }, 2);
+        let over = if label.ward.is_empty() { label.sign } else { &label.ward };
+        if !over.is_empty() {
+            desk.middle(over, x, y - 30, SMALL, if label.ward.is_empty() { EMBER } else { INK }, 2);
+        }
     }
     if !line.title.is_empty() {
-        mourning(frame, &line.title, pen, s);
+        desk.mourning(&line.title);
+        desk.gate(words);
+        return;
     }
-    // The lines at the foot, from the lowest: the address, the chat's words when a chat is read, the call to act.
-    let chat = words.call.get(1).filter(|line| !line.is_empty());
-    let rise = if chat.is_some() { 28.0 * s } else { 0.0 };
-    if let Some((text, _)) = words.caption.as_ref().filter(|_| line.bout.is_none()) {
-        pen.middle(frame, text, w as f32 / 2.0, h as f32 - 84.0 * s - rise, size(26.0), [255; 4], 2);
+    if line.bout.is_none() {
+        desk.top(line);
     }
-    // Where to take part: the address, and its code for a phone's camera.
-    if let Some(picture) = &words.code {
-        let code = (picture.w as f32 * 4.0 * s) as i32;
-        frame.rect(w - code - px(22.0), h - code - px(22.0), code + px(12.0), code + px(12.0), [255; 4]);
-        frame.draw(picture, [0, 0, picture.w, picture.h], [(w - code - px(16.0)) as f32, (h - code - px(16.0)) as f32, code as f32, code as f32], 255);
-        pen.middle(frame, "Наведи камеру", w as f32 - px(16.0) as f32 - code as f32 / 2.0, (h - code) as f32 - 30.0 * s, size(17.0), [255, 226, 150, 255], 2);
+    desk.faces(words);
+    desk.gate(words);
+    let play = line.play();
+    let fan = words.fanned - (FAN_EVERY - FAN);
+    if let Some(bout) = &line.bout {
+        desk.bout(bout, words);
+    } else if fan >= 0.0 && play.is_none() && !words.table.is_empty() {
+        desk.fan(words, fan);
+    } else {
+        desk.foot(line, words);
     }
-    if let Some(line) = chat {
-        pen.middle(frame, line, w as f32 / 2.0, h as f32 - 44.0 * s, size(19.0), [214, 196, 255, 255], 2);
+    if line.bout.is_none() && let Some((text, tone, _)) = &words.news {
+        desk.news(text, tone);
     }
-    if !words.invite.is_empty() {
-        // The font has no shape for the emoji a page writes a price with; it has this star.
-        let act = words.call.first().map_or_else(|| "Сканируй: спаси остров".to_owned(), |act| act.replace('⭐', "★"));
-        pen.middle(frame, &act, w as f32 / 2.0, h as f32 - 44.0 * s - rise, size(22.0), [255, 226, 150, 255], 2);
-        pen.middle(frame, &words.invite, w as f32 / 2.0, h as f32 - 16.0 * s, size(24.0), [255; 4], 2);
+    if let Some((play, since)) = play {
+        desk.play(line, play, since, words);
+    }
+    // What the video has to say of itself: that the feed is away.
+    if let Some((text, _)) = &words.caption {
+        let y = desk.h / 2;
+        desk.middle(text, desk.w / 2, y, LARGE, INK, 2);
     }
 }

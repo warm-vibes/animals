@@ -213,6 +213,26 @@ pub struct Bout {
     pub title: String,
     pub decided: String,
     pub right: String,
+    /// Its chance in a word, in its last seconds; how near it was, when chance went against the rope; and whom to care
+    /// for after it, with what to say of them.
+    pub word: String,
+    pub after: String,
+    #[serde(skip_serializing_if = "nothing")]
+    pub next: Option<(u32, String)>,
+}
+
+/// A card a viewer has played: when, who, and what it was. `icon` is a power's name, and `kind` whom it is for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Play {
+    pub at: f32,
+    pub by: String,
+    pub name: String,
+    pub icon: String,
+    pub good: bool,
+    pub rank: u8,
+    pub price: u32,
+    pub kind: Option<u8>,
 }
 
 pub const OMEN: u8 = 1;
@@ -273,6 +293,8 @@ pub struct Beat {
     pub bout: Option<Bout>,
     #[serde(default, skip_serializing_if = "nothing")]
     pub next_bout: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plays: Vec<Play>,
 }
 
 impl Beat {

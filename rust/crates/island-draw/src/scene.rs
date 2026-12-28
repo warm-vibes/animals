@@ -91,9 +91,13 @@ impl View {
 
 /// A picture of the scenery with its foot where it stands, each of its colours multiplied by `tint` over 256, and
 /// `alpha` of it to be seen, of 255.
-fn stand(frame: &mut Frame, view: View, art: &Art, prop: Prop, tint: [u32; 3], alpha: u32) {
-    let (w, h) = (PROP.0 as f32 * prop.scale * ART * view.k, PROP.1 as f32 * prop.scale * ART * view.k);
-    let foot = view.place(prop.at);
+fn stand(frame: &mut Frame, view: View, art: &Art, prop: Prop, tint: [u32; 3], alpha: u32, crisp: bool) {
+    let mut dot = prop.scale * ART * view.k;
+    let mut foot = view.place(prop.at);
+    if crisp && dot > 0.6 {
+        (dot, foot) = (dot.round().max(1.0), foot.round());
+    }
+    let (w, h) = (PROP.0 as f32 * dot, PROP.1 as f32 * dot);
     let picture = usize::from(prop.picture);
     let (left, top) = (picture % PROP.2 * PROP.0, picture / PROP.2 * PROP.1);
     // Of a tree in another colour only the crown is so: its trunk and the earth at its foot are as they are.
@@ -195,12 +199,20 @@ pub struct Scene {
     /// Seconds that never stop, for what flickers and falls: as `f64`, since an `f32` stops taking a frame's
     /// worth after some days.
     clock: f64,
+    /// Pictures are drawn at a whole number of pixels a dot, and stand on whole pixels: for video, whose every pixel is seen.
+    pub crisp: bool,
+    paths: sites::Paths,
+}
+
+/// The size nearest `side` at which each of its `dots` is a whole number of pixels.
+fn whole(side: f32, dots: usize) -> f32 {
+    (side / dots as f32).round().max(1.0) * dots as f32
 }
 
 impl Scene {
     #[must_use]
     pub fn new(seed: u64) -> Self {
-        Self { ground: Ground::new(seed), gaits: HashMap::new(), props: HashMap::new(), flash: 0.0, clock: 0.0 }
+        Self { ground: Ground::new(seed), gaits: HashMap::new(), props: HashMap::new(), flash: 0.0, clock: 0.0, crisp: false, paths: sites::Paths::default() }
     }
 
     /// A blow from the sky: the picture goes white and comes back.
@@ -213,7 +225,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, frame: &mut Frame, line: &Timeline, head: f64, seconds: f32, view: View, art: &Art, tiles: usize) -> Drawn {
         if self.ground.seed() != line.seed {
-            *self = Self::new(line.seed);
+            *self = Self { crisp: self.crisp, ..Self::new(line.seed) };
         }
         self.clock += f64::from(seconds);
         self.flash = (self.flash - seconds * 1.6).max(0.0);
@@ -229,7 +241,7 @@ impl Scene {
         let clear = |p: Vec2| line.hexes.get(&Land::hex_of(p)).is_some_and(|opened| head >= opened + LIFT * 0.4);
         let mut things: Vec<(f32, Thing)> = Vec::new();
         if !far {
-            sites::paths(frame, view, &line.fields);
+            sites::paths(frame, view, &line.fields, &mut self.paths);
         }
         let land = Land { seed: line.seed };
         for sx in (view.left / SECTOR).floor() as i32..=(right / SECTOR).floor() as i32 {
@@ -316,11 +328,21 @@ impl Scene {
                 }
             }
         }
+        // What stands before the hero of a bout is seen through: the camera is there for them.
+        let hero = line.bout.as_ref().and_then(|bout| things.iter().find_map(|(_, thing)| if let Thing::Animal { id, at, .. } = thing { (*id == bout.hero).then_some(*at) } else { None }));
+        let through = |prop: &Prop| {
+            let (half, tall) = (PROP.0 as f32 * prop.scale * ART / 2.0, PROP.1 as f32 * prop.scale * ART);
+            let hides = hero.is_some_and(|hero| prop.at.y > hero.y && prop.at.y - tall < hero.y + 45.0 && (prop.at.x - hero.x).abs() < half + 30.0);
+            if hides { wooded * 3 / 10 } else { wooded }
+        };
         for (_, thing) in things {
             match thing {
                 Thing::Animal { id, at, row, column, kind, size, tint, fresh, trail, dress, shape, .. } => {
-                    let side = SIDE as f32 * Kind::ALL[kind].life().scale * ART * size * view.k;
-                    let middle = view.place(at);
+                    let mut side = SIDE as f32 * Kind::ALL[kind].life().scale * ART * size * view.k;
+                    let mut middle = view.place(at);
+                    if self.crisp && side >= FIGURE.1 {
+                        (side, middle) = (whole(side, SIDE), middle.round());
+                    }
                     let seen = pictured(side);
                     if seen < 1.0 {
                         // The sheet's rows go by fours, one a way: down, up, left, right. A step is a pixel up.
@@ -352,8 +374,8 @@ impl Scene {
                         self.sparkle(frame, middle - Vec2::new(0.0, side * 0.45), side, id);
                     }
                 }
-                Thing::Prop(prop) => stand(frame, view, art, prop, [256; 3], wooded),
-                Thing::Grown(prop, tint) => stand(frame, view, art, prop, tint, wooded),
+                Thing::Prop(prop) => stand(frame, view, art, prop, [256; 3], through(&prop), self.crisp),
+                Thing::Grown(prop, tint) => stand(frame, view, art, prop, tint, through(&prop), self.crisp),
                 Thing::Fire(at, seed) => self.flame(frame, view.place(at), view.k, seed),
             }
         }
@@ -451,7 +473,7 @@ impl Scene {
         let own = f64::from(unit(seed)) * std::f64::consts::TAU;
         let beat = |speed: f64, turn: f64| (self.clock * speed + own + turn).sin() as f32;
         // From far off a fire is still a spark on the map.
-        let rows = ((7.0 + 5.0 * unit(seed.rotate_left(9)) + 1.6 * beat(9.0, 0.0) + 1.2 * beat(15.0, 1.0)) * k * ART * 0.75 / block as f32).round().clamp(3.0, 16.0) as i32;
+        let rows = ((9.0 + 7.0 * unit(seed.rotate_left(9)) + 1.6 * beat(9.0, 0.0) + 1.2 * beat(15.0, 1.0)) * k * ART * 0.75 / block as f32).round().clamp(3.0, 20.0) as i32;
         let wide = (rows as f32 * (0.34 + 0.08 * unit(seed.rotate_left(31)))).max(1.0);
         let (x, y) = (foot.x as i32, foot.y as i32);
         let glow = 0.8 + 0.2 * beat(6.0, 2.0);

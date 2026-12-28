@@ -219,7 +219,7 @@ canvas{display:block}
 .boutHead .words small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin-top:3px;overflow-wrap:anywhere}
 .boutHead .words small.ill{color:#ff9a80}
 .boutHead .words .plaque{display:inline-block}
-[data-phase="3"] .boutHead .words b{color:#8ff0aa}.lost .boutHead .words b{color:#ff9a80}
+[data-phase="3"] .boutHead .words b{color:#8ff0aa}.fell .boutHead .words b{color:#ff9a80}
 .tug{display:flex;align-items:center;gap:4px;margin:8px 0 12px}
 .tug b{flex:none;width:42px;text-align:center;color:#8ff0aa;text-shadow:var(--outline)}.tug b:last-child{color:#ff9a80}
 .tug .rope{height:26px;margin:0 6px}
@@ -227,6 +227,9 @@ canvas{display:block}
 #tugKnot{position:absolute;z-index:2;inset:0;transition:transform 1.8s linear}
 #tugKnot i{position:absolute;left:-7px;top:-6px;width:14px;height:38px;border-radius:5px;background:linear-gradient(#fff,#eadcbd 45%,#a08a62);box-shadow:0 0 0 2px var(--line)}
 .tug .ropeIn::after{display:none}
+/* The end is a title, not a panel: the name large and whole, the rope gone. */
+.boutBox[data-phase="3"] .tug,.boutBox[data-phase="3"] #boutClock{display:none}
+.boutBox[data-phase="3"] .boutHead .words b{font-size:calc(var(--t2)*1.25);line-height:1.15}
 .last .boutBox{background:linear-gradient(#8f1f16,#2c0a08);animation:pant .5s ease-in-out infinite alternate}
 .last #tugGood,.last #tugKnot{transition-duration:.9s}
 .boutActs{display:grid;grid-template-columns:minmax(0,1fr) 54px minmax(0,1fr);gap:8px;align-items:center;margin-bottom:9px}

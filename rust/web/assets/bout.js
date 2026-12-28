@@ -2,31 +2,32 @@
 // feed itself, so that the rope and the clock go with the picture (`bout` and `next` of a frame, see `Bout` in
 // feed.rs). While it is on it is the one loud thing of the page: the two sides are its two buttons, first to guess with
 // and then to push with, both free; the cards stay one touch away, and pull by what they cost.
-import { $, burst, clock, el, game, move, on, pop, tell } from './core.js'
+import { $, burst, clock, el, game, move, on, pop, tell, toast } from './core.js'
 import { sprite, write } from './pixel.js'
 import { play } from './sound.js'
 import { ask, buzz } from './tg.js'
 
-const OMEN = 1, STRUGGLE = 2, OUTCOME = 3, REST = 3000 // between two pushes, as the server has it
+const OMEN = 1, STRUGGLE = 2, OUTCOME = 3, REST = 2000 // between two pushes, as the server has it
+const HOW = 'Тяни канат даром. Сила тянет крепче'
 const box = $('bout'), good = $('pushGood'), ill = $('pushIll')
-let bout = null, key = '', guessed = null, rested = 0, asking = false
+let bout = null, key = '', guessed = null, rested = 0, asking = false, pulled = 0
 
 const short = name => name.length > 14 ? `${name.slice(0, 13)}…` : name
 
 function show(b, next) {
   const was = bout; bout = b
   if (!b) {
-    if (was) { box.hidden = true; document.body.classList.remove('bout', 'last'); key = ''; tell('bout', false) }
+    if (was) { box.hidden = true; document.body.classList.remove('bout', 'last'); key = ''; tell('bout', false); if (was && was.next && pulled === was.n) care(was) }
     const line = next > 0 ? `Схватка через ${clock(next)}` : ''
     $('boutNext').hidden = !line; if ($('boutNext').textContent !== line) $('boutNext').textContent = line
     return
   }
   if (!was || was.n !== b.n) begin(b)
-  const last = b.phase === STRUGGLE && b.left <= 15
+  const last = b.phase === STRUGGLE && b.left <= 10
   document.body.classList.toggle('last', last)
   write($('boutClock'), b.phase === OUTCOME ? '' : clock(Math.ceil(b.left)), { size: 2, colour: last ? 'red' : 'gold' })
   // What is drawn anew only when it has changed: a frame comes sixty times a second.
-  const now = [b.n, b.phase, b.odds, b.people, b.guessed, b.push, guessed].join('|')
+  const now = [b.n, b.phase, b.odds, b.word, b.people, b.guessed, b.push, guessed].join('|')
   if (now === key) return
   key = now
   const at = b.phase === OUTCOME ? (b.lives ? 100 : 0) : b.odds
@@ -36,7 +37,8 @@ function show(b, next) {
   const line = $('boutLine')
   if (b.phase === OMEN) line.textContent = b.line
   else if (b.phase === STRUGGLE) line.textContent = b.push ? `${short(b.push[0])} ${b.push[1] ? 'спасает' : 'жжёт'}` : `${b.threat} против: ${b.name}`
-  else line.textContent = `Решающая рука: ${b.decided}`
+  else line.textContent = b.decided
+  if (b.phase === STRUGGLE) $('boutHow').textContent = b.word || HOW
   line.classList.toggle('ill', b.phase === STRUGGLE && !!b.push && !b.push[1])
   const said = b.phase === OMEN ? b.guessed : b.people
   $('manyGood').textContent = said[0] || ''; $('manyIll').textContent = said[1] || ''
@@ -55,14 +57,15 @@ function begin(b) {
 function turn(b) {
   const omen = b.phase === OMEN, over = b.phase === OUTCOME
   box.dataset.phase = b.phase
-  $('boutName').textContent = over ? b.title : b.name; box.classList.toggle('lost', over && !b.lives)
+  $('boutName').textContent = over ? `${b.title}${b.after ? `. ${b.after}` : ''}` : b.name; box.classList.toggle('fell', over && !b.lives)
   write($('pushGoodWord'), omen ? 'Выживет' : 'Спаси', { size: omen ? 2 : 3 }); write($('pushIllWord'), omen ? 'Погибнет' : 'Сожги', { size: omen ? 2 : 3 })
-  $('boutActs').hidden = over; $('boutRight').hidden = !over
+  $('boutActs').hidden = over; $('boutRight').hidden = true; $('boutHow').hidden = over
   mark()
-  $('boutHow').textContent = omen ? 'Угадай исход. Это бесплатно' : b.phase === STRUGGLE ? 'Тяни канат даром. Сила тянет крепче' : ''
+  $('boutHow').textContent = omen ? 'Угадай исход. Это бесплатно' : b.phase === STRUGGLE ? HOW : ''
   if (!over) return
   const mine = guessed === null ? '' : guessed === b.lives ? 'Ты угадал исход! ' : 'В этот раз не угадал. '
-  $('boutRight').textContent = `${mine}${b.right ? `Угадали: ${b.right}` : ''}`.trim() || 'Никто не загадывал'
+  const right = `${mine}${b.right ? `Угадали: ${b.right}` : ''}`.trim()
+  $('boutRight').textContent = right; $('boutRight').hidden = !right
   play(b.lives ? 'good' : 'bad'); buzz(b.lives ? 'ok' : 'bad'); burst($('boutFace'), b.lives, 20)
 }
 function mark() { const omen = bout.phase === OMEN; good.classList.toggle('chosen', omen && guessed === true); ill.classList.toggle('chosen', omen && guessed === false) }
@@ -77,11 +80,21 @@ async function press(saves) {
   if (performance.now() < rested) return
   asking = true; const done = await ask('tug', { saves }, 'bout'); asking = false
   if (!done) return
-  rested = performance.now() + REST
+  rested = performance.now() + REST; pulled = b.n
   play('tap'); pop(button, 1.08); burst(button, saves, 8)
   move(box.querySelector('.tug'), [{ transform: `translateX(${saves ? 7 : -7}px)` }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.3,1.6,.5,1)' })
   for (const one of [good, ill]) { const bar = el('i', 'rest'); one.append(bar); const run = move(bar, [{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration: REST, easing: 'linear' }); if (run) run.onfinish = () => bar.remove(); else bar.remove() }
 }
+/** One next step for those who pulled, once: whom it left may be taken under their care, and that is free. */
+function care({ next: [id, who] }) {
+  pulled = 0
+  if (game.me.ward) return
+  const card = el('div', 'asks'), text = el('div', '', `${who}. Взять под опеку?`), yes = el('button', '', 'Опекать'), no = el('button', 'no', 'Потом')
+  no.onclick = () => card.remove()
+  yes.onclick = async () => { card.remove(); if (await ask('adopt', { id }, `a_${game.state.number}_${id}`)) { play('good'); toast('Теперь это твой зверь') } }
+  card.append(text, yes, no); document.body.append(card); setTimeout(() => card.remove(), 20000)
+}
+
 good.onclick = () => press(true); ill.onclick = () => press(false)
 $('boutCard').onclick = () => $('faceGood').click()
 $('boutFace').onclick = () => tell('home')

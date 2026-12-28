@@ -2,7 +2,7 @@
 //! the ground, the sky and the news as last told. The clock is in seconds as `f64`: it runs for months, and an
 //! `f32` cannot tell one frame from the next after a day and a half.
 
-use island_core::feed::{Beat, Bout, Card, Patch, Said, Shot, Sky};
+use island_core::feed::{Beat, Bout, Card, Play, Patch, Said, Shot, Sky};
 use island_core::rng::mix;
 use island_core::{Hex, Sector, Vec2, CELL, SECTOR, SECTOR_CELLS};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,6 +16,11 @@ pub struct Spot {
     pub age: u8,
     pub feel: u8,
 }
+
+/// Seconds a card played is shown for; the most of them that wait, and how long one may.
+pub const PLAYED: f32 = 2.5;
+const PLAYS_AT_MOST: usize = 12;
+const PLAYS_LATE: f64 = 40.0;
 
 /// The animals of a patch at one of its looks.
 fn spots(patch: &Patch, index: usize) -> impl Iterator<Item = (u32, Spot)> + '_ {
@@ -168,6 +173,10 @@ pub struct Timeline {
     bouts: VecDeque<(f64, Option<Bout>, f32)>,
     pub bout: Option<Bout>,
     pub next_bout: f32,
+    /// Cards played, by when; and the one being shown, with when that began: one at a time, each its whole time.
+    plays: VecDeque<(f64, Play)>,
+    playing: Option<(f64, Play)>,
+    head: f64,
     /// Where the feed ends.
     pub laid: f64,
     /// A count that moves whenever some sector's painted ground has changed; it goes on through a new world,
@@ -248,6 +257,10 @@ impl Timeline {
         self.flashes.extend(beat.flashes.iter().map(|(at, x, y)| (from + f64::from(*at), Vec2::new(*x, *y))));
         self.laid += f64::from(beat.long);
         // Told at the end of the stretch, and so of that moment.
+        self.plays.extend(beat.plays.iter().map(|play| (from + f64::from(play.at), play.clone())));
+        while self.plays.len() > PLAYS_AT_MOST {
+            self.plays.pop_front();
+        }
         self.bouts.push_back((self.laid, beat.bout.clone(), beat.next_bout));
         anew
     }
@@ -277,6 +290,17 @@ impl Timeline {
             self.next_bout = (next - gone).max(0.0);
             self.bout = bout.clone().map(|bout| Bout { left: (bout.left - gone).max(0.0), ..bout });
         }
+        self.head = head;
+        if self.playing.as_ref().is_some_and(|(begun, _)| head - begun >= f64::from(PLAYED)) {
+            self.playing = None;
+        }
+        // One missed while the picture was elsewhere is not shown late.
+        while self.plays.front().is_some_and(|(at, _)| head - at > PLAYS_LATE) {
+            self.plays.pop_front();
+        }
+        if self.playing.is_none() && self.plays.front().is_some_and(|(at, _)| *at <= head) {
+            self.playing = self.plays.pop_front().map(|(_, play)| (head, play));
+        }
         let mut blows = Vec::new();
         while self.flashes.front().is_some_and(|(at, _)| *at <= head) {
             blows.extend(self.flashes.pop_front().map(|(_, place)| place));
@@ -286,6 +310,12 @@ impl Timeline {
             self.who.retain(|id, _| seen.contains(id));
         }
         (due, blows)
+    }
+
+    /// The card being shown, and for how many seconds it has been.
+    #[must_use]
+    pub fn play(&self) -> Option<(&Play, f32)> {
+        self.playing.as_ref().map(|(begun, play)| (play, (self.head - begun) as f32))
     }
 
     /// The herds on the map at `head`, and how far along their ways they are, of 1.
