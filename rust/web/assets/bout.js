@@ -14,17 +14,39 @@ let bout = null, key = '', guessed = null, rested = 0, asking = false, pulled = 
 
 const short = name => name.length > 14 ? `${name.slice(0, 13)}…` : name
 
+// A viewer may fold it away: the island is theirs again, and the bout goes on in a small plaque that opens it. Folded
+// once, the next ones begin folded too, until one is opened.
+let folded = false
+try { folded = localStorage.getItem('boutFolded') === '1' } catch (_) { /* open, then */ }
+function fold(yes) {
+  folded = yes; try { localStorage.setItem('boutFolded', yes ? '1' : '0') } catch (_) { /* for now, then */ }
+  if (bout) lay(bout)
+}
+function lay(b) {
+  box.hidden = folded; $('boutChip').hidden = !folded
+  document.body.classList.toggle('bout', !folded)
+  if (folded) document.body.classList.remove('last')
+  tell('bout', !folded)
+}
+$('boutShut').onclick = () => { play('tap'); fold(true) }
+$('boutChip').onclick = () => { play('tap'); buzz(); fold(false) }
+
 function show(b, next) {
   const was = bout; bout = b
   if (!b) {
-    if (was) { box.hidden = true; document.body.classList.remove('bout', 'last'); key = ''; tell('bout', false); if (was && was.next && pulled === was.n) care(was) }
+    if (was) { box.hidden = $('boutChip').hidden = true; document.body.classList.remove('bout', 'last'); key = ''; tell('bout', false); if (was && was.next && pulled === was.n) care(was) }
     const line = next > 0 ? `Схватка через ${clock(next)}` : ''
     $('boutNext').hidden = !line; if ($('boutNext').textContent !== line) $('boutNext').textContent = line
     return
   }
   if (!was || was.n !== b.n) begin(b)
   const last = b.phase === STRUGGLE && b.left <= 10
-  document.body.classList.toggle('last', last)
+  document.body.classList.toggle('last', last && !folded)
+  if (folded) {
+    const over = b.phase === OUTCOME, chip = over ? [b.title, '', ''] : [short(b.name), `${b.odds}%`, clock(Math.ceil(b.left))]
+    for (const [n, id] of ['chipName', 'chipOdds', 'chipClock'].entries()) if ($(id).textContent !== chip[n]) $(id).textContent = chip[n]
+    $('boutChip').classList.toggle('ill', over ? !b.lives : b.odds < 50)
+  }
   write($('boutClock'), b.phase === OUTCOME ? '' : clock(Math.ceil(b.left)), { size: 2, colour: last ? 'red' : 'gold' })
   // What is drawn anew only when it has changed: a frame comes sixty times a second.
   const now = [b.n, b.phase, b.odds, b.word, b.people, b.guessed, b.push, guessed].join('|')
@@ -48,9 +70,9 @@ function begin(b) {
   const { state, me } = game, kind = state && state.kinds[b.kind]
   guessed = null; rested = 0; key = ''
   $('boutFace').replaceChildren(...(kind ? [sprite(kind.art, 2)] : []))
-  $('boutNext').hidden = true; box.hidden = false; document.body.classList.add('bout')
+  $('boutNext').hidden = true
   $('boutMine').hidden = !(me.ward && me.ward.id === b.hero)
-  tell('bout', true)
+  lay(b)
 }
 
 /** Another phase: other words on the buttons, and the end told in full. */
@@ -66,6 +88,7 @@ function turn(b) {
   const mine = guessed === null ? '' : guessed === b.lives ? 'Ты угадал исход! ' : 'В этот раз не угадал. '
   const right = `${mine}${b.right ? `Угадали: ${b.right}` : ''}`.trim()
   $('boutRight').textContent = right; $('boutRight').hidden = !right
+  if (folded) return
   play(b.lives ? 'good' : 'bad'); buzz(b.lives ? 'ok' : 'bad'); burst($('boutFace'), b.lives, 20)
 }
 function mark() { const omen = bout.phase === OMEN; good.classList.toggle('chosen', omen && guessed === true); ill.classList.toggle('chosen', omen && guessed === false) }
