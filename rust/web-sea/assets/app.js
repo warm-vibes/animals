@@ -150,7 +150,7 @@ function mine(now) {
 }
 const ceil = left => { const n = max(1, Math.ceil(left - .01)); return `${n} ${plural(n, 'крошка', 'крошки', 'крошек')}` }
 function tell() {
-  const s = world.show, box = $('show'), n = world.next; box.hidden = !s || !!L
+  const s = world.show, box = $('show'), n = world.next; if (!s) box.dataset.off = ''; box.hidden = !s || !!L || box.dataset.off === s.id
   // How near the water is to opening: as near as what it lacks most.
   if (world.bay && !L) $('bay').textContent = n ? `${world.bay} → ${n.name} ${floor(100 * min(1, world.oxygen / n.oxygen, world.mass / n.mass, world.ways.length / n.ways))}%` : world.bay
   if (world.wonder && world.wonder[0] !== marvelled) { if (marvelled !== null && world.wonder[1]) marvel(world.wonder[1]); marvelled = world.wonder[0] }
@@ -316,6 +316,22 @@ function helm() {
   const box = $('sheet'); acts.shut(); box.dataset.of = 'helm'; box.hidden = false
   box.replaceChildren(el('h2', '', 'Управление'), ...MODES.map(([id, name, short, long]) => { const b = el('button', 's-mode'); b.setAttribute('aria-pressed', (id === 'easy') === easy); b.append(el('b', '', name), el('i', '', short), el('span', '', long)); b.onclick = () => { easy = id === 'easy'; keep('sea-steer', id); loose(); nose.on = false; document.body.classList.toggle('easy', easy); box.hidden = true; note(`${name}: ${short.toLowerCase()}`) }; return b }), el('small', '', 'Нитро держи: чем дольше заносит в повороте, тем сильнее толчок'))
 }
+// All that is said and asked over the water can be put away: one of them by a short tap on it, which still goes through to
+// the water, the goal at the foot down to its two lines and the cards to their question, and all at once by the eye, until it is touched again.
+let bare = kept('sea-bare') === '1'
+function bared() { document.body.classList.toggle('bare', bare); const b = $('bare'); b.setAttribute('aria-pressed', !bare); b.setAttribute('aria-label', bare ? 'Показать подсказки и цели' : 'Скрыть подсказки и цели') }
+$('bare').onclick = () => { bare = !bare; keep('sea-bare', bare ? 1 : 0); bared() }; bared()
+$('want').classList.toggle('folded', kept('sea-fold') === '1')
+let press = null
+document.addEventListener('pointerdown', e => { press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), on: e.target } }, true)
+document.addEventListener('pointerup', e => {
+  const p = press; press = null; if (!p || bare || p.id !== e.pointerId || performance.now() - p.at > 300 || hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.on.closest('button, a, .s-sheet, .s-tray, .s-editor')) return
+  for (const id of ['wonder', 'rise', 'note', 'hint', 'show', 'pickTitle', 'want']) {
+    const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
+    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
+    return
+  }
+}, true)
 $('helm').onclick = helm; document.body.classList.toggle('easy', easy)
 addEventListener('blur', loose); document.addEventListener('visibilitychange', () => { if (document.hidden) loose() })
 /** The nitro, for as long as it is held: the same numbers as in sea.rs. */
