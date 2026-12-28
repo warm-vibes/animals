@@ -535,10 +535,8 @@ impl Sea {
         if let Some(c) = self.find_mut(id) {
             // To take off is no work.
             let toll = if dna > 0 { c.need() * 0.25 } else { 0.0 };
-            if c.food < toll {
-                return Err("Сначала поешь: перемена стоит четверть еды до роста");
-            }
-            c.food -= toll;
+            // Whoever has less gives what there is: hunger is no reason to be stuck in a body.
+            c.food = (c.food - toll).max(0.0);
             // It stands almost still, and nothing keeps teeth from it.
             (c.glue, c.safe) = (c.glue.max(MOLT as u16), 0);
         }
@@ -743,8 +741,6 @@ mod tests {
         sea.draft(7, Act::Add(Kind::Tail)).unwrap();
         assert!(sea.draft(7, Act::Done).is_err(), "it is paid for in DNA");
         sea.players.get_mut(&7).unwrap().gems = 9;
-        sea.all[0].food = 0.0;
-        assert!(sea.draft(7, Act::Done).is_err(), "and in food");
         sea.all[0].food = 9.0;
         sea.all[0].sore = 5;
         assert!(sea.draft(7, Act::Done).is_err(), "it is no way out of a bite");

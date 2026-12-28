@@ -100,7 +100,7 @@ function fill() {
   }))
   const button = (name, go, off, look = '') => { const b = el('button', `e-do ${look}`, name); b.disabled = !!off; b.onclick = go; return b }
   if (skins) colours(button); else parts(button)
-  const cost = [now.toll ? `−${now.toll} ДНК` : '', now.sold ? `+${now.sold} ДНК` : '', now.toll ? '¼ еды' : ''].filter(Boolean).join(' · ')
+  const cost = [now.toll ? `−${now.toll} ДНК` : '', now.sold ? `+${now.sold} ДНК` : '', ''].filter(Boolean).join(' · ')
   at.done.replaceChildren(el('b', '', now.anew ? 'Начать жизнь' : now.same ? 'Закрыть' : 'Готово'), el('small', '', now.anew ? 'даром' : now.same ? 'тело прежнее' : cost || 'даром'))
 }
 function parts(button) {
