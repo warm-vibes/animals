@@ -7,6 +7,7 @@ import { expect, flash } from './impact.js'
 import { card, copyOf, enliven, faceOf, RARE, rankOf, sprite, verb, write } from './pixel.js'
 import { drawer, layer, mind } from './sheet.js'
 import { play } from './sound.js'
+import { underHand } from './people.js'
 import { buy, buzz, needTelegram, post, tg } from './tg.js'
 import { openTon, takesTon } from './ton.js'
 
@@ -89,7 +90,8 @@ addEventListener('resize', () => { if (isOpen()) { for (const s of slots) face(s
 
 /** Writes what the middle card does and what the button is for. */
 function say() {
-  const it = chosen(), need = it && it.of_a_kind && kind < 0 && !!tg, rank = it ? rankOf(it) : 0
+  const it = chosen(); tell('card', it)
+  const need = it && it.of_a_kind && kind < 0 && !!tg, rank = it ? rankOf(it) : 0
   // The arrows are those at the foot of the card: here they are told to be its strength.
   $('noteRank').textContent = !it ? '' : `${RARE[rank]} · ${it.expires_in ? lasts(it) : `сила ${(it.good ? '▲' : '▼').repeat(rank + 1)}`}`; $('noteRank').dataset.rank = rank
   $('noteText').textContent = !it ? '' : it.reason ? `${it.reason.replace(/[.!]?$/, '.')} ${it.note}` : it.note
@@ -182,7 +184,8 @@ async function press(how) {
   if (isOpen()) { burst(s.b, it.good, 12 + rank * 6); cast(s.b, it.good, rank); shutDeck() }
   toast('Принято. Смотри на остров')
 }
-pay.onclick = () => press((body, want) => buy('invoice', body, want))
+pay.onclick = () => { const it = chosen(); press(async (body, want) => { const done = await buy('invoice', body, want); if (done && it) tell('paid', it.label); return done }) }
+underHand(() => press(async body => { const r = await post('invoice', { ...body, balance: true }); if (r.error) toast(r.error); return !r.error }))
 // On the plain page alone, and nowhere within Telegram: there the island is paid for in Stars.
 coin.onclick = () => { const it = chosen(); if (!it || busy) return; if (it.of_a_kind && kind < 0) return pick(); openTon(game.state, it, kind, toast) }
 free.onclick = () => press(async body => { const r = await post('gift', body); if (r.error) toast(r.error); return !r.error })

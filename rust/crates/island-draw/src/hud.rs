@@ -65,6 +65,27 @@ impl Words {
         self.fanned = (self.fanned + seconds) % FAN_EVERY;
     }
 
+    /// The cards of this fan, and which of them stands up so many seconds into it.
+    fn dealt(&self, since: f32) -> (Vec<&Face>, usize) {
+        // Other cards each time, in another order: begun at a throw and gone through by a step that meets each once.
+        let throw = |n: u32| self.fans.wrapping_mul(0x9E37_79B9).wrapping_add(n.wrapping_mul(0x85EB_CA6B)).rotate_left(13).wrapping_mul(0xC2B2_AE35) >> 8;
+        let many = self.table.len();
+        let step = (1..=many).map(|n| (throw(2) as usize + n) % many + 1).find(|step| gcd(*step, many) == 1).unwrap_or(1);
+        let cards: Vec<&Face> = (0..many.min(FANNED)).map(|n| &self.table[(throw(1) as usize + n * step) % many]).collect();
+        // It runs along them, slower and slower, and stops at one: at which is a throw too.
+        let ends = cards.len() * 3 + throw(3) as usize % cards.len();
+        let run = (since / (FAN * 0.55)).min(1.0);
+        let on = ((1.0 - (1.0 - run).powi(3)) * ends as f32).round() as usize % cards.len();
+        (cards, on)
+    }
+
+    /// The card held up just now, while the fan is out.
+    #[must_use]
+    pub fn held(&self) -> Option<&Face> {
+        let since = self.fanned - (FAN_EVERY - FAN);
+        (since >= 0.0 && !self.table.is_empty()).then(|| self.dealt(since)).map(|(cards, on)| cards[on])
+    }
+
     /// Fans the cards out now, whenever they last were.
     pub const fn fan(&mut self) {
         self.fanned = FAN_EVERY - FAN * 0.6;
@@ -385,10 +406,17 @@ impl Desk<'_> {
         };
         self.kit.lay_card(self.frame, &face, DOTS, at, size, &self.art.animals, self.pen);
         if since > 0.25 && since < PLAYED - 0.45 {
-            let who = cut(self.pen, &play.by, LARGE, 330.0);
+            // The name large, and the @name whole under it: by that one they can be found.
+            let (name, tag) = play.by.rsplit_once(" @").map_or((play.by.as_str(), None), |(name, tag)| (name, Some(format!("@{tag}"))));
+            let who = cut(self.pen, name, LARGE, 330.0);
             let half = self.pen.width(&who, LARGE) as i32 / 2 + 12;
             let x = (held.0 as i32).clamp(half, (self.w - half).max(half));
-            self.middle(&who, x, (held.1 - tall / 2.0) as i32 - 12, LARGE, if play.good { JADE } else { EMBER }, 2);
+            let y = (held.1 - tall / 2.0) as i32 - 12;
+            self.middle(&who, x, y - if tag.is_some() { 32 } else { 0 }, LARGE, if play.good { JADE } else { EMBER }, 2);
+            if let Some(tag) = tag {
+                let half = self.pen.width(&tag, SMALL) as i32 / 2 + 12;
+                self.middle(&tag, (held.0 as i32).clamp(half, (self.w - half).max(half)), y, SMALL, GOLD, 2);
+            }
         }
     }
 
@@ -398,18 +426,10 @@ impl Desk<'_> {
         if words.table.is_empty() {
             return;
         }
-        // Other cards each time, in another order: begun at a throw and gone through by a step that meets each once.
-        let throw = |n: u32| words.fans.wrapping_mul(0x9E37_79B9).wrapping_add(n.wrapping_mul(0x85EB_CA6B)).rotate_left(13).wrapping_mul(0xC2B2_AE35) >> 8;
-        let many = words.table.len();
-        let step = (1..=many).map(|n| (throw(2) as usize + n) % many + 1).find(|step| gcd(*step, many) == 1).unwrap_or(1);
-        let cards: Vec<&Face> = (0..many.min(FANNED)).map(|n| &words.table[(throw(1) as usize + n * step) % many]).collect();
         // Up from under the edge, and down again.
         let up = (since / 0.5).min((FAN - since) / 0.5).clamp(0.0, 1.0);
         let up = up * up * (3.0 - 2.0 * up);
-        // It runs along them, slower and slower, and stops at one: at which is a throw too.
-        let ends = cards.len() * 3 + throw(3) as usize % cards.len();
-        let run = (since / (FAN * 0.55)).min(1.0);
-        let on = ((1.0 - (1.0 - run).powi(3)) * ends as f32).round() as usize % cards.len();
+        let (cards, on) = words.dealt(since);
         let step = (CARD.0 * DOTS) as f32 + 6.0;
         let base = self.h as f32 - 112.0 + (1.0 - up) * 240.0;
         for (n, face) in cards.iter().enumerate() {

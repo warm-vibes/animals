@@ -569,8 +569,8 @@ const GUIDED: u64 = RATE as u64 * 30;
 
 /// Where the video sends its viewers, as it is just now: the bot's name may come, and the way in may change, while
 /// the video runs.
-fn guide(words: &mut Words, invite: &dyn Fn() -> String) {
-    let address = invite();
+fn guide(words: &mut Words, thing: &str, invite: &dyn Fn(&str) -> String) {
+    let address = invite(thing);
     let line = address.trim_start_matches("https://");
     if line != words.invite {
         words.invite = line.to_owned();
@@ -578,9 +578,25 @@ fn guide(words: &mut Words, invite: &dyn Fn() -> String) {
     }
 }
 
+/// The least time the code leads to one place.
+const HELD: Duration = Duration::from_secs(12);
+
+/// The place of the page that is what the video shows just now, as `link` writes it: a chase, new land, a card played
+/// or held up, the animal the camera goes along with, and with none of them the hand of cards.
+fn shown(line: &Timeline, words: &Words) -> String {
+    let card = |icon: &str| island_world::Power::of(icon).map(|power| format!("p_{}", power.id()));
+    if line.bout.is_some() {
+        return "bout".to_owned();
+    }
+    if line.land.is_some() {
+        return "land".to_owned();
+    }
+    line.play().and_then(|(play, _)| card(&play.icon)).or_else(|| words.held().and_then(|face| card(&face.icon))).or_else(|| line.follow.filter(|id| *id > 0).map(|id| format!("a_{}_{id}", line.number))).unwrap_or_else(|| "shop".to_owned())
+}
+
 /// One run of the encoder: from its start until video is no longer wanted, or it stops or hangs. `private` is
 /// whether a sender can be told its key otherwise than on its command line.
-fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invite: &dyn Fn() -> String, private: bool) {
+fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invite: &dyn Fn(&str) -> String, private: bool) {
     let started = std::fs::create_dir_all(hls).and_then(|()| sound_door()).and_then(|(door, port)| Ok((encoder(hls, port).spawn()?, door)));
     let (mut child, door) = match started {
         Ok(started) => started,
@@ -639,7 +655,8 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
     let mut frame = Frame::new(SIZE.0, SIZE.1);
     let mut before: Option<View> = None;
     let mut words = Words::default();
-    guide(&mut words, invite);
+    let (mut thing, mut turned) = ("shop".to_owned(), Instant::now());
+    guide(&mut words, &thing, invite);
     let (mut begun, mut frames, mut let_go) = (Instant::now(), 0_u64, Duration::ZERO);
     let step = 1.0 / f64::from(RATE);
     loop {
@@ -711,8 +728,14 @@ fn show(hub: &Hub, hls: &Path, art: &Art, (pen, kit): (&mut Pen, &mut Kit), invi
         if frames.is_multiple_of(u64::from(RATE)) {
             words.call = hub.call();
             words.table = hub.table.read().map(|table| table.clone()).unwrap_or_default();
-            if frames.is_multiple_of(GUIDED) {
-                guide(&mut words, invite);
+            // The code leads to what is on the screen, and stays long enough to be caught by a camera.
+            let shown = shown(&reel.line, &words);
+            let new = shown != thing && turned.elapsed() >= HELD;
+            if new {
+                (thing, turned) = (shown, Instant::now());
+            }
+            if new || frames.is_multiple_of(GUIDED) {
+                guide(&mut words, &thing, invite);
             }
             if !hub.tv_wanted() {
                 break;
@@ -745,7 +768,7 @@ fn near(before: View, now: View) -> bool {
 
 /// Makes video for as long as the server runs, whenever it is wanted. Returns only when the pictures or the font
 /// for it cannot be read.
-pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn() -> String) {
+pub fn run(hub: &Arc<Hub>, data: &Path, game: &Path, invite: &dyn Fn(&str) -> String) {
     let hls: PathBuf = data.join("hls");
     // Pieces left by an earlier run of the server are not this one's video.
     let _ = std::fs::remove_dir_all(&hls);
@@ -785,6 +808,25 @@ mod tests {
     use crate::hub::Stretch;
     use island_core::feed::{Beat, Shot};
     use std::collections::HashMap;
+
+    /// The code on the video leads to what is on it, by words a link is read by; never to the bare front page.
+    #[test]
+    fn the_code_leads_to_what_is_shown() {
+        let (mut line, mut words) = (Timeline::default(), Words::default());
+        let leads = |line: &Timeline, words: &Words| {
+            let thing = shown(line, words);
+            assert_eq!(crate::link::read(&format!("tv-{thing}")).unwrap().thing, Some(thing.clone()));
+            thing
+        };
+        assert_eq!(leads(&line, &words), "shop");
+        (line.number, line.follow) = (3, Some(41));
+        assert_eq!(leads(&line, &words), "a_3_41");
+        words.table = vec![island_draw::kit::Face { name: "Дождь".to_owned(), icon: "rain".to_owned(), good: true, rank: 0, price: 25, kind: None }];
+        words.fan();
+        assert_eq!(leads(&line, &words), "p_rain");
+        line.bout = Some(island_core::feed::Bout::default());
+        assert_eq!(leads(&line, &words), "bout");
+    }
 
     #[test]
     fn a_camera_that_goes_is_near_and_one_that_leaps_is_not() {

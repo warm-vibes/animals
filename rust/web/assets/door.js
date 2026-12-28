@@ -47,6 +47,30 @@ export function wanted(tg) {
   try { const once = `${start} ${told.hash || ''}`; if (start && sessionStorage.getItem('came') === once) start = ''; else if (start) sessionStorage.setItem('came', once) } catch (_) { /* no store: at worst it is read again */ }
   const link = start || query.get('s') || ''
   if (query.has('s')) history.replaceState(null, '', location.pathname + location.hash)
-  const at = link.indexOf('-')
-  return at > 0 && /^[\w-]{1,64}$/.test(link) ? link.slice(at + 1).split('_') : []
+  return placeOf(link)
+}
+/** Where a link can lead, by its first word, and how many words may follow it: the server's `link.rs` makes no others,
+ *  and `arrive.js` goes there. */
+const PLACES = {
+  p: [1, 2],
+  c: [1, 1],
+  a: [2, 2],
+  e: [2, 2],
+  o: [1, 1],
+  b: [1, 1],
+  shop: [0, 0],
+  friends: [0, 0],
+  hall: [0, 0],
+  me: [0, 0],
+  bout: [0, 0],
+  vote: [0, 0],
+  land: [0, 0],
+  board: [0, 0],
+}
+/** The first part of a link that is a place here, as [what, …]: its parts stand in any order, a friend's code and the
+ *  place it was met at among them. Nothing in a link written otherwise. */
+export function placeOf(link) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(link)) return []
+  for (const part of link.split('-')) { const [what, ...rest] = part.split('_'), many = Object.hasOwn(PLACES, what) && PLACES[what]; if (many && rest.length >= many[0] && rest.length <= many[1] && rest.every(Boolean)) return [what, ...rest] }
+  return []
 }

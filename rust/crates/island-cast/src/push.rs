@@ -275,7 +275,8 @@ pub async fn run(hub: Arc<Hub>, book: Arc<Book>) {
     loop {
         tokio::time::sleep(PASS).await;
         keep(&hub.wards, &book, unix());
-        let made = evening(&hub, &book, unix());
+        // One in the evening is for when none are written by day.
+        let made = if crate::voice::on(&book) { 0 } else { evening(&hub, &book, unix()) };
         if made > 0 {
             println!("push: {made} evening letters");
         }
@@ -291,7 +292,7 @@ mod tests {
     use serde_json::json;
 
     fn tale() -> Tale {
-        Tale { id: 3, world: 1, kind: Kind::Deer, name: "Ласка".to_owned(), female: true, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, weak: false, moment: None }
+        Tale { id: 3, world: 1, kind: Kind::Deer, name: "Ласка".to_owned(), female: true, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, weak: false, hunted: false, moment: None }
     }
 
     /// Half past seven in the evening in Moscow, today.

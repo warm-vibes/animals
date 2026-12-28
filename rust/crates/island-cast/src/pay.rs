@@ -14,7 +14,8 @@
 use crate::hub::{unix, Ask, Hub, Now};
 use crate::people::{self, Seen};
 use crate::{herald, outbox, push, ton};
-use crate::tg::{came_by, name_of, Bot};
+use crate::tg::{name_of, username_of, Bot};
+use crate::{clan, link, nudge, voice};
 use island_core::Kind;
 use island_world::deed::{Deed, Verb};
 use island_world::Power;
@@ -156,6 +157,9 @@ impl Book {
         db.execute_batch(outbox::TABLE)?;
         db.execute_batch(push::TABLE)?;
         db.execute_batch(ton::TABLE)?;
+        db.execute_batch(crate::faces::TABLE)?;
+        clan::migrate(&db)?;
+        nudge::migrate(&db)?;
         // Making tables that are there already writes nothing, and a file that is read-only still opens: this
         // is the one real write that shows the book can be written.
         db.execute("INSERT INTO kv VALUES ('boot', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [unix().to_string()])?;
@@ -250,6 +254,8 @@ impl Book {
             }
             let stray = format!("{id}:{charge}");
             let paid = if all.execute("UPDATE orders SET state='paid', paid=?1, charge=?2, uid=?3 WHERE id=?4 AND state='new'", params![now, charge, uid, id])? == 1 {
+                // The shares of those who invited the payer are of the same write: both or neither.
+                clan::share(&all, id, uid, charge, stars)?;
                 Paid::Fresh
             } else {
                 let known: Option<Option<String>> = all.query_row("SELECT charge FROM orders WHERE id=?1", [id], |row| row.get(0)).optional()?;
@@ -688,16 +694,22 @@ pub(crate) async fn carry_out(hub: &Hub, book: &Book, waiting: &mut Option<Asked
             Some(_) => {}
         }
         let (reply, answer) = oneshot::channel();
-        let (id, by) = (order.id.clone(), order.name.clone());
+        // Whoever paid is shown as they wish to be, with the rank this very payment gives them: see `faces`.
+        let (id, by) = (order.id.clone(), hub.faces.look(book, order.uid).unwrap_or_else(|| order.name.clone()));
+        let thanks = order.charge.is_some() && !order.gift;
         let ask = match act {
-            Act::Cast(power, kind) => Ask::Cast { order: id, power, kind, by, reply },
-            Act::Enact(deed, vetted) => Ask::Enact { order: id, deed, by, vetted, reply },
+            Act::Cast(power, kind) => Ask::Cast { order: id, power, kind, by, thanks, reply },
+            Act::Enact(deed, vetted) => Ask::Enact { order: id, deed, by, vetted, thanks, reply },
         };
         if !hub.send(ask) {
             return;
         }
         match hear(book, Asked { id: order.id, power: order.power, answer }).await {
-            Heard::Settled => {}
+            // Refused, the rank of a payment on its way back goes with it.
+            Heard::Settled => {
+                hub.faces.look(book, order.uid);
+                hub.praise(book);
+            }
             Heard::Silent(asked) => {
                 *waiting = Some(asked);
                 return;
@@ -845,6 +857,11 @@ fn payment(book: &Book, message: &Value, payment: &Value) -> bool {
     let id = payment["invoice_payload"].as_str().unwrap_or_default();
     let charge = payment["telegram_payment_charge_id"].as_str().unwrap_or_default();
     let (uid, stars) = (message["from"]["id"].as_i64().unwrap_or(0), payment["total_amount"].as_i64().unwrap_or(0));
+    if uid != 0 {
+        let from = &message["from"];
+        book.seen(&Seen { uid, name: &name_of(from), start: None, writes: true, tz: None, opened: false });
+        book.tagged(uid, username_of(from).as_deref());
+    }
     let written = book.paid(id, uid, charge, stars);
     // The charge and the payer are always in the log: whatever happens next, a person can give the stars back.
     let what = format!("order {id}, {stars} stars from {uid}, charge {charge}");
@@ -973,6 +990,10 @@ impl Desk {
 
     /// A button under one of the bot's own letters. The one there is ends them.
     fn pressed(&self, query: &Value) {
+        if query["data"] == voice::FEED {
+            tokio::spawn(voice::pressed(self.hub.clone(), self.book.clone(), self.bot.clone(), query.clone()));
+            return;
+        }
         let hushed = query["data"] == push::HUSH && query["from"]["id"].as_i64().is_some_and(|uid| self.book.hush(uid, true));
         let said = match (query["data"] == push::HUSH, hushed) {
             (true, true) => "Хорошо, больше не пишу. Захочешь вестей с острова, отправь мне /push",
@@ -1004,20 +1025,23 @@ impl Desk {
         self.greeted.retain(|_, at| at.elapsed() < GREET_EVERY);
         // The terms and the word on payments are asked for by name and always answered: Telegram expects that of
         // a bot that takes stars. Only a greeting is held to one a chat in a while.
-        let terms = text.starts_with("/terms") || text.starts_with("/paysupport");
+        let mut terms = text.starts_with("/terms") || text.starts_with("/paysupport");
         let words = if terms {
             json!({"chat_id": chat, "text": TERMS})
-        } else if text.starts_with("/push") && !self.greeted.contains_key(&chat) {
-            // In a private chat the chat's number is its viewer's. One not known yet is written down first: a wish
-            // must not be lost with its viewer.
-            self.book.seen(&Seen { uid: chat, name: &name_of(&message["from"]), start: None, writes: true, tz: None, opened: false });
-            self.book.hush(chat, false);
-            // Not promised for tonight while the letters go to no one.
-            let text = if push::on(&self.book) { "Снова буду писать тебе по вечерам, как дела у твоего зверя." } else { "Запомнил! Как только вечерние письма начнутся, напишу, как дела у твоего зверя." };
-            json!({"chat_id": chat, "text": text})
-        } else if !text.is_empty() && !self.greeted.contains_key(&chat) {
-            let link = start.as_ref().filter(|start| came_by(start).is_some()).map(|start| format!("?s={start}")).unwrap_or_default();
-            json!({"chat_id": chat, "text": HELLO, "reply_markup": {"inline_keyboard": [[{"text": "Остров", "web_app": {"url": format!("{}/{link}", self.origin)}}]]}})
+        } else if let Some(words) = {
+            if text.starts_with('/') && start.is_none() && chat > 0 {
+                // One not known yet is written down first: a wish must not be lost with its viewer.
+                let from = &message["from"];
+                self.book.seen(&Seen { uid: chat, name: &name_of(from), start: None, writes: true, tz: None, opened: false });
+                self.book.tagged(chat, username_of(from).as_deref());
+            }
+            voice::answer(&self.hub, &self.book, chat, text)
+        } {
+            terms = true;
+            words
+        } else if !text.is_empty() && (!self.greeted.contains_key(&chat) || start.as_ref().is_some_and(|start| !start.is_empty())) {
+            let link = start.as_ref().filter(|start| link::read(start).is_some()).map(|start| format!("?s={start}")).unwrap_or_default();
+            json!({"chat_id": chat, "text": HELLO, "reply_markup": {"inline_keyboard": [[{"text": "Играть", "web_app": {"url": format!("{}/{link}", self.origin)}}]]}})
         } else {
             return;
         };
@@ -1028,13 +1052,16 @@ impl Desk {
                 self.greeted.insert(chat, Instant::now());
             }
             let (bot, sending, book) = (self.bot.clone(), self.sending.clone(), self.book.clone());
-            let who = message["from"]["id"].as_i64().zip(start).map(|(uid, start)| (uid, name_of(&message["from"]), start));
+            let who = message["from"]["id"].as_i64().zip(start).map(|(uid, start)| (uid, name_of(&message["from"]), username_of(&message["from"]), start));
             tokio::spawn(async move {
                 let _place = place;
-                if let Some((uid, name, start)) = who {
+                if let Some((uid, name, tag, start)) = who {
                     // Before they are answered, so that they are known by the time they press the button. Whoever
                     // starts the bot lets it write to them.
-                    let seen = move || book.seen(&Seen { uid, name: &name, start: Some(&start), writes: true, tz: None, opened: false });
+                    let seen = move || {
+                        book.seen(&Seen { uid, name: &name, start: Some(&start), writes: true, tz: None, opened: false });
+                        book.tagged(uid, tag.as_deref());
+                    };
                     let _ = tokio::task::spawn_blocking(seen).await;
                 }
                 if let Ok(_turn) = sending.acquire().await {
@@ -1045,23 +1072,37 @@ impl Desk {
     }
 }
 
+/// How often the bot is asked again who it is: a Mini App of its own may be given to it at any time, and all links
+/// then lead straight into it.
+const ASKED_AGAIN: Duration = Duration::from_secs(600);
+
+/// Learns the bot's name, and the door every link into the island goes by: with a Mini App of the bot's own a link
+/// opens the island at once; without, by way of its chat. False when Telegram did not answer.
+async fn learn(book: &Book, bot: &Bot) -> bool {
+    match bot.call("getMe", json!({}), 20).await {
+        Ok(me) => {
+            let name = me["username"].as_str().unwrap_or_default();
+            let door = people::door_of(name, me["has_main_web_app"] == json!(true));
+            if book.get("door").as_deref() != Some(&door) {
+                println!("bot: @{name}, links begin with {door}");
+                book.set("bot", name);
+                book.set("door", &door);
+            }
+            true
+        }
+        Err(said) => {
+            eprintln!("bot: getMe: {said}");
+            false
+        }
+    }
+}
+
 /// Learns the bot's name for the page and gives its chats their button, asking until Telegram answers.
 async fn introduce(book: Arc<Book>, bot: Bot, origin: String) {
-    loop {
-        match bot.call("getMe", json!({}), 20).await {
-            Ok(me) => {
-                let name = me["username"].as_str().unwrap_or_default();
-                book.set("bot", name);
-                // With a Mini App of the bot's own a link opens the island at once; without, by way of its chat.
-                book.set("door", &people::door_of(name, me["has_main_web_app"] == json!(true)));
-                let _ = bot.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Остров", "web_app": {"url": format!("{origin}/")}}}), 20).await;
-                println!("bot: @{}", me["username"].as_str().unwrap_or("?"));
-                return;
-            }
-            Err(said) => eprintln!("bot: getMe: {said}"),
-        }
+    while !learn(&book, &bot).await {
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+    let _ = bot.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Остров", "web_app": {"url": format!("{origin}/")}}}), 20).await;
 }
 
 /// The bot, for good: it answers a greeting, lets a payment through, and writes down what was paid.
@@ -1076,7 +1117,15 @@ pub async fn bot(hub: Arc<Hub>, book: Arc<Book>, bot: Bot, origin: String, admin
     }
     let mut desk = Desk { admins, ..Desk::new(hub, book.clone(), bot.clone(), &origin) };
     // On a task of its own: a question about a payment, asked while the server was starting, has seconds left.
-    tokio::spawn(introduce(book, bot.clone(), origin));
+    tokio::spawn(voice::write_home(desk.hub.clone(), book.clone(), bot.clone(), origin.clone()));
+    let asking = bot.clone();
+    tokio::spawn(async move {
+        introduce(book.clone(), asking.clone(), origin).await;
+        loop {
+            tokio::time::sleep(ASKED_AGAIN).await;
+            learn(&book, &asking).await;
+        }
+    });
     loop {
         match bot.call("getUpdates", json!({"offset": desk.offset, "timeout": 25, "allowed_updates": ["message", "pre_checkout_query", "my_chat_member", "callback_query"]}), 40).await {
             Ok(updates) => {
@@ -1365,7 +1414,7 @@ pub(crate) mod tests {
             assert_eq!(book.begin("a"), Some(n));
         }
         let (reply, answer) = oneshot::channel();
-        assert!(hub.send(Ask::Cast { order: "a".to_owned(), power: Power::Rain, kind: None, by: String::new(), reply }));
+        assert!(hub.send(Ask::Cast { order: "a".to_owned(), power: Power::Rain, kind: None, by: String::new(), thanks: false, reply }));
         assert_eq!(wait(answer), Ok(Ok(())));
         let mut waiting = None;
         wait(carry_out(&hub, &book, &mut waiting));
@@ -1619,7 +1668,7 @@ pub(crate) mod tests {
             let mut told = telegram.heard("sendMessage", 2).await;
             told.sort_by_key(|body| body["chat_id"].as_i64());
             let button = |body: &Value| body["reply_markup"]["inline_keyboard"][0][0].clone();
-            assert_eq!(button(&told[0]), json!({"text": "Остров", "web_app": {"url": "https://island.example/?s=web-p_rain"}}));
+            assert_eq!(button(&told[0]), json!({"text": "Играть", "web_app": {"url": "https://island.example/?s=web-p_rain"}}));
             assert_eq!(button(&told[1])["web_app"]["url"], json!("https://island.example/"), "a link written wrong leads to the island all the same");
             let known = |uid: i64| book.with(|db| db.query_row("SELECT src, writes, opened IS NULL FROM people WHERE uid=?1", [uid], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?))));
             assert_eq!(known(11), Some(("web".to_owned(), true, true)));
@@ -1634,6 +1683,7 @@ pub(crate) mod tests {
             assert_eq!((book.letters(12), desk.offset), ((true, true), 15));
             assert_eq!(telegram.heard("answerCallbackQuery", 1).await[0]["callback_query_id"], json!("c1"));
             desk.greeted.clear();
+            assert!(book.set("nudges", "0"));
             assert!(desk.take(&[json!({"update_id": 15, "message": {"from": {"id": 12}, "chat": {"id": 12, "type": "private"}, "text": "/push"}})]));
             assert_eq!(book.letters(12), (true, false));
             // The letters go to no one yet, and none is promised for tonight; one the bot never saw is heard too.
@@ -1736,7 +1786,7 @@ pub(crate) mod tests {
         assert_eq!(book.begin("a"), Some(1));
         let (hub, _cast) = world(|_| Some(Ok(())));
         let (reply, answer) = oneshot::channel();
-        assert!(hub.send(Ask::Cast { order: "a".to_owned(), power: Power::Rain, kind: None, by: String::new(), reply }));
+        assert!(hub.send(Ask::Cast { order: "a".to_owned(), power: Power::Rain, kind: None, by: String::new(), thanks: false, reply }));
         assert_eq!(wait(answer), Ok(Ok(())));
         wait(carry_out(&hub, &book, &mut None));
         assert_eq!((state(&book, "a").as_str(), state(&book, "b").as_str(), book.reason("b").as_str()), ("done", "back", "unknown"));
@@ -1878,7 +1928,7 @@ pub(crate) mod tests {
         assert_eq!(book.begin("a"), Some(1));
         let (hub, cast) = world(|_| Some(Ok(())));
         let (reply, answer) = oneshot::channel();
-        assert!(hub.send(Ask::Enact { order: "a".to_owned(), deed: Box::new(card.clone()), by: String::new(), vetted: true, reply }));
+        assert!(hub.send(Ask::Enact { order: "a".to_owned(), deed: Box::new(card.clone()), by: String::new(), vetted: true, thanks: false, reply }));
         assert_eq!(wait(answer), Ok(Ok(())));
         sql(&book, "UPDATE deeds SET deed='{}'");
         wait(carry_out(&hub, &book, &mut None));

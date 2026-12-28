@@ -2,7 +2,7 @@
 //! notes it here as it happens; `push` writes it into the book, where it outlives the animal and the server.
 
 use island_core::Kind;
-use island_world::animal::{Animal, Cause};
+use island_world::animal::{Animal, Cause, Doing};
 use island_world::{Event, World, TICKS};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,9 @@ pub struct Tale {
     /// It has little life left.
     #[serde(skip)]
     pub weak: bool,
+    /// A hunter is after it.
+    #[serde(skip)]
+    pub hunted: bool,
     /// The last thing worth stopping for that happened to it, and when, in seconds since 1970.
     #[serde(skip)]
     pub moment: Option<(u64, String)>,
@@ -50,13 +53,14 @@ pub struct Tale {
 impl Tale {
     fn of(a: &Animal, world: &World) -> Self {
         let mut tale =
-            Self { id: a.id, world: world.number, kind: a.kind, name: world.shown_name(a).to_owned(), female: a.female, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, weak: false, moment: None };
+            Self { id: a.id, world: world.number, kind: a.kind, name: world.shown_name(a).to_owned(), female: a.female, alive: true, cause: None, ended: false, young: 0, heirs: 0, hungry: false, sick: false, weak: false, hunted: false, moment: None };
         tale.look(a, world);
         tale
     }
 
     fn look(&mut self, a: &Animal, world: &World) {
         self.weak = a.health < 40.0;
+        self.hunted = a.doing == Doing::Flee;
         (self.hungry, self.sick) = (a.hunger.max(a.thirst) > HUNGRY, a.sick_until > world.time);
     }
 
@@ -103,6 +107,12 @@ impl Wards {
         } else {
             tale.weak.then(|| format!("{}: силы на исходе", tale.name))
         }
+    }
+
+    /// Every viewer's tale as it is now.
+    #[must_use]
+    pub fn all(&self) -> Vec<(i64, Tale)> {
+        self.own.iter().map(|(uid, tale)| (*uid, tale.clone())).collect()
     }
 
     /// As the book kept them: animals alive when the last server ended.

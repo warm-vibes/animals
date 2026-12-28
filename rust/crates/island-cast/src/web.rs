@@ -22,6 +22,7 @@ use crate::people::{Seen, Step};
 use crate::prices;
 use crate::{herald, push, ton};
 use crate::tg::{came_by, Bot, Person};
+use crate::{clan, voice};
 use axum::extract::{DefaultBodyLimit, Path as Route, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -64,14 +65,14 @@ const BILLS: usize = 5;
 const BILL_AGE: u64 = 600;
 const MANY_BILLS: &str = "Слишком много неоплаченных счетов подряд. Оплати открытый или загляни через десять минут";
 /// The page's own files, without any one of which a viewer sees nothing.
-const PAGE: [&str; 30] = [
+const PAGE: [&str; 31] = [
     "assets/app.js", "assets/core.js", "assets/stage.js", "assets/pixel.js", "assets/view.js", "assets/feed.js", "assets/sound.js", "assets/tg.js", "assets/door.js", "assets/sheet.js",
     "assets/hud.js", "assets/animal.js", "assets/camera.js", "assets/deck.js", "assets/impact.js", "assets/offers.js", "assets/auction.js", "assets/patrons.js", "assets/admin.js",
-    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/land.js", "assets/visit.js", "assets/letters.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
+    "assets/arrive.js", "assets/desk.js", "assets/bout.js", "assets/land.js", "assets/visit.js", "assets/letters.js", "assets/people.js", "assets/ton.js", "assets/app.css", "assets/ostrov.woff2", "assets/island_web.js", "assets/island_web_bg.wasm",
 ];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
-const ASKS: [&str; 14] = ["look", "move", "steps", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
+const ASKS: [&str; 19] = ["people", "hide", "out", "settle", "feed", "look", "move", "steps", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
 
 /// An invoice a viewer asked for and has not paid yet: its order's number, and when it was asked for.
 struct Bill {
@@ -243,7 +244,7 @@ impl App {
     fn person(&self, what: &'static str, body: &Value) -> Result<Person, Response> {
         let init = body["init"].as_str().unwrap_or_default();
         let person = match init.strip_prefix("dev:") {
-            Some(key) if dev_opens(key, &self.dev) => Person { id: DEV, name: "Разработчик".to_owned(), start: None, writes: false },
+            Some(key) if dev_opens(key, &self.dev) => Person { id: DEV, name: "Разработчик".to_owned(), username: None, start: None, writes: false },
             Some(_) => return Err(say(StatusCode::UNAUTHORIZED, "Ключ предпросмотра не подошёл")),
             // Telegram signs who a viewer is when the Mini App is opened, and only then: a page open for more
             // than a day, the one case a viewer inside Telegram meets, is put right by opening it again.
@@ -258,6 +259,14 @@ impl App {
             return Err(say(StatusCode::TOO_MANY_REQUESTS, "Чуть медленнее"));
         }
         Ok(person)
+    }
+
+    /// Says a word to somebody, on a task of its own.
+    fn tell(&self, uid: i64, text: String) {
+        if !self.bot.off() && uid > 0 {
+            let bot = self.bot.clone();
+            tokio::spawn(async move { bot.call("sendMessage", json!({"chat_id": uid, "text": text}), 10).await });
+        }
     }
 
     /// Notes the first time a viewer came this far. One who came by the preview's key is nobody.
@@ -525,7 +534,7 @@ async fn life(State(app): State<Arc<App>>, Route(id): Route<String>, uri: Uri) -
     let (reply, answer) = oneshot::channel();
     app.hub.send(Ask::Life { id, reply });
     match tokio::time::timeout(TELLING, answer).await {
-        Ok(Ok(Some(story))) => bytes(serde_json::to_vec(&story).unwrap_or_default(), "application/json", "public, max-age=5"),
+        Ok(Ok(Some(story))) => bytes(app.hub.faces.json(serde_json::to_vec(&story).unwrap_or_default()), "application/json", "public, max-age=5"),
         _ => missing(),
     }
 }
@@ -562,7 +571,7 @@ const DEALT_IN: Duration = Duration::from_secs(3);
 /// An invoice for a card of the living deck, or the card carried out as an admin's gift. The page names the card
 /// and nothing else: what it does, its words and its price are the world's, as they are at this moment, and are
 /// written down with the order. Whatever becomes of the card from here on, this order does not change.
-async fn sell_deed(app: &Arc<App>, person: Person, card: &str, gift: bool) -> Response {
+async fn sell_deed(app: &Arc<App>, person: Person, card: &str, (gift, own): (bool, bool)) -> Response {
     if !gift && aside(app, App::deck_off).await != Some(false) {
         return say(StatusCode::CONFLICT, DECK_RESTS);
     }
@@ -576,13 +585,21 @@ async fn sell_deed(app: &Arc<App>, person: Person, card: &str, gift: bool) -> Re
     };
     let order = Order { id: order_id(&person), uid: person.id, name: person.name, power: deed.id.clone(), kind: None, stars: deed.price, gift, charge: None };
     let words = (deed.name.clone(), deed.effect.clone());
-    sell(app, order, Some(deed), words).await
+    sell(app, order, Some(deed), words, own).await
 }
 
 /// Writes an order down, a card's with its deed, and asks Telegram for its invoice under these words; an admin's gift
 /// is paid already and needs none. The one way that powers and cards alike are sold for stars.
-async fn sell(app: &Arc<App>, order: Order, deed: Option<Box<Deed>>, (label, note): (String, String)) -> Response {
+async fn sell(app: &Arc<App>, order: Order, deed: Option<Box<Deed>>, (label, note): (String, String), own: bool) -> Response {
     let (id, uid, stars, gift) = (order.id.clone(), order.uid, order.stars, order.gift);
+    // Out of the viewer's own balance it is as good as paid, and nothing is asked of Telegram.
+    if own {
+        return match aside(app, move |app| app.book.spend(&order, deed.as_deref())).await.flatten() {
+            Some(true) => done(json!({"ok": true, "order": id, "balance": true})),
+            Some(false) => say(StatusCode::CONFLICT, "На счету столько нет. Зови друзей: с их оплат идёт твоя доля"),
+            None => say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
+        };
+    }
     // An invoice costs an order kept in the book and a call to Telegram in the bot's name, and asking is free: a viewer
     // holds only so many unpaid.
     let made = aside(app, move |app| match gift {
@@ -630,16 +647,65 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         // Whoever is on the island is not written to about it.
         aside(&app, move |app| app.book.here(uid)).await;
     }
+    // The world knows a viewer by a letter that turns into their name as they wish to be shown: see `faces`.
+    let shown = app.hub.faces.of(uid).unwrap_or_else(|| person.name.clone());
     match what {
+        "people" => {
+            let told = aside(&app, move |app| {
+                let mut me = app.book.account(uid).unwrap_or_default();
+                if let Some(link) = me["code"].as_str().and_then(|code| voice::own_link(&app.book, code)) {
+                    (me["share"], me["link"]) = (json!(clan::hand_on(&link, voice::CALL)), json!(link));
+                }
+                let fed = app.book.with(|db| crate::pay::Book::told(db, uid)).map_or(0, |told| told.fed);
+                me["meal"] = json!((fed + voice::MEAL).saturating_sub(unix()));
+                json!({"me": me, "hall": app.book.hall(), "ranks": clan::RANKS, "asks": admin.then(|| app.book.asked_out())})
+            });
+            told.await.map_or_else(|| say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"), done)
+        }
+        "hide" => {
+            let hidden = body["on"] == json!(true);
+            match aside(&app, move |app| voice::hide(&app.hub, &app.book, uid, hidden)).await.flatten() {
+                Some(face) => done(json!({"hidden": face.hidden, "name": face.name, "status": face.status})),
+                None => say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
+            }
+        }
+        // Only a request: the admins are told, and the server never sends anything.
+        "out" => match aside(&app, move |app| app.book.ask_out(uid)).await.flatten() {
+            Some(Some(stars)) => {
+                app.admins.iter().for_each(|one| app.tell(*one, format!("Просят вывести {stars} ⭐: {} ({uid}). Решить можно на острове, «Друзья».", person.name)));
+                done(json!({"ok": true, "stars": stars}))
+            }
+            Some(None) => say(StatusCode::CONFLICT, "Вывести можно от 100 звёзд и по одной заявке за раз"),
+            None => say(StatusCode::SERVICE_UNAVAILABLE, "Минуту"),
+        },
+        "settle" if admin => {
+            let (id, paid) = (body["id"].as_i64().unwrap_or(0), body["paid"] == json!(true));
+            let Some((whose, stars)) = aside(&app, move |app| app.book.settle_out(id, paid, uid)).await.flatten() else { return say(StatusCode::CONFLICT, "Эта заявка уже решена") };
+            println!("payout {id}: {stars} stars of {whose}, {} by {uid}", if paid { "paid by hand" } else { "declined" });
+            app.tell(whose, if paid { format!("Заявка на {stars} ⭐ выплачена.") } else { format!("Заявку на {stars} ⭐ отклонили, звёзды снова на твоём счету.") });
+            done(json!({"ok": true}))
+        }
+        "feed" => match voice::feed(&app.hub, &app.book, uid).await {
+            Some(Ok(name)) => done(json!({"ok": true, "name": name})),
+            Some(Err(left)) => say(StatusCode::CONFLICT, &format!("Ещё не проголодался. Обед через {} мин", left.div_ceil(60))),
+            None => say(StatusCode::CONFLICT, "Сначала возьми зверя под опеку"),
+        },
         "me" => {
             app.hub.send(Ask::Here { viewer });
             // The page asks this once, as it opens: the one place where a viewer is written down as come.
             let tz = body["tz"].as_i64();
             let told = aside(&app, move |app| {
                 let code = if dev { None } else { app.book.seen(&Seen { uid, name: &person.name, start: person.start.as_deref(), writes: person.writes, tz, opened: true }) };
+                if !dev {
+                    app.book.tagged(uid, person.username.as_deref());
+                    app.book.visited(uid);
+                    if let Some(name) = app.hub.faces.look(&app.book, uid) {
+                        app.hub.send(Ask::Named { uid, name });
+                    }
+                }
                 // Whether the page is to ask, at a strong moment of their own animal, if the bot may write to them.
                 let ask = !dev && push::on(&app.book) && app.book.letters(uid) == (false, false);
-                let ward = app.hub.wards.lock().map_or(Value::Null, |wards| wards.mine(uid));
+                let ward = app.hub.wards.lock().map_or(Value::Null, |wards| app.hub.faces.whole(wards.mine(uid)).0);
                 let mut told = json!({"letters": {"ask": ask}, "admin": admin, "name": person.name, "code": code, "earned": null, "streams": null, "ward": ward});
                 if admin {
                     let (stars, orders) = app.book.earned();
@@ -653,7 +719,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         // Said now and then by a page that is open: its viewer is here. And what has just happened to their animal.
         "mine" => {
             let (moment, danger) = app.hub.wards.lock().map_or((None, None), |wards| (wards.moment(person.id, unix()).map(str::to_owned), wards.danger(person.id)));
-            let ward = app.hub.wards.lock().map_or(Value::Null, |wards| wards.mine(person.id));
+            let ward = app.hub.wards.lock().map_or(Value::Null, |wards| app.hub.faces.whole(wards.mine(person.id)).0);
             let mut told = json!({"moment": moment, "ward": ward});
             if let Some(danger) = danger {
                 told["danger"] = json!(danger);
@@ -686,7 +752,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         "move" => {
             let choice = body["side"].as_u64().zip(body["what"].as_u64()).map(|(side, what)| (side.min(9) as usize, what.min(9) as u8));
             let (reply, answer) = oneshot::channel();
-            app.hub.send(Ask::Move { viewer, shown: person.name, choice, reply });
+            app.hub.send(Ask::Move { viewer, shown, choice, reply });
             let Ok((taken, peek)) = answer.await else { return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
             if choice.is_some() && !taken {
                 return say(StatusCode::CONFLICT, "Раунд уже закрыт");
@@ -701,7 +767,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         "steps" => {
             let Some(side) = body["side"].as_u64().filter(|side| *side < 2) else { return say(StatusCode::BAD_REQUEST, "За кого?") };
             let (reply, answer) = oneshot::channel();
-            app.hub.send(Ask::Steps { viewer, shown: person.name, side: side as usize, steps: body["steps"].as_u64().unwrap_or(1).min(9) as u32, reply });
+            app.hub.send(Ask::Steps { viewer, shown, side: side as usize, steps: body["steps"].as_u64().unwrap_or(1).min(9) as u32, reply });
             done(json!({"ok": answer.await.unwrap_or(false)}))
         }
         // They have gone to see one of the news: the common camera may follow, if several do.
@@ -721,7 +787,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         },
         "adopt" => {
             let (reply, answer) = oneshot::channel();
-            app.hub.send(Ask::Adopt { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, swap: body["swap"].as_bool() == Some(true), reply });
+            app.hub.send(Ask::Adopt { viewer, shown, id: body["id"].as_u64().unwrap_or(0) as u32, swap: body["swap"].as_bool() == Some(true), reply });
             if answer.await.unwrap_or(false) {
                 aside(&app, move |app| app.step(uid, Step::Acted)).await;
                 done(json!({"ok": true}))
@@ -732,9 +798,13 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
         "find" => {
             let (reply, answer) = oneshot::channel();
             let along = |name: &str| body[name].as_f64().unwrap_or(f64::NAN) as f32;
-            app.hub.send(Ask::Find { viewer, shown: person.name, id: body["id"].as_u64().unwrap_or(0) as u32, at: Vec2::new(along("x"), along("y")), reply });
+            app.hub.send(Ask::Find { viewer, shown, id: body["id"].as_u64().unwrap_or(0) as u32, at: Vec2::new(along("x"), along("y")), reply });
             match answer.await.ok().flatten() {
-                Some(found) => done(json!({"ok": true, "first": found.first, "text": found.text})),
+                Some(found) => done({
+                    let mut text = found.text;
+                    app.hub.faces.reveal(&mut text);
+                    json!({"ok": true, "first": found.first, "text": text})
+                }),
                 None => done(json!({"ok": false})),
             }
         }
@@ -743,7 +813,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             if gift && !admin {
                 return say(StatusCode::FORBIDDEN, "Только для админов");
             }
-            sell_deed(&app, person, body["power"].as_str().unwrap_or_default(), gift).await
+            sell_deed(&app, person, body["power"].as_str().unwrap_or_default(), (gift, !gift && body["balance"] == json!(true))).await
         }
         "invoice" | "gift" => {
             let (power, kind) = match power_of(&body) {
@@ -763,7 +833,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
             let stars = app.hub.price(power);
             let order = Order { id: order_id(&person), uid: person.id, name: person.name, power: power.id().to_owned(), kind: kind.map(|k| k as u8), stars, gift, charge: None };
             let (label, note) = power.words();
-            sell(&app, order, None, (label.to_owned(), note.to_owned())).await
+            sell(&app, order, None, (label.to_owned(), note.to_owned()), !gift && body["balance"] == json!(true)).await
         }
         "streams" if admin => {
             // Where the video goes: each an address a platform gave for streaming to, with its key in it.
@@ -1642,7 +1712,7 @@ mod tests {
         app.bot = telegram(bills.clone()).await;
         let app = Arc::new(app);
         let told = async |app: &Arc<App>, id: &str, gift: bool| {
-            let answer = sell_deed(app, Person { id: 7, name: "Вася".to_owned(), start: None, writes: false }, id, gift).await;
+            let answer = sell_deed(app, Person { id: 7, name: "Вася".to_owned(), username: None, start: None, writes: false }, id, (gift, false)).await;
             let status = answer.status();
             let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.expect("a body");
             (status, serde_json::from_slice::<Value>(&body).unwrap_or_default())

@@ -20,9 +20,13 @@
 mod art;
 mod call;
 mod chat;
+mod clan;
+mod faces;
 mod follow;
 mod herald;
 mod hub;
+mod link;
+mod nudge;
 mod outbox;
 mod pay;
 mod people;
@@ -32,6 +36,7 @@ mod run;
 mod tg;
 mod ton;
 mod video;
+mod voice;
 mod wards;
 mod web;
 
@@ -170,6 +175,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if follow.is_empty() {
         herald::hook_env(&book, &var("CHANNEL_ID", ""));
+        hub.faces.load(&book);
         if let Ok(mut wards) = hub.wards.lock() {
             *wards = wards::Wards::from(book.tales());
         }
@@ -199,7 +205,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (hub, data, game, book, origin) = (hub.clone(), data.clone(), game.clone(), book.clone(), origin.clone());
         // Asked while video runs, not once here: the way in is in the book only after the bot's first word with
         // Telegram, which is later than this.
-        let invite = move || ton::way(&book, &origin, hub::unix()).unwrap_or_else(|| book.door().map_or_else(|| origin.clone(), |door| format!("{door}tv")));
+        // The code leads into the Mini App, to the very thing on the screen; with no bot there is only the page itself.
+        let invite = move |thing: &str| book.door().map(|door| format!("{door}tv-{thing}")).or_else(|| ton::way(&book, &origin, hub::unix())).unwrap_or_else(|| origin.clone());
         let following = !follow.is_empty();
         std::thread::Builder::new().name("video".into()).spawn(move || {
             let _watch = following.then(|| Watch(hub.clone(), "video"));

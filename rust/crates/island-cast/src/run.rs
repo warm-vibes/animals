@@ -4,6 +4,7 @@
 //! and the next one.
 
 use crate::call::{self, Sight};
+use crate::faces::Faces;
 use crate::hub::{Ask, Hub, Item, Now, Offer, Stretch};
 use island_core::feed::{Beat, Card, Patch, Play, Said, Shot, Sky, COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, RESTING, STANDING, YOUNG};
 use island_draw::kit::Face;
@@ -18,7 +19,7 @@ use island_world::places::PATH;
 use island_world::power::Refused;
 use island_world::sky::{Sky as Weather, Spell};
 use island_world::{Event, Power, World, DT, NATURE, TICKS, VOTE};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
@@ -244,8 +245,17 @@ impl Gathered {
         }
     }
 
+    /// Whoever has paid is thanked before all.
+    fn thank(&mut self, thanks: Vec<String>) {
+        let at = self.shots.len() as f32 * LOOK_EVERY as f32 * DT;
+        for text in thanks {
+            self.told = (self.told + 1).max(crate::hub::unix() * 4);
+            self.said.push(Said::News { at, text, tone: "good".to_owned(), ring: island_core::feed::FELT, log: false, place: None, who: 0, n: self.told });
+        }
+    }
+
     /// The stretch gathered, and nothing left of it here.
-    fn stretch(&mut self, n: u64, world: &World, director: &Director) -> Stretch {
+    fn stretch(&mut self, n: u64, world: &World, director: &Director, faces: &Faces) -> Stretch {
         let cells = SECTOR_CELLS;
         let within = |cell: (i32, i32)| [cell.0.rem_euclid(cells) as u8, cell.1.rem_euclid(cells) as u8];
         let mut patches: BTreeMap<Sector, Patch> = BTreeMap::new();
@@ -302,8 +312,19 @@ impl Gathered {
             land: world.opening_told(),
             plays: std::mem::take(&mut self.plays),
         };
-        let patch_json = patches.iter().map(|(sector, patch)| (*sector, serde_json::to_vec(patch).unwrap_or_default())).collect();
-        Stretch { n, beat_json: serde_json::to_vec(&beat).unwrap_or_default(), beat, patches: patches.into_iter().collect(), patch_json }
+        // Whoever cares for an animal and has a rank is known by the light under it, where it has none of its own.
+        for card in patches.values_mut().flat_map(|patch| patch.who.values_mut()).filter(|card| card.aura == [0; 3]) {
+            card.aura = crate::faces::light(faces.status(&card.ward));
+        }
+        // Here the world's letters become names, for the pages and for the video alike.
+        let (beat, beat_json) = faces.whole(beat);
+        let (mut told, mut patch_json) = (Vec::with_capacity(patches.len()), HashMap::with_capacity(patches.len()));
+        for (sector, patch) in patches {
+            let (patch, json) = faces.whole(patch);
+            told.push((sector, patch));
+            patch_json.insert(sector, json);
+        }
+        Stretch { n, beat_json, beat, patches: told, patch_json }
     }
 }
 
@@ -341,6 +362,9 @@ fn call_of(world: &World, hub: &Hub) -> Vec<String> {
     let mut call = vec![bout.map_or_else(|| call::act(&sight, |power| hub.price(power)), |phase| call::bout(phase).to_owned())];
     if hub.chat_on.load(Ordering::Relaxed) {
         call.push(if bout.is_some() { call::MOVES.to_owned() } else { call::chat(choices_of(world).as_deref()) });
+    }
+    if let Some(hall) = hub.hall.read().ok().filter(|hall| !hall.is_empty() && bout.is_none()) {
+        call.push(hall.clone());
     }
     call
 }
@@ -408,25 +432,31 @@ fn hush(events: &mut Vec<Event>, deck_off: bool) {
 /// Does what was asked of the world and answers it.
 fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
     match ask {
-        Ask::Cast { order, power, kind, by, reply } => {
+        Ask::Cast { order, power, kind, by, thanks, reply } => {
             let paid = !order.is_empty();
             carry(world, data, order, reply, |world| {
                 world.cast(power, kind, &by, director.focus())?;
                 // Within the same act, so it is saved with it and an order asked again does not pull again.
                 // A card of the chase has weighed already.
+                if thanks {
+                    world.thanks.push(format!("Спасибо, {by}! {}", power.words().0));
+                }
                 if paid && !power.of_chase() {
                     world.paid_push(&by, power.good(), power.stars());
                 }
                 Ok(())
             });
         }
-        Ask::Enact { order, deed, by, vetted, reply } => {
+        Ask::Enact { order, deed, by, vetted, thanks, reply } => {
             let paid = !order.is_empty();
             carry(world, data, order, reply, |world| {
                 if !vetted {
                     world.payable(&deed)?;
                 }
                 world.enact(&deed, &by)?;
+                if thanks {
+                    world.thanks.push(format!("Спасибо, {by}! {}", deed.name));
+                }
                 if paid {
                     world.paid_push(&by, deed.good, deed.price);
                 }
@@ -445,6 +475,10 @@ fn answer(world: &mut World, director: &Director, data: &Path, ask: Ask) {
             } else if save(world, data) {
                 let _ = reply.send(true);
             }
+        }
+        Ask::Named { uid, name } => world.rename(|one| (one == uid).then(|| name.clone())),
+        Ask::Feed { viewer, reply } => {
+            let _ = reply.send(world.feed(&viewer));
         }
         Ask::Vote { viewer, choice, reply } => {
             let _ = reply.send(world.vote(&viewer, choice));
@@ -534,6 +568,8 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         },
     };
     world = quieted(world);
+    // Those the save still has by name are known by their letters from here on.
+    world.rename(|uid| hub.faces.of(uid));
     take_up_annals(hub, data);
     let mut director = Director::new(&world);
     let mut herald = Herald::default();
@@ -582,6 +618,7 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         hush(&mut events, hub.deck_off.load(Ordering::Relaxed));
         director.update(&world, &events, DT);
         gathered.hear(&world, &events, &mut director, &mut herald);
+        gathered.thank(std::mem::take(&mut world.thanks));
         if let Ok(mut wards) = hub.wards.lock() {
             wards.note(&world, &events, crate::hub::unix());
         }
@@ -593,10 +630,13 @@ pub fn run(hub: &Arc<Hub>, asks: &Receiver<Ask>, data: &Path) {
         }
         if gathered.shots.len() >= LOOKS {
             n += 1;
-            hub.push(gathered.stretch(n, &world, &director));
+            hub.push(gathered.stretch(n, &world, &director, &hub.faces));
         }
         if wall.is_multiple_of(TICKS) {
-            let now = now_of(&world, n, first, hub);
+            let mut now = now_of(&world, n, first, hub);
+            hub.faces.reveal(&mut now.title);
+            now.deck.iter_mut().for_each(|card| [&mut card.label, &mut card.note, &mut card.reason, &mut card.by].into_iter().for_each(|text| hub.faces.reveal(text)));
+            now.breeds.iter_mut().for_each(|text| hub.faces.reveal(text));
             if let Ok(mut table) = hub.table.write() {
                 *table = table_of(&now);
             }
@@ -640,7 +680,7 @@ mod tests {
     /// Asks the world for rain under an order's name: what it answered, or None when it gave no answer.
     fn rain(world: &mut World, director: &Director, data: &Path, order: &str) -> Option<Result<(), String>> {
         let (reply, mut heard) = oneshot::channel();
-        answer(world, director, data, Ask::Cast { order: order.to_owned(), power: Power::Rain, kind: None, by: "Вася".to_owned(), reply });
+        answer(world, director, data, Ask::Cast { order: order.to_owned(), power: Power::Rain, kind: None, by: "Вася".to_owned(), thanks: false, reply });
         heard.try_recv().ok()
     }
 
@@ -721,7 +761,7 @@ mod tests {
         let director = Director::new(&world);
         let lay = |world: &mut World, order: &str| {
             let (reply, mut heard) = oneshot::channel();
-            answer(world, &director, &data, Ask::Cast { order: order.to_owned(), power: Power::Breath, kind: None, by: "Вася".to_owned(), reply });
+            answer(world, &director, &data, Ask::Cast { order: order.to_owned(), power: Power::Breath, kind: None, by: "Вася".to_owned(), thanks: false, reply });
             heard.try_recv().ok()
         };
         assert_eq!(lay(&mut world, "z"), Some(Err("NoChase".to_owned())), "refused, and so paid back");
@@ -760,7 +800,7 @@ mod tests {
         let director = Director::new(&world);
         let enact = |world: &mut World, order: &str, deed: &Deed| {
             let (reply, mut heard) = oneshot::channel();
-            answer(world, &director, &data, Ask::Enact { order: order.to_owned(), deed: Box::new(deed.clone()), by: "Вася".to_owned(), vetted: true, reply });
+            answer(world, &director, &data, Ask::Enact { order: order.to_owned(), deed: Box::new(deed.clone()), by: "Вася".to_owned(), vetted: true, thanks: false, reply });
             heard.try_recv().ok()
         };
         assert_eq!(enact(&mut world, "a", &card), None, "no folder to save into: no answer");
@@ -784,7 +824,7 @@ mod tests {
         let (mut world, card) = dealt();
         let unasked = |world: &mut World, order: &str, deed: &Deed| {
             let (reply, mut heard) = oneshot::channel();
-            answer(world, &director, &data, Ask::Enact { order: order.to_owned(), deed: Box::new(deed.clone()), by: "Вася".to_owned(), vetted: false, reply });
+            answer(world, &director, &data, Ask::Enact { order: order.to_owned(), deed: Box::new(deed.clone()), by: "Вася".to_owned(), vetted: false, thanks: false, reply });
             heard.try_recv().ok()
         };
         let late = Deed { expires_at: world.time - 600.0, ..card.clone() };
@@ -945,5 +985,45 @@ mod tests {
         run(&hub, &asked, &data);
         assert_eq!(on_disk(&data).number, 1);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// What leaves the world has names in it as they are shown at that moment: on an animal, on a card played, in the
+    /// thanks. Whoever hides is nowhere in it, and the light of their rank goes too.
+    #[test]
+    fn whoever_hides_is_in_nothing_the_pages_and_the_video_are_told() {
+        use crate::people::Seen;
+        let path = std::env::temp_dir().join(format!("island-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (asks, _asked) = std::sync::mpsc::channel();
+        let (book, hub) = (crate::pay::Book::open(&path).unwrap(), Hub::new(asks));
+        assert!(book.seen(&Seen { uid: 7, name: "Вася", start: None, writes: true, tz: None, opened: true }).is_some());
+        book.tagged(7, Some("vasya"));
+        let order = crate::pay::Order { id: "a".to_owned(), uid: 7, name: "Вася".to_owned(), power: "rain".to_owned(), kind: None, stars: 500, gift: false, charge: None };
+        assert!(book.make(&order) && book.paid("a", 7, "c", 500).is_some());
+        let letter = hub.faces.look(&book, 7).unwrap();
+        let mut world = World::new(7, 1);
+        let id = world.animals.iter().find(|a| !world.veiled(Land::hex_of(a.at)) && world.aura(a) == [0; 3] && world.may_take(a)).unwrap().id;
+        assert!(world.adopt("tg:7", &letter, id));
+        let tell = |world: &mut World| {
+            let (mut gathered, mut director) = (Gathered::default(), Director::new(world));
+            world.cast(Power::Rain, None, &letter, director.focus()).unwrap();
+            gathered.look(world, &director);
+            let events = std::mem::take(&mut world.events);
+            gathered.hear(world, &events, &mut director, &mut Herald::default());
+            gathered.thank(vec![format!("Спасибо, {letter}! Дождь")]);
+            let stretch = gathered.stretch(1, world, &director, &hub.faces);
+            let all = String::from_utf8(stretch.patch_json.values().chain([&stretch.beat_json]).flatten().copied().collect()).unwrap();
+            let card = stretch.patches.iter().find_map(|(_, patch)| patch.who.get(&id)).unwrap();
+            (all, stretch.beat.plays[0].by.clone(), card.ward.clone(), card.aura)
+        };
+        let (all, by, ward, aura) = tell(&mut world);
+        assert_eq!((by.as_str(), ward.as_str(), aura), ("Меценат Вася @vasya", "Меценат Вася @vasya", crate::faces::light(3)));
+        assert!(all.contains("Спасибо, Меценат Вася @vasya! Дождь"), "{all}");
+        crate::voice::hide(&hub, &book, 7, true).unwrap();
+        world.sky = World::new(7, 1).sky;
+        let (all, by, ward, aura) = tell(&mut world);
+        assert_eq!((by.as_str(), ward.as_str(), aura), ("Аноним", "Аноним", [0; 3]));
+        assert!(!all.contains("Вася") && !all.contains("vasya") && !all.contains(&letter));
+        let _ = std::fs::remove_file(&path);
     }
 }

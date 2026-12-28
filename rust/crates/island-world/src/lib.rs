@@ -18,6 +18,7 @@ mod legacy;
 pub mod lines;
 pub mod lives;
 pub mod opening;
+pub mod people;
 pub mod places;
 pub mod power;
 pub mod saga;
@@ -330,6 +331,9 @@ pub struct World {
     pub title: String,
     #[serde(skip)]
     pub events: Vec<Event>,
+    /// Thanks to say to those who have just paid, taken by whoever runs the world.
+    #[serde(skip)]
+    pub thanks: Vec<String>,
     #[serde(skip)]
     pub(crate) scratch: Scratch,
 }
@@ -379,6 +383,7 @@ impl World {
             openings: opening::Openings::default(),
             title: String::new(),
             events: Vec::new(),
+            thanks: Vec::new(),
             scratch: Scratch::default(),
         };
         let home = land.home_hex();

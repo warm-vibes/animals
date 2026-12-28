@@ -7,7 +7,7 @@
 
 use crate::hub::unix;
 use crate::pay::Book;
-use crate::tg::came_by;
+use crate::link;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -53,7 +53,7 @@ pub enum Step {
 /// How many came that far, and the stars they have paid for powers carried out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Funnel {
-    /// Where they came from: `came_by`'s word, "r" for all friends together, "" for no link at all.
+    /// Where they came from: `link::source`'s word, "r" for all friends together, "" for no link at all.
     pub src: String,
     pub came: u64,
     pub opened: u64,
@@ -79,15 +79,17 @@ impl Book {
     /// came from is the first one, for good.
     pub fn seen(&self, who: &Seen) -> Option<String> {
         let now = unix() as f64;
-        let src = who.start.and_then(came_by).unwrap_or_default();
+        let src = who.start.and_then(link::source).unwrap_or_default();
+        // The friend whose link brought them binds them only as their row is made: later links change nothing.
+        let friend = who.start.and_then(link::read).and_then(|link| link.friend);
         let tz = who.tz.filter(|minutes| (-CLOCK..=CLOCK).contains(minutes));
         self.lightly(|db| {
             db.query_row(
-                "INSERT INTO people (uid, name, first, last, src, writes, tz, opened) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO people (uid, name, first, last, src, writes, tz, opened, by) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, (SELECT uid FROM people WHERE code=?8 AND uid<>?1))
                  ON CONFLICT(uid) DO UPDATE SET name=excluded.name, last=excluded.last, writes=MAX(writes, excluded.writes),
                      tz=COALESCE(excluded.tz, tz), opened=COALESCE(opened, excluded.opened)
                  RETURNING code",
-                params![who.uid, who.name, now, src, who.writes, tz, who.opened.then_some(now)],
+                params![who.uid, who.name, now, src, who.writes, tz, who.opened.then_some(now), friend],
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()
@@ -142,7 +144,7 @@ impl Book {
         (places, all)
     }
 
-    /// The beginning of a link that opens the island, to be followed by where it is met (`came_by`): straight into
+    /// The beginning of a link that opens the island, to be followed by where it is met (`link`): straight into
     /// the Mini App when the bot has one of its own, else into a chat with the bot, whose answer has a button to
     /// it. None until the bot has told Telegram's name for it.
     pub fn door(&self) -> Option<String> {
@@ -159,6 +161,7 @@ pub fn door_of(username: &str, main_app: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tg::came_by;
     use crate::pay::{Order, Paid};
 
     fn book(name: &str) -> (Book, std::path::PathBuf) {

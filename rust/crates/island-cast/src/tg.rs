@@ -24,6 +24,8 @@ pub struct Person {
     pub name: String,
     /// The link they came by just now, as they opened it: the Mini App's `start_param`.
     pub start: Option<String>,
+    /// Their @name, when they have one.
+    pub username: Option<String>,
     /// They let the bot write to them. False is only "not known": Telegram says it when it is so.
     pub writes: bool,
 }
@@ -49,6 +51,12 @@ pub fn came_by(start: &str) -> Option<&str> {
         (word, _) => (1..=24).contains(&from.len()) && word.starts_with(|c: char| c.is_ascii_lowercase()),
     };
     good.then_some(from)
+}
+
+/// The @name in what Telegram tells of somebody.
+#[must_use]
+pub fn username_of(user: &Value) -> Option<String> {
+    user["username"].as_str().and_then(crate::clan::username)
 }
 
 /// A viewer's name out of what Telegram tells of them: the one they gave themselves; if nothing of it can be
@@ -180,7 +188,7 @@ impl Bot {
             return None;
         }
         let user: Value = serde_json::from_str(field("user")?).ok()?;
-        Some(Person { id: user["id"].as_i64()?, name: name_of(&user), start: field("start_param").map(str::to_owned), writes: user["allows_write_to_pm"] == json!(true) })
+        Some(Person { id: user["id"].as_i64()?, name: name_of(&user), username: username_of(&user), start: field("start_param").map(str::to_owned), writes: user["allows_write_to_pm"] == json!(true) })
     }
 }
 
@@ -250,7 +258,7 @@ pub(crate) mod tests {
         let bot = Bot::new("123:abc".to_owned());
         let now = 1_800_000_000;
         let opened = signed_from("123:abc", 10, now, r#"{"id":42,"first_name":"Аня","allows_write_to_pm":true}"#, Some("tv"));
-        assert_eq!(bot.person(&opened, now), Some(Person { id: 42, name: "Аня".to_owned(), start: Some("tv".to_owned()), writes: true }));
+        assert_eq!(bot.person(&opened, now), Some(Person { id: 42, name: "Аня".to_owned(), username: None, start: Some("tv".to_owned()), writes: true }));
         assert_eq!(bot.person(&opened.replace("start_param=tv", "start_param=ch_1"), now), None, "changed after signing");
         assert_eq!(bot.person(&format!("{}&start_param=tv", signed("123:abc", 10, now, VASYA)), now), None, "added after signing");
     }
@@ -261,7 +269,7 @@ pub(crate) mod tests {
     fn only_telegram_can_say_who_a_viewer_is() {
         let bot = Bot::new("123:abc".to_owned());
         let now = 1_800_000_000;
-        assert_eq!(bot.person(&signed("123:abc", 10, now, VASYA), now), Some(Person { id: 42, name: "Вася Пупкин".to_owned(), start: None, writes: false }));
+        assert_eq!(bot.person(&signed("123:abc", 10, now, VASYA), now), Some(Person { id: 42, name: "Вася Пупкин".to_owned(), username: None, start: None, writes: false }));
         assert_eq!(bot.person(&signed("123:other", 10, now, VASYA), now), None, "another bot's signature");
         assert_eq!(bot.person(&signed("123:abc", 86_400, now, VASYA), now).map(|p| p.id), Some(42), "a day old, to the second");
         assert_eq!(bot.person(&signed("123:abc", 86_401, now, VASYA), now), None, "too old");

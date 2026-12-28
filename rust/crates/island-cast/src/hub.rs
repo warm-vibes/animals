@@ -1,6 +1,8 @@
 //! What the parts of the server share: the stretches of the feed just written, the world's state for a page, and
 //! the way to ask the world for something.
 
+use crate::faces::Faces;
+use crate::pay::Book;
 use crate::prices::{price, Prices};
 use crate::wards::Wards;
 use island_core::feed::{Beat, Patch, Said};
@@ -56,10 +58,14 @@ const LOOKERS: usize = 3;
 pub enum Ask {
     /// A paid power, under its order's name. Answered only once the world that carried it out is on the disk, and
     /// asked again under the same name it is not carried out again: an ask left without an answer may be repeated.
-    Cast { order: String, power: Power, kind: Option<Kind>, by: String, reply: oneshot::Sender<Result<(), String>> },
+    Cast { order: String, power: Power, kind: Option<Kind>, by: String, thanks: bool, reply: oneshot::Sender<Result<(), String>> },
     /// Whether this order is the one the world carried out last. Left without an answer when it is and the world
     /// could not be put on the disk.
     Carried { order: String, reply: oneshot::Sender<bool> },
+    /// The letter a viewer is known by, for an animal they took before they had one.
+    Named { uid: i64, name: String },
+    /// Feeds a viewer's own animal: its name, or none when they have none living.
+    Feed { viewer: String, reply: oneshot::Sender<Option<String>> },
     Vote { viewer: String, choice: usize, reply: oneshot::Sender<bool> },
     Cheer { viewer: String, kind: Kind },
     /// A free choice in a round of a bout, for one side or the other: whether it was taken; and with none to make, only what
@@ -83,7 +89,7 @@ pub enum Ask {
     Fits { deed: Box<Deed>, reply: oneshot::Sender<Result<(), String>> },
     /// A paid card, under its order's name: answered and repeated as `Cast` is. One not `vetted` was paid for with no
     /// question asked first, and is carried out only if it may still be paid for.
-    Enact { order: String, deed: Box<Deed>, by: String, vetted: bool, reply: oneshot::Sender<Result<(), String>> },
+    Enact { order: String, deed: Box<Deed>, by: String, vetted: bool, thanks: bool, reply: oneshot::Sender<Result<(), String>> },
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -186,6 +192,10 @@ pub struct Hub {
     pub watching: Mutex<HashMap<String, u64>>,
     /// What became of each viewer's own animal, as the world's thread notes it.
     pub wards: Mutex<Wards>,
+    /// How each viewer is shown just now, by the letter the world knows them by.
+    pub faces: Faces,
+    /// The most generous of the day, as the video names them; empty for nobody.
+    pub hall: RwLock<String>,
     /// The server has been told to stop: the world saves itself and ends its thread.
     pub stop: AtomicBool,
     /// The admins have put the living deck away: no page shows it, so no card may be held to have been seen,
@@ -219,6 +229,8 @@ impl Hub {
             looking: Mutex::new(HashMap::new()),
             watching: Mutex::new(HashMap::new()),
             wards: Mutex::new(Wards::default()),
+            faces: Faces::default(),
+            hall: RwLock::default(),
             stop: AtomicBool::new(false),
             deck_off: AtomicBool::new(false),
         }
@@ -226,6 +238,15 @@ impl Hub {
 
     pub fn send(&self, ask: Ask) -> bool {
         self.ask.lock().is_ok_and(|sender| sender.send(ask).is_ok())
+    }
+
+    /// Takes up from the book who gave the most today.
+    pub fn praise(&self, book: &Book) {
+        let first = &book.hall()["today"][0];
+        let line = first["name"].as_str().map(|name| format!("Герой дня: {} {name}, {} ⭐", crate::clan::rank_name(first["status"].as_u64().unwrap_or(0) as u8), first["stars"]).replace("  ", " "));
+        if let Ok(mut hall) = self.hall.write() {
+            *hall = line.unwrap_or_default();
+        }
     }
 
     #[must_use]
