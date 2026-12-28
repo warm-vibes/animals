@@ -162,7 +162,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sea-whole-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("web/assets")).unwrap();
-        for name in ["app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js"] {
+        for name in ["silt.js", "grove.js", "living.js", "app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js", "skins.js"] {
             std::fs::write(folder.join("web/assets").join(name), name).unwrap();
         }
         std::fs::write(folder.join("web/index.html"), "{assets}/app.js {dev}").unwrap();
@@ -225,6 +225,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1100)).await;
             let gift: Value = ask("cast", json!({"init": "dev:key:1", "power": "huge"})).await.unwrap().json().await.unwrap();
             assert_eq!(gift["ok"], json!(true), "{gift}");
+            // A living card of the world's, had by an admin for nothing, from the page to the sea and back.
+            assert_eq!(ask("cast", json!({"init": "dev:key:2", "card": "c999999", "strength": 2})).await.unwrap().status(), 409, "no such card");
             for line in &mut lines {
                 let until = Instant::now() + Duration::from_secs(8);
                 let mut seen = false;

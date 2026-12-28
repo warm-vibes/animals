@@ -15,7 +15,7 @@
 use crate::clan;
 use crate::gate::{Gate, Person, Refusal};
 use crate::hub::{Ask, Hub, unix};
-use crate::pay::{Book, Order, why};
+use crate::pay::{Book, DEED, Order, why};
 use crate::tg::Bot;
 use axum::{Json, Router};
 use axum::body::Bytes;
@@ -30,7 +30,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use sea_world::power::{Power, Target};
+use sea_world::deed::Deed;
+use sea_world::power::{Power, Refused, Target};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -40,7 +41,7 @@ const FOR_EVER: &str = "public, max-age=31536000, immutable";
 /// Unpaid invoices a player may hold at once.
 const BILLS: u32 = 20;
 const ASLEEP: &str = "Вода задремала, попробуй через минуту";
-const PAGE: [&str; 11] = ["app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js"];
+const PAGE: [&str; 15] = ["silt.js", "grove.js", "living.js", "app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js", "skins.js"];
 
 /// A file as it is and as it is sent: packed once.
 pub struct File {
@@ -193,24 +194,59 @@ async fn aside<T: Send + 'static>(app: &Arc<App>, ask: impl FnOnce(&Book) -> T +
     tokio::task::spawn_blocking(move || ask(&book)).await.ok()
 }
 
-/// Sells a power, or takes it as a gift of whoever may give. The price, the power and whose it is are written
-/// into the order before the invoice is made, and are what is carried out.
-async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
-    let Some(power) = body["power"].as_str().and_then(Power::of) else { return say(StatusCode::BAD_REQUEST, "Такой силы нет") };
-    let target = Target { who: person.id, n: body["n"].as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0) };
+/// Asks the sea, and waits for it a little: none when it says nothing.
+async fn asked<T>(app: &Arc<App>, ask: impl FnOnce(oneshot::Sender<T>) -> Ask) -> Option<T> {
     let (reply, answer) = oneshot::channel();
-    app.hub.send(Ask::Fits { power, target, reply });
-    match tokio::time::timeout(Duration::from_secs(3), answer).await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(refused))) => return say(StatusCode::CONFLICT, refused.words()),
-        _ => return say(StatusCode::SERVICE_UNAVAILABLE, ASLEEP),
+    app.hub.send(ask(reply));
+    tokio::time::timeout(Duration::from_secs(3), answer).await.ok()?.ok()
+}
+
+/// Something that may be sold just now: as the order keeps it, as the invoice says it, and whether it may be had
+/// for one of a player's free acts.
+struct Ware {
+    power: String,
+    deed: Option<Deed>,
+    stars: u32,
+    label: String,
+    note: String,
+    free: bool,
+    target: Target,
+}
+
+/// What a page asks for, once the sea has said that it can be done now: a power, a living card so strong, or a stake.
+async fn ware(app: &Arc<App>, who: i64, body: &Value) -> Result<Ware, Response> {
+    let no = |refused: Option<Refused>| refused.map_or_else(|| say(StatusCode::SERVICE_UNAVAILABLE, ASLEEP), |refused| say(StatusCode::CONFLICT, refused.words()));
+    if let Some(id) = body["card"].as_str().filter(|id| id.len() < 24) {
+        let few = |key: &str| body[key].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
+        let (id, strength, stars) = (id.to_owned(), u8::try_from(few("strength")).unwrap_or(0), few("stars"));
+        let deed = match asked(app, |reply| Ask::Card { id, who, strength, stars, reply }).await {
+            Some(Ok(deed)) => deed,
+            refused => return Err(no(refused.and_then(Result::err))),
+        };
+        let note = if deed.side.is_some() { "Ставка в споре. Больше звёзд: сбудется большое. Меньше: эта сторона получит малое".to_owned() } else { format!("{}. {}", deed.reason, deed.note()) };
+        return Ok(Ware { power: DEED.to_owned(), stars: deed.stars(), label: deed.name.chars().take(32).collect(), note: note.chars().take(250).collect(), free: deed.own && deed.strength == 1, deed: Some(deed), target: Target { who, n: 0 } });
     }
+    let Some(power) = body["power"].as_str().and_then(Power::of) else { return Err(say(StatusCode::BAD_REQUEST, "Такой силы нет")) };
+    let target = Target { who, n: body["n"].as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0) };
+    match asked(app, |reply| Ask::Fits { power, target, reply }).await {
+        Some(Ok(())) => {}
+        refused => return Err(no(refused.and_then(Result::err))),
+    }
+    let (_, note, hope) = power.words();
+    Ok(Ware { power: power.id().to_owned(), deed: None, stars: power.price(target), label: power.title(target), note: format!("{note}. {hope}"), free: power.own() && !matches!(power, Power::Return | Power::Skin), target })
+}
+
+/// Sells a power or a card, or takes it as a gift of whoever may give. The price, what it does and whose it is are
+/// written into the order before the invoice is made, and are what is carried out.
+async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
+    let Ware { power, deed, stars, label, note, free, target } = match ware(app, person.id, body).await {
+        Ok(ware) => ware,
+        Err(said) => return said,
+    };
     let mut gift = person.dev || person.admin && body["gift"] == json!(true);
     // What only helps oneself may be had for nothing now and then; what turns the water over is paid for.
-    if !gift && power.own() && !matches!(power, Power::Return | Power::Skin) && body["gift"] == json!(true) {
-        let (reply, answer) = oneshot::channel();
-        app.hub.send(Ask::Spend { who: person.id, reply });
-        if !matches!(tokio::time::timeout(Duration::from_secs(3), answer).await, Ok(Ok(true))) {
+    if !gift && free && body["gift"] == json!(true) {
+        if asked(app, |reply| Ask::Spend { who: person.id, reply }).await != Some(true) {
             return say(StatusCode::CONFLICT, "Подарки кончились: новый даёт каждая вторая ступень и четыре минуты жизни");
         }
         gift = true;
@@ -219,9 +255,9 @@ async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
     if !gift && !own && app.bot.off() {
         return say(StatusCode::CONFLICT, "Пока здесь ничего не продаётся");
     }
-    let (uid, stars) = (person.id, power.price(target));
-    let id = hex::encode(&Sha256::digest(format!("{uid}{}{:?}{}", unix(), std::time::Instant::now(), power.id()))[..8]);
-    let order = Order { id: id.clone(), uid, name: person.name, username: person.username, power: power.id().to_owned(), target: Some(target), stars, gift, charge: None };
+    let uid = person.id;
+    let id = hex::encode(&Sha256::digest(format!("{uid}{}{:?}{power}", unix(), std::time::Instant::now()))[..8]);
+    let order = Order { id: id.clone(), uid, name: person.name, username: person.username, power, target: Some(target), deed, stars, gift, charge: None };
     if own {
         return match aside(app, move |book| book.spend(&order)).await.flatten() {
             Some(true) => done(json!({"ok": true, "order": id, "balance": true})),
@@ -241,8 +277,7 @@ async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
         Some(false) => return say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов. Попробуй через полчаса"),
         None => return say(StatusCode::SERVICE_UNAVAILABLE, ASLEEP),
     }
-    let ((_, note, hope), label) = (power.words(), power.title(target));
-    let invoice = json!({"title": label, "description": format!("{note}. {hope}"), "payload": id, "currency": "XTR", "prices": [{"label": label, "amount": stars}]});
+    let invoice = json!({"title": label, "description": note, "payload": id, "currency": "XTR", "prices": [{"label": label, "amount": stars}]});
     match app.bot.call("createInvoiceLink", invoice, 20).await {
         Ok(Value::String(link)) => done(json!({"ok": true, "order": id, "link": link})),
         refused => {

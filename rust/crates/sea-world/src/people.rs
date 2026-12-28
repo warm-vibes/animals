@@ -76,7 +76,7 @@ impl Sea {
         if was == name {
             return;
         }
-        let said = self.news.iter_mut().map(|(_, text)| text).chain([&mut self.wonder.1, &mut self.patron]).chain(self.mods.iter_mut().map(|m| &mut m.by)).chain(self.top.iter_mut().map(|r| &mut r.name)).chain(self.heights.words_mut());
+        let said = self.news.iter_mut().map(|(_, text)| text).chain([&mut self.wonder.1, &mut self.patron]).chain(self.mods.iter_mut().map(|m| &mut m.by)).chain(self.top.iter_mut().map(|r| &mut r.name)).chain(self.heights.words_mut()).chain(self.deck.said());
         said.for_each(|text| renamed(text, &was, name));
         self.done.iter_mut().filter(|d| d.who == who).for_each(|d| name.clone_into(&mut d.name));
         if self.best.who == who {

@@ -4,6 +4,7 @@
 
 use crate::rise;
 use crate::sea::{Creature, Crumb, Grid, Seen};
+use crate::silt::Silt;
 use crate::space::{Bay, Luck, V, v};
 
 /// What it senses, each about from 0 to 1: always 1, hunger, pain, a threat's nearness, prey's, kin's, its parent or
@@ -51,11 +52,11 @@ pub struct Will {
 #[must_use]
 pub fn eats(a: &Seen, b: &Seen, wild: bool) -> bool {
     let (big, small) = (f32::from(a.cells) * a.big, f32::from(b.cells) * b.big);
-    // What would hurt more than it feeds is let be, and so is what is seldom met: a hunter looks for the shapes it knows.
+    // What would hurt more than it feeds is let be.
     let sharp = b.thorn * 5.0 > a.life && !wild;
     // The lord of the reef is let be by whoever is smaller.
     let lord = b.rung >= rise::LORD && big < small * 1.2;
-    a.bite > 0.0 && !sharp && (wild || !lord) && (wild || !b.rare) && !b.safe && (wild && b.cells > 1 && a.id != b.id || !a.kin(b)) && b.cells > 0 && (wild || small <= big * 1.3 && small * 3.0 >= big)
+    a.bite > 0.0 && !sharp && (wild || !lord) && !b.safe && (wild && b.cells > 1 && a.id != b.id || !a.kin(b)) && b.cells > 0 && (wild || small <= big * 1.3 && small * 3.0 >= big)
 }
 
 /// The nearest crumb in sight.
@@ -80,6 +81,7 @@ pub struct Around<'a> {
     pub crumbs: &'a [Option<Crumb>],
     pub larder: &'a Grid,
     pub bay: &'a Bay,
+    pub silt: &'a Silt,
     pub light: f32,
     pub wild: bool,
 }
@@ -118,7 +120,8 @@ pub fn will(me: &Creature, n: usize, sea: &Around, luck: &mut Luck) -> Will {
             }
         }
         // One that is blinded has nobody to hunt, and while all hunt nobody rests.
-        if me.blind == 0 && (me.rest == 0 || sea.wild) && (sea.wild || !it.spared && (it.hunter == 0 || it.hunter == own.id)) && eats(own, it, sea.wild) {
+        // A hunter looks for the shapes it knows: what it seldom meets it finds only from near.
+        if me.blind == 0 && far < sight * it.image && (me.rest == 0 || sea.wild) && (sea.wild || !it.spared && (it.hunter == 0 || it.hunter == own.id)) && eats(own, it, sea.wild) {
             let worth = far * (1.3 - 0.6 * it.hurt);
             if worth < prey.0 {
                 prey = (worth, Some(it));
@@ -164,6 +167,17 @@ pub fn will(me: &Creature, n: usize, sea: &Around, luck: &mut Luck) -> Will {
         go = go + (c.at - at).unit() * (astray * wants[3].max(0.0));
     }
     go = go + v(0.0, wants[4] * 0.5 - if at.y > sea.bay.deep * 0.9 { 0.5 } else { 0.0 }, 0.0);
+    // One of the bottom goes where that is rich, the more the hungrier it is, and stays low over it.
+    let (bed, mut haste) = (me.genes.bed, 1.0);
+    if bed > 0.15 && me.rung == 0 {
+        let (to, under) = (sea.silt.richer(at), sea.silt.under(at));
+        let drawn = bed * (0.5 + senses[1]);
+        go = go + to.unit() * (drawn * (to.len() * 3.0).min(1.0)) + v(0.0, if at.y > 5.0 { -0.9 } else { 0.1 } * bed, 0.0);
+        // Where it is good it takes its time.
+        if under > 0.6 && at.y < 8.0 {
+            haste = 1.0 - 0.6 * bed;
+        }
+    }
     if at.x.hypot(at.z) > sea.bay.wide - 10.0 {
         go = go + v(-at.x, 0.0, -at.z).unit() * 1.5;
     }
@@ -172,7 +186,7 @@ pub fn will(me: &Creature, n: usize, sea: &Around, luck: &mut Luck) -> Will {
     // One that would stand its ground bites back.
     let fights = foe.1.filter(|it| wants[2] < -0.1 && own.bite > 0.0 && it.at.far(at) < own.reach + it.reach + 6.0);
     let effort = if hunts.is_some() || flees.is_some() || sea.wild { 1.0 } else { 0.55f32.mul_add(wants[5], 0.5).clamp(0.0, 1.0) };
-    Will { want: go.unit() * effort, prey: hunts.or(fights).map_or(0, |it| it.id), foe: flees.map_or(0, |it| it.id), kin: kin.min(20.0) as u8 }
+    Will { want: go.unit() * if prey.1.is_some() || flees.is_some() { effort } else { effort * haste }, prey: hunts.or(fights).map_or(0, |it| it.id), foe: flees.map_or(0, |it| it.id), kin: kin.min(20.0) as u8 }
 }
 
 /// What a creature is seen to do most, once it has lived long enough for it to show.

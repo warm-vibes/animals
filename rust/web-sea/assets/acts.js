@@ -1,5 +1,6 @@
 // The acts paid for in stars, and free for an admin: the island's fanned hand. The card in the middle is the one the
 // button pays for, and under the hand stands what will happen, and to whom.
+import * as living from './living.js'
 import { ART, card, el, enliven, RARE, rarity, write } from './cards.js'
 
 const $ = id => document.getElementById(id), { max, min, abs, round } = Math
@@ -25,30 +26,33 @@ function fan() {
 }
 $('hand').addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(fan) }, { passive: true })
 $('hand').addEventListener('wheel', e => { if (abs(e.deltaY) > abs(e.deltaX)) $('hand').scrollLeft += e.deltaY }, { passive: true })
-addEventListener('resize', () => { if (isOpen()) lay() })
+addEventListener('resize', () => { if (isOpen() && more()) lay() })
 function say() {
   const it = chosen(); shown(it); $('pay').disabled = $('free').disabled = !it || busy; if (!it) return
   $('actRank').textContent = `${it.label} · ${RARE[rarity(it.stars)].toLowerCase()}`; $('actNote').textContent = `${it.note}. ${it.hope}.`
   write($('payVerb'), busy ? 'Ждём' : it.own ? 'Взять' : 'Устроить', { size: 2 }); write($('payPrice'), `${it.stars}*`, { colour: 'gold', size: 2 }); const some = it.own && it.id !== 'return' ? gifts : 0; $('free').hidden = !admin && !some; $('free').textContent = admin ? 'Даром' : `Подарок · ${some}`
 }
-function open(which, id) { if (!menu.length) return; own = which; if (id) LAST[own] = id; $('tray').classList.add('on'); $('tray').classList.toggle('all', !own); $('veil').classList.add('on'); $('tabOwn').setAttribute('aria-pressed', own); $('tabAll').setAttribute('aria-pressed', !own); lay(); sound('deal') }
+/** Opens the hand: on its living cards, or on the fixed ones when one of them is asked for by name or no other lies there. */
+function open(which, id, live) { if (!menu.length) return; own = which; const more = id ? !live : live === undefined ? !living.many(own) && !living.many(!own) : !live; if (id && !live) LAST[own] = id; living.away(); $('tray').classList.toggle('more', more); $('more').textContent = more ? 'Живые карты' : 'Ещё силы'; $('tray').classList.add('on'); $('tray').classList.toggle('all', !own); $('veil').classList.add('on'); $('tabOwn').setAttribute('aria-pressed', own); $('tabAll').setAttribute('aria-pressed', !own); if (more) lay(); else living.turn(own, live && id); sound('deal') }
 export function shut() { if (!isOpen()) return; $('tray').classList.remove('on'); $('veil').classList.remove('on'); enliven(null) }
-$('tabOwn').onclick = () => open(true); $('tabAll').onclick = () => open(false); $('trayShut').onclick = $('veil').onclick = shut
+const more = () => $('tray').classList.contains('more')
+$('tabOwn').onclick = () => open(true, null, !more()); $('tabAll').onclick = () => open(false, null, !more()); $('more').onclick = () => open(own, null, more()); $('trayShut').onclick = $('veil').onclick = shut
 addEventListener('keydown', e => { if (e.key === 'Escape') shut() })
 
 async function post(what, body) {
   try { const r = await fetch(`api/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init: ask(), ...body }) }); return await r.json().catch(() => ({ error: 'Вода не ответила' })) } catch { return { error: 'Нет связи' } }
 }
 /** Waits for the sea to do what was paid for; says so if the stars came back. */
-async function settle(id, what, paid) { for (let n = 0; n < 20; n++) { await new Promise(then => setTimeout(then, 1100 + n * 250)); const r = await post('order', { id }); if (r.state === 'done') return did(what, paid, (menu.find(it => it.id === what) || {}).label); if (r.state === 'back') return note(`Не вышло: ${r.why}. Звёзды возвращаются`) } }
-async function press(how) {
+async function settle(id, what, paid, label) { for (let n = 0; n < 20; n++) { await new Promise(then => setTimeout(then, 1100 + n * 250)); const r = await post('order', { id }); if (r.state === 'done') return did(what, paid, label); if (r.state === 'back') return note(`Не вышло: ${r.why}. Звёзды возвращаются`) } }
+async function press(how) { const it = chosen(); if (!it || busy) return; busy = true; say(); await sell({ power: it.id }, how, it.label, it.id); busy = false; say() }
+/** Sells one thing, a power or a living card: for stars, out of the balance, or for nothing. */
+async function sell(what, how, label, id = '') {
   const gift = how === true, balance = how === 'balance'
-  const it = chosen(); if (!it || busy) return
   if (!gift && !balance && !admin && !tg) return door()
-  busy = true; say(); buzz('medium'); const r = await post('cast', { power: it.id, gift, balance }); busy = false; say()
+  buzz('medium'); const r = await post('cast', { ...what, gift, balance })
   if (r.error) return note(r.error)
-  if (r.link) { if (!tg || !tg.openInvoice) return note('Обнови Telegram, чтобы платить звёздами'); tg.openInvoice(r.link, how => { if (how === 'paid') { shut(); note(`${it.label}: сейчас случится`); settle(r.order, it.id, true) } }); return }
-  shut(); settle(r.order, it.id)
+  if (r.link) { if (!tg || !tg.openInvoice) return note('Обнови Telegram, чтобы платить звёздами'); tg.openInvoice(r.link, how => { if (how === 'paid') { shut(); note(`${label}: сейчас случится`); settle(r.order, id, true, label) } }); return }
+  shut(); settle(r.order, id, false, label)
 }
 $('pay').onclick = () => press(false); $('free').onclick = () => press(true)
 
@@ -59,14 +63,14 @@ export function goes(mods) {
 }
 let gifts = 0
 /** How many free acts wait: shown on the button that opens the hand. */
-export function given(n) { if (n === gifts) return; if (n > gifts) $('acts').classList.add('gift'); gifts = n; $('acts').dataset.gifts = n || ''; if (isOpen()) say() }
+export function given(n) { if (n === gifts) return; if (n > gifts) $('acts').classList.add('gift'); gifts = n; $('acts').dataset.gifts = n || ''; living.given(n); if (isOpen() && more()) say() }
 /** Not sold for now: measured, it was not worth its price. */
 const OFF = ['return']
-export function begin(how) { ({ menu, ask, did, shown, admin, buzz, sound, tg, note, door } = how); menu = menu.filter(it => it.id !== 'skin' && (admin || !OFF.includes(it.id))); $('acts').hidden = !menu.length; write($('acts').querySelector('canvas'), 'Силы', { size: 2 }); $('acts').onclick = () => open(true) }
+export function begin(how) { ({ menu, ask, did, shown, admin, buzz, sound, tg, note, door } = how); menu = menu.filter(it => it.id !== 'skin' && (admin || !OFF.includes(it.id))); $('acts').hidden = !menu.length; write($('acts').querySelector('canvas'), 'Силы', { size: 2 }); $('acts').onclick = () => open(living.many(true) || !living.many(false)); living.begin({ sell, admin, shown, open: id => open(true, id, true), tap: () => { buzz('light'); sound('tick') } }) }
 /** Opens an act by its name, as when the page itself offers it. */
 export const offer = id => { const it = menu.find(one => one.id === id); if (it) open(it.own, id) }
 /** The hand as it was left; and the card in its middle, bought another way. */
 export const shop = () => open(own)
-export const buy = how => press(how)
+export const buy = how => more() ? press(how) : living.buy(how)
 /** What an act costs; nothing when it is not sold here. */
 export const price = id => { const it = menu.find(one => one.id === id); return it ? it.stars : 0 }

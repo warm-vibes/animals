@@ -4,6 +4,9 @@
 import { Stage } from './gl.js'
 import { Body, hue, mix } from './body.js'
 import * as acts from './acts.js'
+import * as living from './living.js'
+import { grove } from './grove.js'
+import * as silt from './silt.js'
 import * as self from './self.js'
 import * as people from './people.js'
 import { told as edited } from './editor.js'
@@ -110,7 +113,7 @@ function dive() {
     if (m.lab) self.told(m.lab)
     if (m.edit) edited(m.edit, me)
     if (m.tree) { tree = m.tree; if (!$('sheet').hidden && $('sheet').dataset.of === 'kin' && document.activeElement.tagName !== 'INPUT') family() }
-    if (m.world) { world = m.world; stage.top = world.deep + 4; tell() }
+    if (m.world) { if (!m.world.tree && world) m.world.tree = world.tree; world = m.world; living.sea(world); silt.told(world.silt); stage.top = world.deep + 4; tell() }
     if (m.over) { over = true; me = null; own.id = 0; invite() }
   }
   line.onclose = () => { lag = null; $('wait').hidden = false; $('wait').classList.remove('off'); $('waitText').textContent = 'Связь прервалась. Ныряем снова…'; setTimeout(dive, min(8000, 700 * 2 ** tries++)) }
@@ -136,7 +139,7 @@ function mine(now) {
   $('fill').style.transform = `scaleX(${me.next ? min(1, me.eaten / me.goal) : 1})`; $('fill').parentNode.classList.toggle('full', !me.next || left < 3)
   $('dash').style.visibility = me.rung < 3 ? 'hidden' : ''; if (was && was.id && me.rung > was.rung) { self.rise(me); if (me.rung === 3) { const d = $('dash'); d.classList.remove('born'); void d.offsetWidth; d.classList.add('born') } }
   if (self.open() && me.danger && me.danger[1]) { self.shut(); note('За тобой гонятся!') }
-  acts.given(me.gifts || 0); foodIds = new Set(me.food_ids); fearIds = new Set(me.fear_ids)
+  living.told(me.cards, !!L); acts.given(me.gifts || 0); foodIds = new Set(me.food_ids); fearIds = new Set(me.fear_ids)
   const deed = me.deed; $('deed').hidden = !deed || deed[1] >= deed[2]; if (deed) $('deed').textContent = `Дело: ${deed[0].toLowerCase()}${deed[2] > 1 ? ` · ${deed[1]} из ${deed[2]}` : ''}`
   $('life').style.transform = `scaleX(${me.life})`; $('life').parentNode.classList.toggle('low', me.life < .4)
 
@@ -168,12 +171,14 @@ function marvel(text) {
   box.hidden = true; void box.offsetWidth; box.hidden = false; clearTimeout(marvel.t); marvel.t = setTimeout(() => { box.hidden = true }, 6500); sound('grow')
   if (own.at) for (let n = 0; n < 5; n++) setTimeout(() => own.at && spray(plus(own.at, [random() - .5, random() * .6, random() - .5], 12), 16, hue(random() * 256, .9, .65), { speed: 6, size: .24, life: 1.6 }), n * 220)
 }
+/** The way to the tree of the wild, and the tree. */
+function wild() { const b = el('button', 's-switch', 'Древо: кто от кого'); b.onclick = () => { $('sheet').dataset.of = 'tree'; $('sheet').hidden = false; $('sheet').replaceChildren(...grove(world && world.tree, world && world.fate, () => { $('sheet').hidden = true })); $('sheet').scrollTop = 0 }; return b }
 /** How the water stands, and what it needs to open further. */
 function bay() {
   const box = $('sheet'), n = world.next, row = (name, now, all, words) => { const r = el('div', 's-row'), bar = el('div', 's-pips'), i = el('i'); i.style.transform = `scaleX(${min(1, now / all)})`; bar.append(i); r.append(el('span', '', name), el('b', '', words), bar); return r }
   box.dataset.of = 'bay'; box.hidden = false
   const shut = el('button', 's-shut', '×'); shut.setAttribute('aria-label', 'Закрыть'); shut.onclick = () => { box.hidden = true }
-  box.replaceChildren(shut, el('h2', '', world.bay), el('p', '', n ? `Когда жизни станет достаточно, откроется новая вода, ${n.name.toLowerCase()}: шире, глубже, тела крупнее.` : 'Вода открыта до самых глубин.'), ...(n ? [row('Кислород', world.oxygen, n.oxygen, `${(world.oxygen * 100).toFixed(1)} из ${round(n.oxygen * 100)}%`), row('Живых клеток', world.mass, n.mass, `${world.mass} из ${n.mass}`), row('Способов жить', world.ways.length, n.ways, `${world.ways.length} из ${n.ways}`)] : []), el('p', 's-dim', `Живут за счёт: ${world.ways.join(', ') || 'пока ничего'}. Кислород выделяют зелёные.`))
+  box.replaceChildren(shut, el('h2', '', world.bay), el('p', '', n ? `Когда жизни станет достаточно, откроется новая вода, ${n.name.toLowerCase()}: шире, глубже, тела крупнее.` : 'Вода открыта до самых глубин.'), ...(n ? [row('Кислород', world.oxygen, n.oxygen, `${(world.oxygen * 100).toFixed(1)} из ${round(n.oxygen * 100)}%`), row('Живых клеток', world.mass, n.mass, `${world.mass} из ${n.mass}`), row('Способов жить', world.ways.length, n.ways, `${world.ways.length} из ${n.ways}`)] : []), wild(), el('p', 's-dim', `Живут за счёт: ${world.ways.join(', ') || 'пока ничего'}. Кислород выделяют зелёные.`))
 }
 /** The end of one body, and the two ways on from it. */
 function dead() {
@@ -197,7 +202,7 @@ function family() {
   const name = el('form', 's-name'), input = el('input'), save = el('button', '', 'Назвать'); input.value = me ? me.nick : ''; input.maxLength = 14; input.setAttribute('aria-label', 'Имя существа'); name.append(input, save); name.onsubmit = e => { e.preventDefault(); if (input.value.trim()) { say({ name: input.value }); input.blur(); setTimeout(() => say({ tree: 1 }), 2300) } }
   const top = el('ol', 's-top10'); top.append(...(world && world.top || []).map(t => { const li = el('li', me && t.name === me.name && t.name !== 'Аноним' ? 'me' : ''); li.append(people.named(t.name, t.status), el('span', '', `${t.cells} ${plural(t.cells, 'клетка', 'клетки', 'клеток')} · в воде ${t.alive} · съел ${t.kills}`)); return li }))
   const letters = el('button', 's-switch', tree && tree.quiet ? 'Письма о роде: выключены' : 'Письма о роде: включены'); letters.onclick = () => { say({ quiet: !tree.quiet }); tree.quiet = !tree.quiet; family() }
-  box.replaceChildren(shut, el('h2', '', 'Твой род'), people.doors(you && !you.guest ? me : null), ...(me ? [name] : []), list, ...(world && world.top && world.top.length ? [el('h2', '', 'Крупнейшие роды'), top] : []), ...(tg && tree ? [letters] : []), ...(earned ? [el('p', 's-dim', `Продано за звёзды: ${earned[1]} на ${earned[0]}★. Видят только админы.`)] : [])); if (at) box.scrollTop = at
+  box.replaceChildren(shut, el('h2', '', 'Твой род'), people.doors(you && !you.guest ? me : null), ...(world && world.tree ? [wild()] : []), ...(me ? [name] : []), list, ...(world && world.top && world.top.length ? [el('h2', '', 'Крупнейшие роды'), top] : []), ...(tg && tree ? [letters] : []), ...(earned ? [el('p', 's-dim', `Продано за звёзды: ${earned[1]} на ${earned[0]}★. Видят только админы.`)] : [])); if (at) box.scrollTop = at
 }
 $('kin').onclick = () => { family(); say({ tree: 1 }) }; write($('kin').firstChild, 'Род', { size: 1.5 })
 $('self').onclick = () => { if (me) { acts.shut(); self.press(me) } }
@@ -323,15 +328,15 @@ function helm() {
 // the water, the goal at the foot down to its two lines and the cards to their question, and all at once by the eye, until it is touched again.
 let bare = kept('sea-bare') === '1'
 function bared() { document.body.classList.toggle('bare', bare); const b = $('bare'); b.setAttribute('aria-pressed', !bare); b.setAttribute('aria-label', bare ? 'Показать подсказки и цели' : 'Скрыть подсказки и цели') }
-$('bare').onclick = () => { bare = !bare; keep('sea-bare', bare ? 1 : 0); bared() }; bared()
+$('bare').onclick = () => { bare = !bare; keep('sea-bare', bare ? 1 : 0); if (bare) living.away(); bared() }; bared()
 $('want').classList.toggle('folded', kept('sea-fold') === '1')
 let press = null
 document.addEventListener('pointerdown', e => { press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), on: e.target } }, true)
 document.addEventListener('pointerup', e => {
-  const p = press; press = null; if (!p || bare || p.id !== e.pointerId || performance.now() - p.at > 300 || hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.on.closest('button, a, .s-sheet, .s-tray, .s-editor')) return
-  for (const id of ['wonder', 'rise', 'note', 'hint', 'tale', 'show', 'pickTitle', 'want']) {
+  const p = press; press = null; if (p && p.id === e.pointerId && performance.now() - p.at < 300 && hypot(e.clientX - p.x, e.clientY - p.y) < 12 && !p.on.closest('#offer') && living.away()) return; if (!p || bare || p.id !== e.pointerId || performance.now() - p.at > 300 || hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.on.closest('button, a, .s-sheet, .s-tray, .s-editor')) return
+  for (const id of ['wonder', 'rise', 'note', 'hint', 'doom', 'tale', 'show', 'pickTitle', 'want']) {
     const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || up.active() && (id === 'want' || id === 'pickTitle') || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
-    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'tale') box.dataset.off = box.dataset.of; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
+    if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'doom' || id === 'tale') box.dataset.off = box.dataset.of; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
     return
   }
 }, true)
@@ -627,7 +632,7 @@ function frame(now) {
     if (c.marks & 8 && random() < .2) spray(c.shown, 1, [.6, 1, .3], { speed: 1.5, rise: 1.5 })
     if (!b.is.cells.length) stage.spark(...b.nodes[1].p, -3.2, ...b.tint, .3 + .08 * sin(time * 4))
   }
-  stage.ghost = 0; if (L) { if (!self.open()) isle.draw(stage, time, view.back); land.air(stage, dt, time); land.tale(stage, time); land.stones(stage); for (const c of crumbs.values()) land.fruit(stage, c.at, .36) } else sand(time, sight)
+  stage.ghost = 0; if (L) { if (!self.open()) isle.draw(stage, time, view.back); land.air(stage, dt, time); land.tale(stage, time); land.stones(stage); for (const c of crumbs.values()) land.fruit(stage, c.at, .36) } else { sand(time, sight); silt.draw(stage, time, sight, world ? world.wide : 80, view.back) }
   if (!L) for (const c of crumbs.values()) { const d = far(c.at, e); if (d > fogged) continue; const w = sin(time * 1.6 + c.n) * .16, beat = .85 + .15 * sin(time * 3 + c.n * 1.7), y = c.at[1] + w; if (c.worth > 1) { stage.spark(c.at[0], y, c.at[2], .58, 1, .5, .38, beat, .8); stage.spark(c.at[0], y, c.at[2], -1.5, 1, .4, .3, .22) } else { stage.spark(c.at[0], y, c.at[2], max(.3, d * .0085), 1, .88, .42, beat, .8); stage.spark(c.at[0], y, c.at[2], -1.15, .95, .85, .4, .2) } }
   // Smoke and sparks over the vents.
   if (!L) for (const [n, [x, z]] of (world && world.vents || []).entries()) { if (hypot(x - e[0], z - e[2]) > fogged) continue

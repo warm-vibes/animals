@@ -3,6 +3,7 @@
 
 use axum::body::Bytes;
 use axum::extract::ws::Utf8Bytes;
+use sea_world::deed::Deed;
 use sea_world::people::{Fed, News};
 use sea_world::power::{Done, Power, Refused, Target};
 use sea_world::wire::AREAS;
@@ -34,6 +35,12 @@ pub enum Ask {
     Cast { order: String, power: Power, target: Target, by: String, thanks: bool, reply: oneshot::Sender<Result<Done, Refused>> },
     /// Whether it could be carried out just now.
     Fits { power: Power, target: Target, reply: oneshot::Sender<Result<(), Refused>> },
+    /// The deed of a living card, for one about to buy it so strong, or of a stake of so many stars.
+    Card { id: String, who: i64, strength: u8, stars: u32, reply: oneshot::Sender<Result<Deed, Refused>> },
+    /// Whether a deed written into an order may still be paid for.
+    Payable { deed: Deed, reply: oneshot::Sender<Result<(), Refused>> },
+    /// A living card's deed to be carried out once, as `Cast` is.
+    Carry { order: String, deed: Deed, by: String, thanks: bool, reply: oneshot::Sender<Result<Done, Refused>> },
     /// Takes one of a player's free acts.
     Spend { who: i64, reply: oneshot::Sender<bool> },
     /// What a player may do with their body: those they had, those chance shows, and how long until the next.

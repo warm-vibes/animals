@@ -29,6 +29,7 @@ pub enum Form {
 }
 
 impl Form {
+    pub const ALL: [Self; 8] = [Self::Worm, Self::Star, Self::Bell, Self::Ray, Self::Spiny, Self::Jaws, Self::Fry, Self::Lump];
     pub const FOUNDERS: [Self; 7] = [Self::Worm, Self::Star, Self::Bell, Self::Ray, Self::Spiny, Self::Jaws, Self::Fry];
 }
 
@@ -56,10 +57,16 @@ pub fn measure(genes: &Genes, cells: &[Cell]) -> Shape {
 /// Which silhouette a body has.
 #[must_use]
 pub fn form(genes: &Genes, cells: &[Cell]) -> Form {
+    told(genes, cells).0
+}
+
+/// The same, and how much longer than wide it is.
+#[must_use]
+pub fn told(genes: &Genes, cells: &[Cell]) -> (Form, f32) {
     let shape = measure(genes, cells);
     let share = |kind: Kind| cells.iter().filter(|c| c.kind == kind).map(|c| c.r * c.r).sum::<f32>() / cells.iter().map(|c| c.r * c.r).sum::<f32>().max(0.01);
     let ring = genes.parts.iter().skip(1).filter(|p| p.on == 0 && p.times >= 4 && matches!(p.kind, Kind::Tail | Kind::Grip | Kind::Flesh)).max_by_key(|p| u32::from(p.times) * u32::from(p.long));
-    if cells.len() <= 3 {
+    let of = if cells.len() <= 3 {
         Form::Fry
     } else if share(Kind::Spike) > 0.3 {
         Form::Spiny
@@ -76,7 +83,8 @@ pub fn form(genes: &Genes, cells: &[Cell]) -> Form {
         if ring.lean > 2.05 || trail < -0.35 { Form::Bell } else { Form::Star }
     } else {
         Form::Lump
-    }
+    };
+    (of, shape.long)
 }
 
 impl Genes {
@@ -155,6 +163,8 @@ impl Genes {
                 lean_on.extend([(3, 5, 1.8), (3, 0, 0.8)]);
             }
         }
+        // Worms and stars are of the bottom, more or less; the rest hardly.
+        to.bed = luck.part() * if matches!(form, Form::Worm | Form::Star | Form::Spiny) { 1.0 } else { 0.3 };
         for (want, sense, much) in lean_on {
             to.mind[want * SENSES + sense] += much;
         }
