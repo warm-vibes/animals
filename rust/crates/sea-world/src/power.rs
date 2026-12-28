@@ -412,7 +412,7 @@ mod tests {
             assert!(label.chars().count() <= 14 && note.chars().count() < 90 && hope.chars().count() < 60, "{label}");
             assert!((15..=1000).contains(&power.stars()));
             let mut sea = sea();
-            let me = Target { who: 7, n: 0 };
+            let me = Target { who: 7, n: 1 };
             if power == Power::Calm {
                 sea.cast(Power::Huge, me, "Аня").unwrap();
             }

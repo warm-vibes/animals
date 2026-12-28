@@ -651,6 +651,7 @@ mod tests {
     #[test]
     fn nothing_bites_whoever_works_at_their_body_but_not_for_ever() {
         let mut sea = sea(8);
+        sea.tick = 40;
         sea.draft(7, Act::Open(None)).unwrap();
         assert!(sea.all[0].safe > 0);
         let up = |sea: &mut Sea| { sea.all[0].safe = 0; sea.shield(); sea.all[0].safe > 0 };
