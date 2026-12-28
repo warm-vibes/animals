@@ -30,6 +30,12 @@ pub enum Power {
     Huge,
     Giant,
     Wave,
+    /// Of the heights: see `heights`.
+    Comet,
+    Rescue,
+    Spores,
+    Wind,
+    StarName,
 }
 
 /// Who asks: a player's own number, for what is done to their own creature.
@@ -48,10 +54,13 @@ pub enum Refused {
     Gone,
     /// Somebody is after the asker.
     Chased,
+    /// The asker has no world yet, or it needs nothing of the kind.
+    Low,
+    Idle,
 }
 
 impl Refused {
-    const ALL: [Self; 4] = [Self::Full, Self::Nobody, Self::Gone, Self::Chased];
+    const ALL: [Self; 6] = [Self::Full, Self::Nobody, Self::Gone, Self::Chased, Self::Low, Self::Idle];
 
     /// The word kept with an order that was refused.
     #[must_use]
@@ -61,6 +70,8 @@ impl Refused {
             Self::Nobody => "Nobody",
             Self::Gone => "Gone",
             Self::Chased => "Chased",
+            Self::Low => "Low",
+            Self::Idle => "Idle",
         }
     }
     #[must_use]
@@ -75,6 +86,8 @@ impl Refused {
             Self::Nobody => "Сначала вырасти до клетки",
             Self::Gone => "Сейчас это ни к чему",
             Self::Chased => "Пока за тобой гонятся, тело не меняют",
+            Self::Low => "Сначала вырасти до своего живого мира",
+            Self::Idle => "Сейчас твоему миру это ни к чему",
         }
     }
     /// As the end of a sentence.
@@ -85,6 +98,8 @@ impl Refused {
             Self::Nobody => "твоего существа не было в воде",
             Self::Gone => "отменять или возвращать было нечего",
             Self::Chased => "за тобой гнались",
+            Self::Low => "у тебя ещё нет живого мира",
+            Self::Idle => "твоему миру это было уже ни к чему",
         }
     }
 }
@@ -104,9 +119,9 @@ pub struct Mod {
 }
 
 impl Power {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 23] = [
         Self::Shield, Self::Return, Self::Rare, Self::Brood, Self::Leap, Self::Rain, Self::Murk, Self::Float, Self::Honey, Self::Whirl, Self::Famine, Self::Jaws, Self::Blood, Self::Ocean, Self::Huge,
-        Self::Giant, Self::Wave, Self::Calm,
+        Self::Giant, Self::Wave, Self::Calm, Self::Comet, Self::Rescue, Self::Spores, Self::Wind, Self::StarName,
     ];
 
     #[must_use]
@@ -130,6 +145,11 @@ impl Power {
             Self::Huge => "huge",
             Self::Giant => "giant",
             Self::Wave => "wave",
+            Self::Comet => "comet",
+            Self::Rescue => "rescue",
+            Self::Spores => "spores",
+            Self::Wind => "wind",
+            Self::StarName => "star",
         }
     }
 
@@ -160,19 +180,24 @@ impl Power {
             Self::Huge => ("Все огромные", "Минуту каждый в воде вдвое больше", "Тесно будет всем"),
             Self::Giant => ("Твой гигант", "Полторы минуты лагуну обходит гигант с твоим именем", "Его пасть открыта"),
             Self::Wave => ("Волна мутаций", "Все дикие в воде разом изменятся", "Такого никто ещё не видел"),
+            Self::Comet => ("Комета", "Комета упадёт в твой мир: прибавит воды, а жар удара подтопит лёд", "Моря вернутся"),
+            Self::Rescue => ("Спасти мир", "Тепло, моря, воздух и жизнь твоего мира сразу вернутся к середине", "Держать его дальше тебе"),
+            Self::Spores => ("Дождь спор", "Сразу созреют три споры: бросай их к трём звёздам", "Приживутся ли, решит отбор"),
+            Self::Wind => ("Попутный ветер", "Твоя ближняя к цели спора долетит сейчас же", "Отбор на звезде начнётся сразу"),
+            Self::StarName => ("Имя звезды", "Самая старая из твоих звёзд без имени получит твоё имя для всех", "Его увидит каждый в небе"),
         }
     }
 
     #[must_use]
     pub const fn stars(self) -> u32 {
         match self {
-            Self::Shield | Self::Calm => 25,
+            Self::Shield | Self::Calm | Self::Wind => 25,
             Self::Rain | Self::Murk => 35,
-            Self::Return => 40,
+            Self::Return | Self::Comet => 40,
             Self::Float | Self::Honey => 50,
-            Self::Rare | Self::Whirl => 60,
-            Self::Brood | Self::Famine | Self::Jaws => 75,
-            Self::Leap | Self::Blood => 100,
+            Self::Rare | Self::Whirl | Self::Rescue => 60,
+            Self::Brood | Self::Famine | Self::Jaws | Self::Spores => 75,
+            Self::Leap | Self::Blood | Self::StarName => 100,
             Self::Ocean => 120,
             Self::Huge => 150,
             Self::Giant => 250,
@@ -183,7 +208,13 @@ impl Power {
     /// For the asker alone, not for the world.
     #[must_use]
     pub const fn own(self) -> bool {
-        matches!(self, Self::Shield | Self::Return | Self::Rare | Self::Brood | Self::Leap)
+        matches!(self, Self::Shield | Self::Return | Self::Rare | Self::Brood | Self::Leap | Self::Comet | Self::Rescue | Self::Spores | Self::Wind)
+    }
+
+    /// Of the worlds and the stars above the land.
+    #[must_use]
+    pub const fn high(self) -> bool {
+        matches!(self, Self::Comet | Self::Rescue | Self::Spores | Self::Wind | Self::StarName)
     }
 
     /// How long it goes on; none for what is done at once.
@@ -229,6 +260,7 @@ impl Sea {
                 Err(No::Chased) => Err(Refused::Chased),
                 Err(_) => Err(Refused::Nobody),
             },
+            power if power.high() => self.height_fits(power, target.who),
             power if power.own() => own.map(|_| ()).ok_or(Refused::Nobody),
             power if power.lasts().is_some() && (self.mods.len() >= 2 || self.has(power)) => Err(Refused::Full),
             _ => Ok(()),
@@ -244,6 +276,7 @@ impl Sea {
         let id = self.players.get(&target.who).map_or(0, |p| p.creature);
         let mut luck = self.luck;
         match power {
+            power if power.high() => self.height_cast(power, target.who),
             Power::Shield => {
                 if let Some(c) = self.all.iter_mut().find(|c| c.id == id) {
                     c.safe = 60 * SECOND as u16;
@@ -375,6 +408,10 @@ mod tests {
             assert!((15..=1000).contains(&power.stars()));
             let mut sea = sea();
             let me = Target { who: 7 };
+            if power.high() {
+                assert_eq!(sea.fits(power, me), Err(Refused::Low));
+                crate::heights::tests::ready(&mut sea, 7);
+            }
             if power == Power::Calm {
                 sea.cast(Power::Huge, me, "Аня").unwrap();
             }

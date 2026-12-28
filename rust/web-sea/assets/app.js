@@ -8,6 +8,7 @@ import * as self from './self.js'
 import * as people from './people.js'
 import { told as edited } from './editor.js'
 import * as land from './land.js'
+import * as up from './heights.js'
 import { card, el, enliven, write, written } from './cards.js'
 
 const $ = id => document.getElementById(id), { min, max, abs, hypot, sin, cos, exp, floor, round, random } = Math
@@ -101,8 +102,9 @@ function dive() {
   line.onmessage = e => {
     if (typeof e.data !== 'string') { read(e.data); if (!$('wait').classList.contains('off') && creatures.size) { $('wait').classList.add('off'); setTimeout(() => { $('wait').hidden = $('wait').classList.contains('off') }, 700); first() } return }
     const m = JSON.parse(e.data)
-    if ('you' in m) { you = m.you; bot = m.bot; door = m.door; earned = m.earned; if (!you) invite(); land.begin({ tone, sound, buzz, spray, say, wake }); self.begin({ shore: !!you && (you.admin || you.dev), ladder: m.ladder, ways: m.ways, say, offer: acts.offer, price: acts.price, note, sound, organs: CELLS, does, spray: () => { if (own.at) for (let n = 0; n < 4; n++) setTimeout(() => own.at && spray(own.at, 30, hue(random() * 256, .9, .65), { speed: 9, size: .24, life: 1.6 }), n * 180) } }); people.begin({ ranks: m.ranks, hidden: !!you && you.hidden, admin: !!you && you.admin, able: !!you && !you.guest, tg, say, note, sound, ask: init, door: invite, offer: acts.offer, shop: acts.shop, buy: acts.buy, kin: () => $('kin').click(), land: () => { if (world && world.bay) bay() }, world: () => world }); acts.begin({ shown: people.shown, did: (id, paid, name) => { if (id === 'leap') self.await3(); if (paid) people.thanks(name) }, menu: m.menu || [], ask: init, admin: !!you && you.admin, buzz, sound, tg, note, door: invite }) }
+    if ('you' in m) { you = m.you; bot = m.bot; door = m.door; earned = m.earned; if (!you) invite(); land.begin({ tone, sound, buzz, spray, say, wake }); self.begin({ shore: !!you && (you.admin || you.dev), ladder: m.ladder, ways: m.ways, say, offer: acts.offer, price: acts.price, note, sound, organs: CELLS, does, spray: () => { if (own.at) for (let n = 0; n < 4; n++) setTimeout(() => own.at && spray(own.at, 30, hue(random() * 256, .9, .65), { speed: 9, size: .24, life: 1.6 }), n * 180) } }); people.begin({ ranks: m.ranks, hidden: !!you && you.hidden, admin: !!you && you.admin, able: !!you && !you.guest, tg, say, note, sound, ask: init, door: invite, offer: acts.offer, shop: acts.shop, buy: acts.buy, up: up.open, kin: () => $('kin').click(), land: () => { if (world && world.bay) bay() }, world: () => world }); const hand = high => acts.begin({ shown: people.shown, did: (id, paid, name) => { if (id === 'leap') self.await3(); if (paid) people.thanks(name) }, menu: (m.menu || []).filter(it => !!it.high === high), ask: init, admin: !!you && you.admin, buzz, sound, tg, note, door: invite }); hand(false); up.begin({ say, note, sound, buzz, wake, hand, offer: acts.offer, price: acts.price, free: !!you && (you.admin || you.dev), body: () => (creatures.get(own.id) || {}).body }) }
     if (m.me) { mine(m.me); if (!came) { came = true; people.arrive(tg) } }
+    if (m.height) up.hear(m.height)
     if ('fed' in m) { note(m.fed ? `${m.fed[0]} сыт: +${m.fed[1]}` : 'Обед ещё не готов'); if (m.fed) sound('grow'); if ($('sheet').dataset.of === 'kin') $('sheet').hidden = true }
     if (m.lab) self.told(m.lab)
     if (m.edit) edited(m.edit, me)
@@ -142,7 +144,7 @@ function mine(now) {
   // Eaten a moment ago: who did it, who goes on, and the way back while it lasts. A touch of the water is a choice too.
   if (was && me.lives > was.lives) dead()
   if (!me.fallen && $('sheet').dataset.of === 'dead') $('sheet').hidden = true
-  land.told(me, was)
+  land.told(me, was); up.sign(me)
   // The body's sheet, while it is open, says what is true now.
   if (was && !$('sheet').hidden && $('sheet').dataset.of === 'self' && (was.rung !== me.rung || was.cells !== me.cells || was.gems !== me.gems || !was.land !== !me.land || !was.shore !== !me.shore)) { say({ lab: 1 }); self.sheet(me) }
   if (me.shore && !me.land && !kept('sea-shore')) { keep('sea-shore', 1); marvel('Суша открыта: у тебя будут ноги. Нажми на своё имя и выйди на берег') }
@@ -327,7 +329,7 @@ document.addEventListener('pointerdown', e => { press = { id: e.pointerId, x: e.
 document.addEventListener('pointerup', e => {
   const p = press; press = null; if (!p || bare || p.id !== e.pointerId || performance.now() - p.at > 300 || hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.on.closest('button, a, .s-sheet, .s-tray, .s-editor')) return
   for (const id of ['wonder', 'rise', 'note', 'hint', 'show', 'pickTitle', 'want']) {
-    const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
+    const box = $(id), r = box.getBoundingClientRect(); if (box.hidden || up.active() && (id === 'want' || id === 'pickTitle') || !r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
     if (id === 'pickTitle') $('pick').classList.toggle('folded'); else if (id === 'want') keep('sea-fold', box.classList.toggle('folded') ? 1 : 0); else { box.hidden = true; if (id === 'show' && world && world.show) box.dataset.off = world.show.id }
     return
   }
@@ -555,6 +557,7 @@ function frame(now) {
     if (tried) { if (took > tried * .86) { set(max(0, rung - 1)); enough = max(enough, took * 1.25) } tried = 0 } else if (took > enough && rung < RUNGS.length - 1) { tried = took; set(rung + 1) }
     frames = spent = 0
   }
+  if (up.active()) { motes.length = clouds.length = 0; return up.frame(stage, time, dt) }
   const when = (now - lag) / 125 - 2.4
   for (const c of creatures.values()) {
     if (c.gone && now - c.gone > 900) { creatures.delete(c.id); continue }

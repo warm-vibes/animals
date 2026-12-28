@@ -226,6 +226,15 @@ pub async fn play(app: Arc<App>, mut line: WebSocket) {
                     {
                         return;
                     }
+                } else if let Some(act) = sea_world::heights::Act::read(&ask).filter(|_| !visits) {
+                    let (reply, answer) = tokio::sync::oneshot::channel();
+                    let n = |key: &str| ask[key].as_u64().unwrap_or(0) as u32;
+                    app.hub.send(crate::hub::Ask::Height { who, act, free, view: n("at").min(3) as u8, rev: n("rev"), reply });
+                    if let Ok(Ok(words)) = tokio::time::timeout(Duration::from_secs(2), answer).await
+                        && line.send(Message::Text(words.into())).await.is_err()
+                    {
+                        return;
+                    }
                 } else if ask["feed"].is_number() {
                     let (reply, answer) = tokio::sync::oneshot::channel();
                     app.hub.send(crate::hub::Ask::Feed { who, reply });

@@ -148,6 +148,8 @@ pub struct Bond {
     /// Players one has made friends with.
     pub friends: Vec<i64>,
     pub rounds: u16,
+    /// The organs its friends have given the herd, by the tribe: kept even when a friendship ends. See `heights`.
+    pub organs: [bool; TRIBES],
 }
 
 impl Bond {
@@ -355,9 +357,9 @@ impl Land {
         let sign = |show: Option<(Act, u32)>| show.map_or(0, |(act, _)| match act { Act::Sing => 16, Act::Dance => 32, _ => 0 });
         if let Some(b) = self.beasts.iter().find(|b| b.body.id == c.id) {
             let role = match b.role { Role::Chief => 128, Role::Totem => 192, _ => 0 };
-            return role | sign(b.show) | u8::from(b.run) * 2 | u8::from(c.sore > 0) * 4 | u8::from(b.errand == 2) * 8 | u8::from(b.asleep) * 64;
+            return role | sign(b.show) | (u8::from(b.run) * 2) | (u8::from(c.sore > 0) * 4) | (u8::from(b.errand == 2) * 8) | (u8::from(b.asleep) * 64);
         }
-        self.walkers.get(&c.owner).map_or(0, |w| sign(w.show) | u8::from(c.burn) * 2 | u8::from(c.sore > 0) * 4 | u8::from(w.carry) * 8)
+        self.walkers.get(&c.owner).map_or(0, |w| sign(w.show) | (u8::from(c.burn) * 2) | (u8::from(c.sore > 0) * 4) | (u8::from(w.carry) * 8))
     }
 
     fn id(&mut self) -> u16 {
@@ -485,6 +487,7 @@ impl Land {
         if first {
             let new = bond.best[tribe] < 900.0;
             (bond.done[tribe], bond.fear[tribe], bond.best[tribe]) = (1, 0.0, 1000.0);
+            bond.organs[tribe] = true;
             bond.feel[tribe] = feel.max(88.0);
             for (other, k) in [(TRIBE[tribe].friend, 15.0), (TRIBE[tribe].foe, -15.0)] {
                 if other != tribe {
@@ -493,7 +496,7 @@ impl Land {
             }
             if let Some(p) = players.get_mut(&who) {
                 p.gems += if new { 25 } else { 0 };
-                p.note(format!("{} теперь твои друзья! {} рады, {} злятся", TRIBE[tribe].name, TRIBE[TRIBE[tribe].friend].name, TRIBE[TRIBE[tribe].foe].name));
+                p.note(format!("{} теперь твои друзья: {} для будущей горы! {} рады, {} злятся", TRIBE[tribe].name, crate::heights::ORGANS[tribe].to_lowercase(), TRIBE[TRIBE[tribe].friend].name, TRIBE[TRIBE[tribe].foe].name));
             }
         }
         let gives = first && self.bonds.get(&who).is_some_and(|b| b.given[tribe] == 0) || second;
@@ -981,7 +984,7 @@ impl Land {
         let mut attackers: HashMap<u16, usize> = HashMap::new();
         for n in 0..self.beasts.len() {
             let talking = self.walkers.values().find_map(|w| w.talk.filter(|t| t.id == self.beasts[n].body.id).map(|_| w.body.go.at));
-            let thinks = (tick as usize + n) % 4 == 0;
+            let thinks = (tick as usize + n).is_multiple_of(4);
             let fruit = if thinks && self.beasts[n].errand == 1 { self.fruit_near(self.beasts[n].body.go.at, 3.0) } else { None };
             let fled = self.fled[self.beasts[n].tribe] > tick;
             let b = &mut self.beasts[n];
@@ -1001,7 +1004,7 @@ impl Land {
                 let prey = at_of.iter().find(|o| o.0 == foe && foe > 0 && o.5 && flat(o.1, to) < 16.0);
                 if let Some(prey) = prey {
                     b.goal = prey.1;
-                    if flat(prey.1, at) < prey.2 + b.body.reach() + 1.2 && (tick as usize + n * 3) % 9 == 0 && let Some(k) = at_of.iter().position(|o| o.0 == foe) {
+                    if flat(prey.1, at) < prey.2 + b.body.reach() + 1.2 && (tick as usize + n * 3).is_multiple_of(9) && let Some(k) = at_of.iter().position(|o| o.0 == foe) {
                         hits.push((k, b.body.owner, b.body.id));
                     }
                 } else {
@@ -1038,7 +1041,7 @@ impl Land {
                             if flat(l.2, at) < l.3 + b.body.reach() + 1.0 {
                                 b.goal = at;
                                 face(&mut b.body, l.2 - at, 9.0);
-                                if (tick as usize + n * 5) % 13 == 0 {
+                                if (tick as usize + n * 5).is_multiple_of(13) {
                                     hurts.push((l.0, b.body.id, b.tribe, at));
                                 }
                             }
@@ -1076,7 +1079,7 @@ impl Land {
                             }
                         } else if b.errand == 3 && flat(b.goal, at) < 5.0 {
                             // Come to the neighbours: a song for friends, a growl for the others.
-                            let friends = b.slot % 2 == 0;
+                            let friends = b.slot.is_multiple_of(2);
                             b.show = Some((if friends { Act::Sing } else { Act::Roar }, tick + 16));
                             says.push((if friends { What::Song } else { What::Roar }, at, b.body.id, 2));
                             if let Some(o) = at_of.iter().find(|o| o.3 != b.tribe && o.4 != Role::Totem && flat(o.1, at) < 14.0) {
@@ -1114,7 +1117,7 @@ impl Land {
                                     (b.goal, b.errand, b.till) = (bush(k) + v(a.sin() * 2.3, 0.0, a.cos() * 2.3), 1, tick + SECOND);
                                 }
                                 _ if chance < 0.18 && b.role == Role::Grown => {
-                                    let to = if b.slot % 2 == 0 { TRIBE[b.tribe].friend } else { TRIBE[b.tribe].foe };
+                                    let to = if b.slot.is_multiple_of(2) { TRIBE[b.tribe].friend } else { TRIBE[b.tribe].foe };
                                     let gate = nest(to) + (home - nest(to)).unit() * 11.0;
                                     (b.goal, b.errand, b.till) = (gate, 3, tick + SECOND);
                                 }
@@ -1315,7 +1318,7 @@ impl Sea {
             p.gems += 100;
         }
         if let Some(b) = self.land.bonds.get_mut(&who) {
-            *b = Bond { rounds: b.rounds + 1, friends: std::mem::take(&mut b.friends), feel: b.feel.map(|f| (f * 0.3).clamp(-20.0, 20.0)), best: b.best, ..Bond::default() };
+            *b = Bond { organs: b.organs, rounds: b.rounds + 1, friends: std::mem::take(&mut b.friends), feel: b.feel.map(|f| (f * 0.3).clamp(-20.0, 20.0)), best: b.best, ..Bond::default() };
         }
         self.fresh(who, calling);
         if let Some(p) = self.players.get_mut(&who) {
@@ -1336,6 +1339,7 @@ impl Sea {
         }
         for b in self.land.bonds.values_mut() {
             b.follow.truncate(FOLLOW);
+            (0..TRIBES).filter(|t| b.done[*t] == 1).for_each(|t| b.organs[t] = true);
             b.feel = b.feel.map(|f| if f.is_finite() { f.clamp(-100.0, 100.0) } else { 0.0 });
         }
         let mut luck = Luck(u64::from(self.tick) + 78);

@@ -563,6 +563,9 @@ pub struct Sea {
     /// The island, and who has walked out onto it.
     #[serde(default)]
     pub land: Land,
+    /// What is above the land: see `heights`.
+    #[serde(default)]
+    pub heights: crate::heights::Heights,
     /// The best of the day, and whose line holds the record.
     #[serde(default)]
     pub best: crate::people::Best,
@@ -621,6 +624,7 @@ impl Sea {
             top: Vec::new(),
             heeded: 0,
             land: Land::default(),
+            heights: crate::heights::Heights::default(),
             best: crate::people::Best::default(),
             champion: 0,
             clock: 0,
@@ -1477,6 +1481,7 @@ impl Sea {
         self.live();
         self.molts();
         self.land_step();
+        self.heights_step();
         if self.stock() < self.bay().crumbs && self.tick.is_multiple_of(3) && !self.has(Power::Famine) {
             self.cloud();
         }
