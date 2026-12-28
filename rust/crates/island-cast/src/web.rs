@@ -1415,7 +1415,7 @@ mod tests {
         assert_eq!(ask(&init, "desk", json!({"push": false})).await.0, StatusCode::NOT_FOUND, "a viewer's word changes nothing");
         // Now a viewer who has not let the bot write is asked at a moment of their animal's, until they said yes or no.
         assert_eq!(ask(&init, "me", json!({})).await.1["letters"], json!({"ask": true}));
-        assert_eq!(ask(&init, "mine", json!({})).await, (StatusCode::OK, json!({"moment": null})));
+        assert_eq!(ask(&init, "mine", json!({})).await, (StatusCode::OK, json!({"moment": null, "ward": null})));
         assert_eq!(ask(&init, "push", json!({"on": true})).await, (StatusCode::OK, json!({"on": true})));
         assert_eq!((app.book.letters(42), ask(&init, "me", json!({})).await.1["letters"].clone()), ((true, false), json!({"ask": false})));
         assert_eq!(ask(&init, "push", json!({"on": false})).await.0, StatusCode::OK);
