@@ -94,7 +94,7 @@ fn a_tribe_is_won_by_song_and_another_by_force() {
         sea.step();
         // A person needs a second to see what is asked, and errs at times.
         if let Some(t) = mine(&sea).talk.filter(|t| sea.tick - t.from == 9) {
-            let act = if sea.tick % 9 == 0 { Act::Sing } else { t.act };
+            let act = if sea.tick.is_multiple_of(9) { Act::Sing } else { t.act };
             sea.ask(Ask::Social { who: ME, act });
         }
     }

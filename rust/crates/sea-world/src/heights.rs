@@ -424,7 +424,7 @@ impl Heights {
             What::Sleep => {
                 let ate = m.moss.min(1.0);
                 m.moss -= ate;
-                let grew = 0.072 * (0.35 + 0.65 * ate) * blood * k;
+                let grew = 0.11 * (0.35 + 0.65 * ate) * blood * k;
                 m.share[at] = (m.share[at] + grew).min(1.0);
                 m.size = (m.size + 0.09 * ate * k).min(6.0);
                 self.green[at] = (self.green[at] + grew * 0.7).min(1.0);
@@ -433,7 +433,7 @@ impl Heights {
             }
             What::Join => {
                 let with = m.with;
-                m.roots = (m.roots + 0.04 * k * if voice { 1.25 } else { 1.0 }).min(1.0);
+                m.roots = (m.roots + 0.06 * k * if voice { 1.25 } else { 1.0 }).min(1.0);
                 m.size = (m.size + 0.04 * k).min(6.0);
                 m.said = format!("{}: корни сплелись, сок теперь общий", name(players, with));
                 if with > 0 {

@@ -96,6 +96,7 @@ fn a_mountain_becomes_a_world_and_the_world_throws_its_first_spore() {
         let mut sea = sea(9);
         sea.tick += seed * 977;
         sea.land.bonds.entry(ME).or_default().organs = [true, false, true, true, false];
+        sea.land.bonds.entry(ME).or_default().deeds = DEEDS;
         sea.height(ME, Act::Rise, false);
         let from = sea.tick;
         // A quarter of an hour of play, and then an hour away, and play again.
