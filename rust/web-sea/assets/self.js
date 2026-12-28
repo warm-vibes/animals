@@ -29,18 +29,18 @@ function show(of) {
   row.append(...three.map((b, n) => { const one = el('div', 's-body'), list = el('ul'), take = el('button', 's-main', 'Взять'); list.append(...unlike(b.can, lab.now.can).map(([, words, good]) => el('li', good ? 'up' : 'down', words))); take.onclick = () => { say(of === 'mutants' ? { take: page * 3 + n } : { bring: b.n }); sound('grow'); shut() }; one.append(list, take); return one }))
   const stay = el('button', 's-stay', 'Оставить своё'); stay.onclick = shut
   const more = all.length > 3 ? el('button', 's-stay', 'Ещё') : ''; if (more) more.onclick = () => { page = (page + 1) * 3 < all.length ? page + 1 : 0; show(of) }
-  const foot = el('div', 's-under'); foot.append(more, stay); box.replaceChildren(el('b', '', of === 'mutants' ? 'Три тела из твоих клеток' : 'Прежние тела'), row, foot)
+  const foot = el('div', 's-under'); foot.append(more, stay); box.replaceChildren(el('b', '', of === 'mutants' ? `${['', 'Новое тело', 'Два тела', 'Три тела'][three.length] || 'Новые тела'} из твоих клеток` : 'Прежние тела'), row, foot)
 }
 export function shut() { editor.leave(); kind = ''; shown = []; soon = 0; $('lab').hidden = true; document.body.classList.remove('s-showing') }
 /** Tells the stage of the bodies on show: side by side before the eye, each turning. */
 export function draw(stage, time, dt) {
   if (editor.open()) return editor.draw(stage, time, dt)
-  const D = 13, wide = stage.wide * D * 2 / 3, tall = stage.half * D
+  const D = 13, wide = stage.wide * D * 2 / 3, tall = stage.half * D, side = innerWidth > innerHeight
   shown.forEach((b, n) => {
     // A body is held by its middle, not by its head: a long one would hang out of its place.
     if (!b.span) { const z = b.nodes.flatMap(c => [c.rest[2] - c.r, c.rest[2] + c.r]), low = min(...z), high = max(...z), across = max(...b.nodes.map(c => Math.hypot(c.rest[0], c.rest[1]) + c.r)); b.mid = (low + high) / 2; b.span = max(across, (high - low) / 2) + .3 }
-    b.big = min(wide * .46, tall * .34) / b.span; const t = time * .7 + n * 2.1, x = (n - (shown.length - 1) / 2) * wide, by = -b.mid * b.big; b.gaze = null
-    b.move(plus(plus(plus(plus(stage.eye, stage.ahead, D), stage.right, x), stage.up, tall * .2), [sin(t), 0, cos(t)], by), [sin(t), 0, cos(t)], [cos(t), 0, -sin(t)], time * b.is.rate / 6.283 % 1, .7, dt); b.draw(stage, 2, time) })
+    b.big = min(wide * .46, tall * (side ? .5 : .34)) / b.span; const t = time * .7 + n * 2.1, x = (n - (shown.length - 1) / 2) * wide, by = -b.mid * b.big; b.gaze = null
+    b.move(plus(plus(plus(plus(stage.eye, stage.ahead, D), stage.right, x), stage.up, tall * (side ? .24 : .2)), [sin(t), 0, cos(t)], by), [sin(t), 0, cos(t)], [cos(t), 0, -sin(t)], time * b.is.rate / 6.283 % 1, .7, dt); b.draw(stage, 2, time) })
 }
 
 // ---------------------------------------------------------------- the sheet
@@ -56,7 +56,7 @@ export function sheet(now) {
   if (lab && lab.now) {
     const back = left(lab.back), look = left(lab.look), stars = price('leap')
     does.append(act('Откатить', !lab.undo ? 'пока нечего' : back ? `через ${clock(back)}` : 'вернёт последний выбор', () => { say({ undo: 1 }); box.hidden = true }, !lab.undo || back),
-      act('Мутировать', lab.mutants.length ? 'три тела ждут' : look ? stars ? `сразу за ${stars}★` : `через ${clock(look)}` : 'три новых тела, даром', () => { if (lab.mutants.length) return show('mutants'); if (look) { box.hidden = true; return offer('leap') } say({ look: 1 }); await3() }, !lab.mutants.length && look && !stars),
+      act('Мутировать', !me.cells ? 'сначала стань клеткой' : lab.mutants.length ? 'три тела ждут' : look ? stars ? `сразу за ${stars}★` : `через ${clock(look)}` : 'три новых тела, даром', () => { if (lab.mutants.length) return show('mutants'); if (look) { box.hidden = true; return offer('leap') } say({ look: 1 }); await3() }, !me.cells || !lab.mutants.length && look && !stars),
       act('Прежние', lab.past.length ? back ? `через ${clock(back)}` : `помню: ${lab.past.length}` : 'пока нет', () => { page = 0; show('past') }, !lab.past.length || back))
   }
   const anew = el('button', 's-act s-anew'); anew.append(el('b', '', 'Новая жизнь'), el('small', '', `эта даст +${me.lived.pays} ДНК · всего ${me.gems}`)); anew.onclick = () => fresh(me)

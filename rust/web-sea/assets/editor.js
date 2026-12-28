@@ -74,11 +74,11 @@ function fill() {
     const later = !now.anew && me && me.cells < now.cells ? ` Сейчас клеток ${me.cells}, остальные дорастут` : now.anew ? ' Начнёшь с нити и вырастешь в это тело' : ''
     at.name.textContent = words || `Нажми на часть тела или добавь орган.${later}`; at.places.replaceChildren(); at.does.replaceChildren()
   }
-  const left = at.tray.scrollLeft
+  const left = at.tray.scrollLeft, down = at.tray.scrollTop
   at.tray.replaceChildren(...now.tray.map(t => {
     const b = el('button', `e-organ${t.gems ? ' shut' : ''}${closed === t.kind ? ' on' : ''}`); b.append(icon(t.kind), el('b', '', organs[t.kind][0]), el('small', '', t.gems ? `${t.gems} ДНК` : t.cells > 1 ? `${t.cells} клетки` : '1 клетка'))
     b.onclick = () => { words = ''; if (t.gems) { closed = t.kind; held = -1; return fill() } closed = ''; ask({ edit: 'add', kind: t.kind }) }; return b
-  })); at.tray.scrollLeft = left
+  })); at.tray.scrollLeft = left; at.tray.scrollTop = down
   at.done.replaceChildren(el('b', '', now.anew ? 'Начать жизнь' : 'Готово'), el('small', '', now.anew ? 'даром' : now.toll ? `${now.toll} ДНК и ¼ еды · 3 секунды` : 'ничего не изменено'))
 }
 let seen = null
@@ -93,13 +93,13 @@ function pick(x, y) {
 /** Tells the stage of the body, in the room the page leaves for it. */
 export function draw(stage, time, dt) {
   seen = stage; if (!body || !now) return
-  const D = 13, { right: R, up: U, ahead: A } = stage, place = at.view.getBoundingClientRect(), wide = stage.wide * D, tall = stage.half * D, room = place.height / innerHeight
+  const D = 13, { right: R, up: U, ahead: A } = stage, place = at.view.getBoundingClientRect(), wide = stage.wide * D, tall = stage.half * D, room = place.height / innerHeight, across = place.width / innerWidth
   if (!touched) yaw += dt * .35
-  const to = min(wide * .92, tall * room * .95) / body.span; big = big ? big + (to - big) * min(1, dt * 8) : to; body.big = big; body.gaze = null
+  const to = min(wide * across * .92, tall * room * .95) / body.span; big = big ? big + (to - big) * min(1, dt * 8) : to; body.big = big; body.gaze = null
   // Turned about its own height by `yaw`, and that height towards the eye by `tilt`.
   const vec = (r, u, a) => [0, 1, 2].map(n => R[n] * r + U[n] * u + A[n] * a), up = vec(0, cos(tilt), -sin(tilt)), head = vec(sin(yaw), -sin(tilt) * cos(yaw), -cos(tilt) * cos(yaw))
-  const right = [up[1] * head[2] - up[2] * head[1], up[2] * head[0] - up[0] * head[2], up[0] * head[1] - up[1] * head[0]], y = (1 - (place.top + place.height / 2) / innerHeight * 2) * tall
-  const mid = stage.eye.map((e, n) => e + A[n] * D + U[n] * y - head[n] * body.mid * big)
+  const right = [up[1] * head[2] - up[2] * head[1], up[2] * head[0] - up[0] * head[2], up[0] * head[1] - up[1] * head[0]], y = (1 - (place.top + place.height / 2) / innerHeight * 2) * tall, x = ((place.left + place.width / 2) / innerWidth * 2 - 1) * wide
+  const mid = stage.eye.map((e, n) => e + A[n] * D + U[n] * y + R[n] * x - head[n] * body.mid * big)
   body.move(mid, head, right, time * body.is.rate / 6.283 % 1, .6, dt); body.nodes.forEach((n, i) => { n.side = held >= 0 && now.of[i] === held ? -3 : 0 }); body.draw(stage, 2, time)
   if (held >= 0) for (const n of body.nodes) if (n.side && n.p) stage.spark(...n.p, -n.R * 2.1, 1, .82, .3, .3 + .1 * sin(time * 5))
 }

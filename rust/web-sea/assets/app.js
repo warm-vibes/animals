@@ -509,7 +509,8 @@ function camera(at, head, reach, dt) {
   const ahead = [sin(view.yaw) * cos(view.tilt), sin(view.tilt), cos(view.yaw) * cos(view.tilt)], right = [cos(view.yaw), 0, -sin(view.yaw)], up = [ahead[1] * right[2] - ahead[2] * right[1], ahead[2] * right[0] - ahead[0] * right[2], ahead[0] * right[1] - ahead[1] * right[0]]
   // While the cards are out the creature stands above them.
   view.lift += ((!$('sheet').hidden && $('sheet').dataset.of === 'self' ? -.3 : easy && me ? $('pick').hidden ? 0 : .1 : $('pick').hidden ? L ? -.12 : .1 : .2) - view.lift) * (1 - exp(-dt * 2.5))
-  const eye = plus(plus(view.on, ahead, -view.back), up, view.back * view.lift); eye[1] = max(.8, eye[1]); if (L) eye[1] = max(eye[1], land.floorAt(eye[0], eye[2]) + 1.3)
+  const eye = plus(plus(view.on, ahead, -view.back), up, view.back * view.lift); eye[1] = max(self.open() && !L ? 12 : .8, eye[1]); // over the sand while bodies are on show, or it would hide their bellies
+  if (L) eye[1] = max(eye[1], land.floorAt(eye[0], eye[2]) + 1.3)
   stage.close = view.back * .62
   // Speed is seen: the view widens, and a start or a throw shakes it a little.
   const rush = me ? own.rush || 0 : 0, jolt = me ? (own.jolt || 0) ** 2 * .22 : 0; if (jolt > .002) { eye[0] += (random() - .5) * jolt; eye[1] += (random() - .5) * jolt; eye[2] += (random() - .5) * jolt }
