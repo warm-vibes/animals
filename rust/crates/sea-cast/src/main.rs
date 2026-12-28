@@ -162,7 +162,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sea-whole-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("web/assets")).unwrap();
-        for name in ["app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js"] {
+        for name in ["app.js", "app.css", "gl.js", "body.js", "cards.js", "acts.js", "self.js", "editor.js", "people.js", "land.js", "heights.js"] {
             std::fs::write(folder.join("web/assets").join(name), name).unwrap();
         }
         std::fs::write(folder.join("web/index.html"), "{assets}/app.js {dev}").unwrap();

@@ -20,6 +20,7 @@ pub mod people;
 pub mod power;
 pub mod rise;
 pub mod sea;
+pub mod shore;
 pub mod space;
 pub mod stars;
 pub mod swim;

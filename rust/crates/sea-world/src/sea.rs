@@ -280,6 +280,8 @@ pub enum What {
     Joy = 13,
     Anger = 14,
     Beaten = 15,
+    Spit = 16,
+    Lull = 17,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -689,7 +691,7 @@ impl Sea {
         self.all.iter().find(|c| c.id == id && id > 0).or_else(|| self.land.body(id))
     }
 
-    fn find_mut(&mut self, id: u16) -> Option<&mut Creature> {
+    pub(crate) fn find_mut(&mut self, id: u16) -> Option<&mut Creature> {
         self.all.iter_mut().find(|c| c.id == id && id > 0).or_else(|| self.land.body_mut(id))
     }
 

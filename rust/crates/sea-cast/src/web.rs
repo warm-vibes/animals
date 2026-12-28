@@ -333,7 +333,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
 /// The acts as the page shows them; none when nobody could ask for them.
 pub fn menu(app: &App) -> Vec<Value> {
     let open = app.gate.preview() || !app.bot.off();
-    let shown = |p: &Power| json!({"id": p.id(), "label": p.words().0, "note": p.words().1, "hope": p.words().2, "own": p.own(), "high": p.high(), "stars": p.stars()});
+    let shown = |p: &Power| json!({"id": p.id(), "label": p.words().0, "note": p.words().1, "hope": p.words().2, "own": p.own(), "of": p.of_place(), "stars": p.stars()});
     Power::ALL.iter().filter(|_| open).map(shown).collect()
 }
 

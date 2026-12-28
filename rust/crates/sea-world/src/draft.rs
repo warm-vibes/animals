@@ -379,7 +379,7 @@ impl Sea {
         if gems < dna {
             return Err("Не хватает ДНК: её дают ступени, дела и добыча");
         }
-        if let Some(c) = self.all.iter_mut().find(|c| c.id == id) {
+        if let Some(c) = self.find_mut(id) {
             let toll = c.need() * 0.25;
             if c.food < toll {
                 return Err("Сначала поешь: перемена стоит четверть еды до роста");
@@ -405,7 +405,7 @@ impl Sea {
             let Some((id, rung)) = self.players.get(&who).filter(|p| p.creature == molt.creature).map(|p| (p.creature, p.rung)) else { continue };
             self.shelve(who, Vec::new());
             let mut luck = self.luck;
-            let Some(c) = self.all.iter_mut().find(|c| c.id == id && !c.cells.is_empty()) else { continue };
+            let Some(c) = self.find_mut(id).filter(|c| !c.cells.is_empty()) else { continue };
             // What it lives on and the size of all of it may have changed in the meantime, and are no part of a plan.
             c.genes.parts = molt.genes.parts;
             // A stage reached in those three seconds has given its gift to the old body.

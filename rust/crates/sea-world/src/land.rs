@@ -6,6 +6,7 @@
 //! The page knows the same ground (`height`), the same nests and bushes, and the same law of walking.
 
 use crate::body::{Genes, Kind, Part};
+use crate::shore::{self, Can, Grown, POOL, STEP, Tale, can, wide};
 use crate::sea::{ASIDE, BURNS, Creature, Crumb, FILLS, Flash, HELM_EASE, Player, SECOND, SLIDES, Sea, What};
 use crate::space::{DT, Luck, V, v};
 use crate::swim::{Motion, Turn, able};
@@ -24,6 +25,8 @@ pub const FIRST: u16 = 65_000;
 /// Steps in a day here.
 pub const DAY: u32 = 600 * SECOND;
 const BUSHES: usize = 22;
+/// All the fruit there can be, with the bushes of ground not risen yet.
+const SPOTS: usize = (BUSHES + 3 * shore::GROWS as usize) * 3;
 const NIGHT: u32 = 90 * SECOND;
 const TRIBES: usize = 5;
 /// How long a member waits to be answered, and a little for the line to the page.
@@ -44,13 +47,16 @@ pub enum Act {
     Gift,
     Roar,
     Bite,
+    /// A gland spits, a light calms: see `shore`.
+    Spit,
+    Lull,
 }
 
 impl Act {
-    pub const ALL: [Self; 5] = [Self::Sing, Self::Dance, Self::Gift, Self::Roar, Self::Bite];
+    pub const ALL: [Self; 7] = [Self::Sing, Self::Dance, Self::Gift, Self::Roar, Self::Bite, Self::Spit, Self::Lull];
     #[must_use]
     pub const fn id(self) -> &'static str {
-        ["sing", "dance", "gift", "roar", "bite"][self as usize]
+        ["sing", "dance", "gift", "roar", "bite", "spit", "lull"][self as usize]
     }
 }
 
@@ -73,6 +79,13 @@ const TRIBE: [Tribe; TRIBES] = [
     Tribe { name: "Мудрые", of: "мудрых", friend: 1, foe: 2, likes: [1.3, 0.5, 1.5, 0.2], hue: 212, many: 6 },
     Tribe { name: "Пугливые", of: "пугливых", friend: 0, foe: 2, likes: [1.5, 0.9, 1.3, 0.0], hue: 95, many: 8 },
 ];
+/// The names of the tribes, for those outside.
+pub(crate) struct Tribal;
+impl Tribal {
+    pub(crate) const fn name(tribe: usize) -> &'static str {
+        TRIBE[tribe].name
+    }
+}
 const ANGRY: usize = 2;
 const TIMID: usize = 4;
 
@@ -96,10 +109,19 @@ fn smooth(x: f32) -> f32 {
 /// How high the ground is; the sea lies at nought. The page has the same in `land.js`.
 #[must_use]
 pub fn height(x: f32, z: f32) -> f32 {
-    let out = x.hypot(z);
+    height_at(x, z, 0)
+}
+
+/// The same when the island has grown so many times: the shore is farther out, and from the second time there is another
+/// pond, from the third a ridge.
+#[must_use]
+pub fn height_at(x: f32, z: f32, grown: u8) -> f32 {
+    let (out, more) = (x.hypot(z), f32::from(grown) * STEP);
     let hills = 1.7 * (x * 0.085 + 1.0).sin() * (z * 0.075).cos() + 1.2 * (x * 0.05 - z * 0.06 + 2.0).sin() + 0.4 * (x * 0.17 + z * 0.13).sin();
-    let inland = smooth((72.0 - out) / 34.0);
-    let ground = 6.5 * (1.0 - (out / 75.0).powi(2)).max(-0.35) + hills * inland;
+    let inland = smooth((72.0 + more - out) / 34.0);
+    let ground = 6.5 * (1.0 - (out / (75.0 + more)).powi(2)).max(-0.35) + hills * inland;
+    let ground = if grown < 3 { ground } else { let (along, across) = (x * 0.809 + z * 0.588, x * 0.588 - z * 0.809 - 68.0); ground + 9.0 * (-(across / 7.0).powi(2) - (along / 19.0).powi(2)).exp() };
+    let ground = if grown < 2 { ground } else { ground + (2.2 - ground) * smooth((11.0 - (x - POOL.x).hypot(z - POOL.z)) / 7.0) };
     let pond = smooth((15.0 - (x - POND.x).hypot(z - POND.z)) / 9.0);
     ground + (3.6 - ground) * pond
 }
@@ -107,20 +129,22 @@ pub fn height(x: f32, z: f32) -> f32 {
 #[must_use]
 pub fn nest(tribe: usize) -> V {
     let a = (tribe as f32 * 72.0 + 36.0).to_radians();
-    stand(a.sin() * 46.0, a.cos() * 46.0)
+    stand(a.sin() * 46.0, a.cos() * 46.0, 0)
 }
 
+/// The last of them stand on ground that rises later, three each time.
 fn bush(n: usize) -> V {
-    let (a, out) = (n as f32 * 2.399_963, 20.0 + 44.0 * ((n as f32 + 0.5) / BUSHES as f32).sqrt());
-    stand(a.sin() * out, a.cos() * out)
+    let out = if n < BUSHES { 20.0 + 44.0 * ((n as f32 + 0.5) / BUSHES as f32).sqrt() } else { ((n - BUSHES) / 3) as f32 * STEP + 69.0 };
+    let a = n as f32 * 2.399_963;
+    stand(a.sin() * out, a.cos() * out, 0)
 }
 
-fn stand(x: f32, z: f32) -> V {
-    v(x, height(x, z), z)
+pub(crate) fn stand(x: f32, z: f32, grown: u8) -> V {
+    v(x, height_at(x, z, grown), z)
 }
 
 /// What the ground is like for somebody.
-fn flat(a: V, b: V) -> f32 {
+pub(crate) fn flat(a: V, b: V) -> f32 {
     (a.x - b.x).hypot(a.z - b.z)
 }
 
@@ -187,6 +211,22 @@ pub struct Walker {
     /// Until when what it does counts as done by its player.
     #[serde(skip)]
     pressed: u32,
+    /// Until when it carries water, and until when it has wings somebody's stars have lent it.
+    #[serde(skip)]
+    pub(crate) wet: u32,
+    pub(crate) wings: u32,
+}
+
+impl Walker {
+    pub(crate) const fn away(&self) -> bool {
+        self.hidden
+    }
+    pub(crate) const fn lifted(&self) -> f32 {
+        self.lift
+    }
+    pub(crate) const fn rests(&mut self, till: u32) {
+        self.acted = till;
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -236,6 +276,9 @@ struct Beast {
     errand: u8,
     slot: usize,
     run: bool,
+    /// Until when it is poisoned; and when one called for a while goes home again.
+    sick: u32,
+    leaves: u32,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -244,6 +287,19 @@ pub struct Land {
     pub walkers: BTreeMap<i64, Walker>,
     pub bonds: HashMap<i64, Bond>,
     pub totems: Vec<Totem>,
+    /// How the island has grown: see `shore`; what befalls it now, when something will again, and how much has.
+    pub growth: Grown,
+    #[serde(skip)]
+    pub tale: Option<Tale>,
+    #[serde(skip)]
+    pub(crate) next: u32,
+    pub(crate) told_tales: u32,
+    /// No fruit until then.
+    #[serde(skip)]
+    barren: u32,
+    /// What all are to be told.
+    #[serde(skip)]
+    pub(crate) loud: Vec<String>,
     #[serde(skip)]
     beasts: Vec<Beast>,
     /// Until when each tribe has left its nest.
@@ -300,16 +356,16 @@ fn fit(c: &mut Creature, wide: f32) -> f32 {
 }
 
 /// Carries a body to where it is going, on the ground. The last is how much of its way it takes up in a step.
-fn walk(c: &mut Creature, want: V, pace: f32, ride: f32, grip: f32) {
+fn walk(c: &mut Creature, want: V, pace: f32, ride: f32, grip: f32, (most, grown): (f32, u8)) {
     let flat_ = v(want.x, 0.0, want.z).at_most_one();
     let vel = v(c.go.vel.x, 0.0, c.go.vel.z);
     c.go.vel = vel + (flat_ * pace - vel) * (1.0 - (-grip * DT).exp());
     let mut at = c.go.at + c.go.vel * DT;
     let out = at.x.hypot(at.z);
-    if out > WIDE {
-        at = v(at.x * WIDE / out, 0.0, at.z * WIDE / out);
+    if out > most {
+        at = v(at.x * most / out, 0.0, at.z * most / out);
     }
-    c.go.at = v(at.x, height(at.x, at.z).max(-0.7) + ride, at.z);
+    c.go.at = v(at.x, height_at(at.x, at.z, grown).max(-0.7) + ride, at.z);
     if flat_.len() > 0.12 {
         face(c, flat_, 9.0);
     }
@@ -392,8 +448,8 @@ impl Land {
         // Of their own chance: a sea that is opened again goes on exactly as it would have.
         let luck = &mut Luck(u64::from(self.tick) + 77);
         if self.fruit.is_empty() {
-            self.fruit = vec![None; BUSHES * 3];
-            self.ripe = vec![0; BUSHES * 3];
+            self.fruit = vec![None; SPOTS];
+            self.ripe = vec![0; SPOTS];
         }
         if self.beasts.is_empty() {
             for (t, tribe) in TRIBE.iter().enumerate() {
@@ -412,7 +468,7 @@ impl Land {
         self.beasts.retain(|b| b.role != Role::Totem);
         for (n, t) in self.totems.clone().into_iter().enumerate() {
             let a = n as f32 / TOTEMS as f32 * TAU;
-            let at = stand(POND.x + a.sin() * 18.0, POND.z + a.cos() * 18.0);
+            let at = stand(POND.x + a.sin() * 18.0, POND.z + a.cos() * 18.0, self.grown());
             let k = self.settle(0, Role::Totem, n, at, luck);
             let b = &mut self.beasts[k];
             (b.body.genes, b.body.owner, b.body.name, b.body.nick) = (t.genes, t.who, t.name, "Хранитель суши".into());
@@ -425,13 +481,13 @@ impl Land {
         }
     }
 
-    fn flash(&mut self, what: What, at: V, a: u16, b: u16) {
+    pub(crate) fn flash(&mut self, what: What, at: V, a: u16, b: u16) {
         self.flashes.push(Flash { what, at, a, b });
     }
 
     /// Whoever walks ashore: at the edge of the beach, a little apart from the last.
     fn arrive(&mut self, who: i64, mut c: Creature, luck: &mut Luck) {
-        let at = stand(luck.between(-6.0, 6.0), 70.0);
+        let at = stand(luck.between(-6.0, 6.0), wide(self.grown()) - 8.0, self.grown());
         c.go = Motion { at, turn: Turn::to(v(0.0, 0.0, -1.0)), ..Motion::default() };
         (c.nitro, c.burn, c.slide, c.prey, c.foe, c.rev) = (1.0, false, 0.0, 0, 0, c.rev.wrapping_add(1));
         c.hp = c.able.life;
@@ -509,6 +565,7 @@ impl Land {
             self.join(who, tribe, at, luck);
         }
         if first {
+            self.deed(who, 10.0, players);
             let at = self.beasts.iter().filter(|b| b.tribe == tribe).map(|b| (b.body.go.at, b.body.id)).collect::<Vec<_>>();
             for (at, id) in at {
                 self.flash(What::Joy, at, id, 1);
@@ -552,6 +609,9 @@ impl Land {
             w.acted = tick + SECOND;
             return;
         }
+        if matches!(act, Act::Spit | Act::Lull) {
+            return self.organ(who, act, players, luck);
+        }
         w.acted = tick + if act == Act::Bite { 5 } else { 9 };
         let (at, id, reach, talk) = (w.body.go.at, w.body.id, w.body.reach(), w.talk);
         if act == Act::Bite {
@@ -559,10 +619,14 @@ impl Land {
         }
         w.show = Some((act, tick + 12));
         self.flash([What::Song, What::Dance, What::Gift, What::Roar][act as usize], at, id, 0);
-        let (rank, choir) = self.bonds.get(&who).map_or((0, 0), |b| (b.rank, b.follow.len()));
+        let rank = self.bonds.get(&who).map_or(0, |b| b.rank);
+        let choir = self.beasts.iter().filter(|b| b.role == Role::Follower && b.body.owner == who).count();
         let hears = if rank >= 3 { NEAR + 5.0 } else { NEAR };
         for b in self.beasts.iter_mut().filter(|b| b.role == Role::Follower && b.body.owner == who && act != Act::Gift) {
             b.show = Some((act, tick + 12));
+        }
+        if act == Act::Roar && self.strike(who, at, hears, 0.7 + 0.25 * choir as f32) {
+            return;
         }
         // Another player who has just done the same to one, or is now asked to.
         let other = self.walkers.iter().filter(|(k, o)| **k != who && !o.hidden && flat(o.body.go.at, at) < NEAR).min_by(|a, b| flat(a.1.body.go.at, at).total_cmp(&flat(b.1.body.go.at, at))).map(|(k, o)| (*k, o.body.id));
@@ -679,6 +743,9 @@ impl Land {
         if bite <= 0.0 {
             return;
         }
+        if self.strike(who, at + v(front.x, 0.0, front.z) * 2.0, reach + 3.0, 0.9 + bite.min(6.0) * 0.12) {
+            return self.flash(What::Bite, at + v(front.x, 0.0, front.z) * 3.0, id, 0);
+        }
         let Some(n) = (0..self.beasts.len()).filter(|n| {
             let b = &self.beasts[*n];
             let to = b.body.go.at - at;
@@ -783,6 +850,7 @@ impl Land {
         // Nobody here is thought of while nobody looks and nobody walks.
         let awake = self.walkers.keys().any(|who| players.get(who).is_some_and(|p| p.open > 0 || tick.saturating_sub(p.seen) < AWAY));
         self.people();
+        self.beasts.retain(|b| b.leaves == 0 || b.leaves > tick);
         let lost: Vec<i64> = self.walkers.iter().filter(|(who, w)| players.get(who).is_none_or(|p| p.creature != w.body.id)).map(|(who, _)| *who).collect();
         let mut back: Vec<Creature> = Vec::new();
         for who in lost {
@@ -801,6 +869,7 @@ impl Land {
                 self.lead(who, players, luck);
             }
             self.live(players, luck);
+            self.befall(players, luck);
         }
         self.told_of = (self.fresh.len(), self.gone.len(), self.flashes.len());
         back
@@ -815,9 +884,9 @@ impl Land {
     fn ripen(&mut self, luck: &mut Luck) {
         let n = self.tick as usize % self.fruit.len();
         for n in if self.tick < 2 || self.fruit.iter().all(Option::is_none) { 0..self.fruit.len() } else { n..n + 1 } {
-            if self.fruit[n].is_none() && self.tick >= self.ripe[n] {
+            if self.fruit[n].is_none() && self.tick >= self.ripe[n].max(self.barren) && n / 3 < BUSHES + 3 * usize::from(self.grown()) {
                 let (b, a) = (bush(n / 3), (n % 3) as f32 * 2.1 + luck.part());
-                let at = stand(b.x + a.sin() * 2.3, b.z + a.cos() * 2.3) + v(0.0, 0.45, 0.0);
+                let at = stand(b.x + a.sin() * 2.3, b.z + a.cos() * 2.3, self.grown()) + v(0.0, 0.45, 0.0);
                 self.fruit[n] = Some(Crumb { at, worth: 9.0 });
                 self.fresh.push(n as u16);
             }
@@ -838,7 +907,7 @@ impl Land {
     fn pace(&self, who: i64) -> f32 {
         let Some(w) = self.walkers.get(&who) else { return 6.0 };
         let rank = self.bonds.get(&who).map_or(0, |b| b.rank);
-        (5.6 + (w.body.able.speed * 0.15).min(1.6) + w.body.reach() * 0.25) * if rank >= 2 { 1.12 } else { 1.0 }
+        (5.6 + (w.body.able.speed * 0.15).min(1.6) + w.body.reach() * 0.25) * can(&w.body).quick() * if rank >= 2 { 1.12 } else { 1.0 } * if w.lift > 1.0 { 1.15 } else if self.flood(self.tick) > w.body.go.at.y { 0.6 } else { 1.0 }
     }
 
     /// A step of one player's creature.
@@ -847,17 +916,22 @@ impl Land {
         let Some((steer, steered, on)) = players.get(&who).map(|p| (p.steer, p.steered, p.open > 0 || tick.saturating_sub(p.seen) < AWAY)) else { return };
         let pace = self.pace(who);
         let alone = steered == 0 || tick.saturating_sub(steered) >= HANDS_OFF;
-        let want = if on && alone { self.alone(who, luck) } else { steer };
+        let (want, grown) = (if on && alone { self.alone(who, luck) } else { steer }, self.grown());
         let Some(w) = self.walkers.get_mut(&who) else { return };
         // Whoever is long gone is not seen, but stays where they are.
         w.hidden = !on;
         if !on {
             return;
         }
+        let Can { wings, .. } = can(&w.body);
+        let wings = wings || w.wings > tick;
+        // Held on, wings beat; let go, they glide.
+        let beats = wings && w.body.burn && tick.saturating_sub(w.burnt) > 2;
+        let edge = (wide(grown) + (w.lift * 4.0).min(16.0), grown);
         let c = &mut w.body;
         let ride = fit(c, 1.0);
         if c.burn {
-            c.nitro -= BURNS * DT;
+            c.nitro -= BURNS * if beats { 0.5 } else { 1.0 } * DT;
             c.burn = c.nitro > 0.0;
         } else {
             c.nitro += FILLS * 1.5 * DT;
@@ -873,12 +947,17 @@ impl Land {
             c.slide = 0.0;
         }
         c.nitro = c.nitro.clamp(0.0, 1.0);
-        walk(c, want, pace * if c.burn { 2.0 } else { 1.0 }, ride, grip);
+        walk(c, want, pace * if c.burn { 2.0 } else { 1.0 }, ride, grip, edge);
         c.sore = c.sore.saturating_sub(1);
         c.hp = (c.hp + c.able.life * 0.02 * DT).min(c.able.life);
+        if beats {
+            w.fall = (w.fall + 30.0 * DT).min(4.5);
+        }
         if w.lift > 0.0 || w.fall > 0.0 {
-            w.lift += w.fall * DT;
-            w.fall -= 20.0 * DT;
+            w.lift = (w.lift + w.fall * DT).min(9.0);
+            if !beats {
+                w.fall = (w.fall - 20.0 * DT).max(if wings { -2.2 } else { -40.0 });
+            }
             if w.lift <= 0.0 {
                 (w.lift, w.fall) = (0.0, 0.0);
             }
@@ -982,6 +1061,7 @@ impl Land {
         let mut says: Vec<(What, V, u16, u16)> = Vec::new();
         let mut picks: Vec<(usize, u16)> = Vec::new();
         let mut attackers: HashMap<u16, usize> = HashMap::new();
+        let grown = self.grown();
         for n in 0..self.beasts.len() {
             let talking = self.walkers.values().find_map(|w| w.talk.filter(|t| t.id == self.beasts[n].body.id).map(|_| w.body.go.at));
             let thinks = (tick as usize + n).is_multiple_of(4);
@@ -1009,7 +1089,7 @@ impl Land {
                     }
                 } else {
                     // Beside and before it, where its player sees them.
-                    let side = [-1.0, 1.0, 0.45][b.slot % 3] * (reach + 2.8);
+                    let side = [-1.0, 1.0, 0.45][b.slot % 3] * (reach + 2.8 + 3.0 * (b.slot / 3) as f32);
                     let back = if b.slot == 2 { -reach - 4.5 } else { -0.6 };
                     b.goal = to + v(front.z * side - front.x * back, 0.0, -front.x * side - front.z * back);
                 }
@@ -1020,7 +1100,7 @@ impl Land {
                 pace = 5.0 + gap * 1.2;
             } else if b.away > tick || fled {
                 // Driven off: at the edge of the beach, on the far side of its nest.
-                let k = 70.0 / 46.0;
+                let k = (wide(grown) - 8.0) / 46.0;
                 b.goal = v(home.x * k + ((n * 7) % 9) as f32 - 4.0, 0.0, home.z * k + ((n * 5) % 9) as f32 - 4.0);
                 (b.run, b.asleep, b.errand) = (flat(b.goal, at) > 3.0, false, 0);
                 pace = 9.5;
@@ -1151,7 +1231,13 @@ impl Land {
                     want = want + v(at.x - o.1.x, 0.0, at.z - o.1.z).unit() * (1.0 - gap / room);
                 }
             }
-            walk(&mut b.body, want, pace, if b.asleep { ride * 0.55 } else { ride }, 4.0);
+            if b.sick > tick {
+                pace *= 0.45;
+                if (tick + n as u32).is_multiple_of(4) {
+                    b.body.hp = (b.body.hp - 0.025).max(0.05);
+                }
+            }
+            walk(&mut b.body, want, pace, if b.asleep { ride * 0.55 } else { ride }, 4.0, (wide(grown), grown));
         }
         for (what, at, a, b) in says {
             self.flash(what, at, a, b);
@@ -1170,17 +1256,97 @@ impl Land {
         }
     }
 
+    /// What a tribe feels changes, with all that comes of it.
+    pub(crate) fn pleased(&mut self, who: i64, tribe: usize, much: f32, players: &mut HashMap<i64, Player>, luck: &mut Luck) {
+        if let Some(b) = self.bonds.get_mut(&who).filter(|_| much > 0.0) {
+            b.row[tribe] = b.row[tribe].saturating_add(1);
+        }
+        self.feel(who, tribe, much, players);
+        self.won(who, tribe, 0, players, luck);
+        self.rank(who, players, luck);
+    }
+
+    pub(crate) const fn now(&self) -> u32 {
+        self.tick
+    }
+
+    /// Nothing is left on the bushes, and nothing grows on them until then.
+    pub(crate) fn bare(&mut self, till: u32) {
+        self.barren = till;
+        (0..self.fruit.len()).filter(|n| self.fruit[*n].is_some()).collect::<Vec<_>>().into_iter().for_each(|n| self.pick(n, 0));
+    }
+
+    /// After a rain every bush bears at once.
+    pub(crate) fn pour(&mut self) {
+        self.barren = 0;
+        self.ripe.fill(0);
+        let grown = self.grown();
+        for n in 0..(BUSHES + 3 * usize::from(grown)) * 3 {
+            if self.fruit[n].is_none() {
+                let (b, a) = (bush(n / 3), (n % 3) as f32 * 2.1);
+                self.fruit[n] = Some(Crumb { at: stand(b.x + a.sin() * 2.3, b.z + a.cos() * 2.3, grown) + v(0.0, 0.45, 0.0), worth: 9.0 });
+                self.fresh.push(n as u16);
+            }
+        }
+    }
+
+    pub(crate) fn flee(&mut self, tribe: usize, till: u32) {
+        self.fled[tribe] = till;
+        for b in self.beasts.iter_mut().filter(|b| b.tribe == tribe && b.role != Role::Follower && b.role != Role::Totem) {
+            (b.foe, b.errand, b.asleep, b.till) = (0, 0, false, 0);
+        }
+    }
+
+    /// Poison takes the nearest before one: it slows them and wears them down.
+    pub(crate) fn poison(&mut self, who: i64, (at, front, id): (V, V, u16), till: u32, players: &mut HashMap<i64, Player>) {
+        let tick = self.tick;
+        let near = self.beasts.iter().enumerate().filter(|(_, b)| !matches!(b.role, Role::Follower | Role::Totem) && b.away <= tick).filter(|(_, b)| { let to = b.body.go.at - at; let far = to.x.hypot(to.z); far < 15.0 && (to.x * front.x + to.z * front.z) > far * 0.75 }).min_by(|a, b| flat(a.1.body.go.at, at).total_cmp(&flat(b.1.body.go.at, at))).map(|(n, _)| n);
+        if let Some(n) = near {
+            self.beasts[n].sick = till;
+            self.hit(n, who, id, 0.2, players);
+        }
+    }
+
+    /// A light in the dark: whoever was angry near it is so no more, and by night the tribes like it.
+    pub(crate) fn calm(&mut self, who: i64, at: V, dark: bool, players: &mut HashMap<i64, Player>, luck: &mut Luck) {
+        let mut near = [false; TRIBES];
+        for b in self.beasts.iter_mut().filter(|b| !matches!(b.role, Role::Follower | Role::Totem) && flat(b.body.go.at, at) < if dark { 18.0 } else { 9.0 }) {
+            (b.foe, b.angry, b.run) = (0, 0, false);
+            near[b.tribe] = true;
+        }
+        if dark {
+            (0..TRIBES).filter(|t| near[*t]).for_each(|t| self.pleased(who, t, 3.0, players, luck));
+        }
+    }
+
+    pub(crate) fn flocks(&self, who: i64) -> bool {
+        self.beasts.iter().any(|b| b.leaves > 0 && b.body.owner == who)
+    }
+
+    /// Three more go with a player for a while.
+    pub(crate) fn flock(&mut self, who: i64, till: u32, luck: &mut Luck) {
+        let Some((at, name)) = self.walkers.get(&who).map(|w| (w.body.go.at, w.body.name.clone())) else { return };
+        for n in 0..3 {
+            let k = self.settle([ANGRY, 0, 1][n], Role::Follower, 3 + n, at + v(luck.between(-4.0, 4.0), 0.0, 2.0), luck);
+            let b = &mut self.beasts[k];
+            (b.body.owner, b.leaves) = (who, till);
+            b.body.name.clone_from(&name);
+            let id = b.body.id;
+            self.flash(What::Birth, at, id, 0);
+        }
+    }
+
     /// A player's creature is bitten: at the end of its strength it is chased off to the beach, and nothing worse.
-    fn hurt(&mut self, who: i64, by: u16, players: &mut HashMap<i64, Player>) {
+    pub(crate) fn hurt(&mut self, who: i64, by: u16, players: &mut HashMap<i64, Player>) {
         let firm = self.bonds.get(&who).is_some_and(|b| b.rank >= 5);
         let Some(w) = self.walkers.get_mut(&who) else { return };
         let c = &mut w.body;
-        c.hp -= c.able.life * 0.05 * (12.0 / (6.0 + c.able.life)).clamp(0.5, 1.0) * if firm { 0.5 } else { 1.0 };
+        c.hp -= c.able.life * 0.05 * (12.0 / (6.0 + c.able.life)).clamp(0.5, 1.0) * can(c).steady() * if firm { 0.5 } else { 1.0 };
         c.sore = 6;
         let (at, id) = (c.go.at, c.id);
         if c.hp <= 0.0 {
             c.hp = c.able.life * 0.5;
-            c.go.at = stand(0.0, 70.0);
+            c.go.at = stand(0.0, 70.0, 0);
             c.go.vel = V::default();
             (w.carry, w.talk, w.foe, w.next) = (false, None, 0, self.tick + 5 * SECOND);
             for b in self.beasts.iter_mut().filter(|b| b.foe == id) {
@@ -1227,8 +1393,8 @@ impl Land {
         let near = self.beasts.iter().filter(|m| !matches!(m.role, Role::Follower | Role::Totem) && m.away <= self.tick).map(|m| (flat(m.body.go.at, at), m)).filter(|(d, _)| *d < NEAR + 3.0).min_by(|a, b| a.0.total_cmp(&b.0));
         let by = self.walkers.iter().any(|(k, o)| *k != who && !o.hidden && flat(o.body.go.at, at) < NEAR);
         Some(serde_json::json!({
-            "rank": b.rank, "title": Self::title(b), "gives": RANKS[usize::from(b.rank.min(7))].1, "goal": self.goal(who), "wide": WIDE,
-            "ride": w.body.go.at.y - w.lift - height(at.x, at.z).max(-0.7), "pace": self.pace(who), "carry": w.carry, "bite": w.body.able.bite > 0.0,
+            "rank": b.rank, "title": Self::title(b), "gives": RANKS[usize::from(b.rank.min(7))].1, "goal": self.goal(who), "wide": wide(self.grown()),
+            "ride": w.body.go.at.y - w.lift - height_at(at.x, at.z, self.grown()).max(-0.7), "pace": self.pace(who), "carry": w.carry, "bite": w.body.able.bite > 0.0,
             "talk": w.talk.map(|t| serde_json::json!([t.id, t.act.id(), WAITS.saturating_sub(self.tick - t.from)])),
             "near": near.map(|(_, m)| serde_json::json!([m.body.id, m.tribe])), "met": near.is_some() || by, "line": LINE,
             "hour": (self.tick % DAY) as f32 / DAY as f32, "night": night(self.tick), "follow": b.follow.len(), "heir": b.rank >= 7,
@@ -1297,7 +1463,7 @@ impl Sea {
             (w.body.burn, w.burnt) = (true, tick);
         } else if !on {
             if w.body.burn && tick.saturating_sub(w.burnt) <= 2 && w.lift <= 0.0 {
-                w.fall = 8.0;
+                w.fall = can(&w.body).jump;
             }
             w.body.burn = false;
         }
@@ -1330,6 +1496,17 @@ impl Sea {
         for c in self.land.step(self.tick, &mut self.players, &mut self.luck) {
             self.wet(c);
         }
+        for text in std::mem::take(&mut self.land.loud) {
+            self.marvel(text);
+        }
+    }
+
+    /// What a player is told of the land and of what befalls it.
+    #[must_use]
+    pub fn land_told(&self, who: i64) -> Option<serde_json::Value> {
+        let mut told = self.land.told(who)?;
+        told["more"] = self.land.told_shore(who, &self.players);
+        Some(told)
     }
 
     /// What a save does not know is worked out again.

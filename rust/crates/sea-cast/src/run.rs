@@ -184,7 +184,7 @@ fn told(sea: &Sea, who: i64) -> Option<(sea_world::V, Value)> {
     value["up"] = sea.height_sign(who);
     value["shore"] = json!(p.rung >= sea_world::land::SHORE);
     // On land the water's dangers and offers are nothing to it.
-    if let Some(land) = sea.land.told(who) {
+    if let Some(land) = sea.land_told(who) {
         (value["cruise"], value["pace"], value["flow"]) = (land["pace"].clone(), land["pace"].clone(), json!([0, 0, 0]));
         (value["danger"], value["food_ids"], value["fear_ids"], value["offer"], value["deed"]) = (Value::Null, json!([]), json!([]), json!([]), Value::Null);
         value["land"] = land;

@@ -67,7 +67,7 @@ fn a_herd_is_led_to_a_mountain_in_half_an_hour() {
             let talk = w.talk;
             sea.ask(Ask::Steer { who: ME, want });
             if let Some(t) = talk.filter(|t| sea.tick - t.from == SECOND) {
-                let act = if sea.tick % 5 == 0 { Do::Gift } else { t.act };
+                let act = if sea.tick.is_multiple_of(5) { Do::Gift } else { t.act };
                 sea.ask(Ask::Social { who: ME, act });
             }
             sea.step();
