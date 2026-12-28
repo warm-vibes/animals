@@ -10,7 +10,7 @@
 //   animal.js   an animal's card, and one's own                              admin.js   the stream's addresses
 //   door.js     from the plain page into Telegram                            arrive.js  what a link was carrying
 //   ton.js      paying in TON, on the plain page only                        letters.js the evening letters
-//   bout.js     the rope everyone pulls for an animal's life
+//   bout.js     the chase, three rounds of choices
 //   visit.js    to where a line of news happened
 //   land.js     new land as it is shown
 //   desk.js     the admins' prices, chat, channel and transfers

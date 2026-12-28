@@ -405,6 +405,7 @@ const fn why(refused: &str) -> &'static str {
         b"NoneLeft" => "этого вида на острове уже нет",
         b"NoLand" => "для неё здесь нет земли",
         b"ended" | b"Ended" => "этот мир уже погиб",
+        b"NoChase" => "погоня уже решилась",
         b"twice" => "этот счёт уже был оплачен раньше",
         _ => "мир не смог её принять",
     }
@@ -447,6 +448,9 @@ pub(crate) fn why_back(book: &Book, id: &str, reason: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_lowercase().chain(letters).collect())
 }
 
+/// Of a card of the chase with no chase to lay it into.
+const NO_CHASE: &str = "Погоня уже решилась. Следующая через несколько минут";
+
 /// Why a power cannot be bought just now, in words for the viewer; None when it can. Asked before an invoice is
 /// made and again before its payment is let through, so that stars are not taken only to be given back.
 #[must_use]
@@ -459,6 +463,9 @@ pub fn unfit(now: &Now, power: Power, kind: Option<Kind>) -> Option<&'static str
     }
     if now.ended {
         return Some("Этот мир погиб. Новый начнётся через полминуты");
+    }
+    if power.of_chase() && !now.menu.iter().any(|item| item.id == power.id()) {
+        return Some(NO_CHASE);
     }
     // Having some of a kind does not promise a litter (it takes a grown female): that one may still come back.
     let gone = matches!(power, Power::Litter | Power::Plague) && kind.is_some_and(|k| now.counts[k.index()] == 0);

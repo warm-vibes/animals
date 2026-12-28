@@ -4,7 +4,7 @@
 
 use crate::scene::View;
 use crate::timeline::{Spot, Timeline};
-use island_core::feed::{COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, OUTCOME, RESTING, STRUGGLE, YOUNG};
+use island_core::feed::{COURTING, DYING, EATING, FLEEING, HURRYING, HURT, NEWBORN, OLD, LAST_CHANCE, OUTCOME, RESTING, REVEAL, ROUND, YOUNG};
 use island_core::{Ground, Kind, Land, Vec2, CELL, SECTOR_CELLS};
 use island_sound::{Age, Feel, Mood, Music, Scene, Source, SourceKind, Sting};
 use std::collections::BTreeMap;
@@ -260,7 +260,7 @@ pub struct Listener {
     /// The animal the camera is with, and for how long; the last whose tune was played, and how long ago.
     with: Option<(u32, f32)>,
     tuned: (Option<u32>, f32),
-    /// The bout heard of last, its phase, and how many of its last seconds have been struck.
+    /// The bout heard of last, its phase and its round.
     bout: (u32, u8, u8),
 }
 
@@ -289,11 +289,10 @@ impl Listener {
         }
     }
 
-    /// A bout is heard to begin, to come to its last seconds, and to end.
+    /// A bout is heard to begin, to close its rounds well or ill, to come to its last chance, and to end.
     fn bout(&mut self, line: &Timeline) {
         let Some(bout) = &line.bout else { return };
-        let struck = if bout.phase == STRUGGLE && bout.left <= 10.0 { 2 - (bout.left / 5.0).min(1.0) as u8 } else { 0 };
-        let now = (bout.n, bout.phase, struck);
+        let now = (bout.n, bout.phase, bout.round);
         if now == self.bout {
             return;
         }
@@ -301,7 +300,10 @@ impl Listener {
         self.sting(match bout.phase {
             OUTCOME if bout.lives => Sting::Gold,
             OUTCOME => Sting::Loss,
-            STRUGGLE if struck > 0 => Sting::Hell,
+            REVEAL if bout.delta > 0 => Sting::Good,
+            REVEAL if bout.delta < 0 => Sting::Ill,
+            LAST_CHANCE => Sting::Hell,
+            ROUND | REVEAL => Sting::Born,
             _ => Sting::Ill,
         });
     }

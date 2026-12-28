@@ -42,11 +42,11 @@ export async function post(what, body) {
 /** On the plain page an act opens the way into Telegram instead: true when it did. */
 export function needTelegram(want) { if (tg) return false; tell('door', want); return true }
 
-/** Asks for something free; true when it was done, and otherwise the viewer has been told why not. */
-export async function ask(what, body, want) {
+/** Asks for something free; true when it was done, or all that was answered when the `whole` is wanted, and otherwise the viewer has been told why not. */
+export async function ask(what, body, want, whole = false) {
   if (needTelegram(want || what)) return false
   const r = await post(what, body); if (r.error) { toast(r.error); return false }
-  buzz('pick'); return true
+  buzz('pick'); return whole ? r : true
 }
 
 /** Asks the server for an invoice and has Telegram show it; true once it is paid. */

@@ -195,38 +195,55 @@ pub enum Said {
     },
 }
 
-/// A bout: one animal, what comes for it, and the rope that viewers pull.
+/// A bout: one animal, what comes for it, and the rounds in which viewers choose how it runs. Side 0 is for it, side 1
+/// against it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bout {
     pub n: u32,
-    /// `OMEN`, `STRUGGLE` or `OUTCOME`, and the seconds it has left as the stretch ends.
+    /// `OMEN`, `ROUND`, `REVEAL`, `LAST` or `OUTCOME`, and the seconds it has left as the stretch ends.
     pub phase: u8,
+    pub round: u8,
     pub left: f32,
     pub hero: u32,
     pub name: String,
     pub kind: u8,
+    pub foe: String,
     pub line: String,
-    pub threat: String,
-    /// How likely it is to live, of 100: where the knot of the rope is.
-    pub odds: u8,
-    /// How many pulled for its life and against it, and how many guessed the one and the other.
+    /// The three moves of each side in a word, and the names of their pictures: move `n` of side 0 beats move `n` of side
+    /// 1, which beats move `n + 1` of side 0.
+    pub moves: [[String; 3]; 2],
+    pub pics: [[String; 3]; 2],
+    /// The move the place favours, of side 0; and what each side likes best when nobody chooses for it.
+    pub best: u8,
+    pub habits: [u8; 2],
+    /// How far they are apart, in paws from 0 to 5.
+    pub gap: u8,
+    /// How many have chosen for each side, and who did last.
     pub people: [u32; 2],
-    pub guessed: [u32; 2],
-    /// Who pulled last, and whether for its life.
     #[serde(skip_serializing_if = "nothing")]
-    pub push: Option<(String, bool)>,
-    /// How it came out: in words, whose hand it was, and who had guessed it.
+    pub push: Option<(String, u8)>,
+    /// Once the round is over: what was chosen, how many chose what, what it did to the gap, and that in words.
+    #[serde(skip_serializing_if = "nothing")]
+    pub chosen: Option<[u8; 2]>,
+    pub marks: [[u32; 3]; 2],
+    pub delta: i8,
+    pub told: String,
+    /// The last card laid into the round: whose, its name, and what it does.
+    #[serde(skip_serializing_if = "nothing")]
+    pub card: Option<(String, String, String)>,
+    /// In the last chance, how near it is to getting away, of 100.
+    pub steps: u8,
+    /// How it came out: whether it lives, in words, by what turn, whose hand it was, and whom to care for after it.
     pub lives: bool,
     pub title: String,
-    pub decided: String,
-    pub right: String,
-    /// Its chance in a word, in its last seconds; how near it was, when chance went against the rope; and whom to care
-    /// for after it, with what to say of them.
-    pub word: String,
     pub after: String,
+    pub decided: String,
     #[serde(skip_serializing_if = "nothing")]
     pub next: Option<(u32, String)>,
+    /// Who reads the other side best just now, and how many rounds in a row.
+    #[serde(skip_serializing_if = "nothing")]
+    pub seer: Option<(String, u16)>,
 }
 
 /// A card a viewer has played: when, who, and what it was. `icon` is a power's name, and `kind` whom it is for.
@@ -255,8 +272,10 @@ pub struct Opening {
 }
 
 pub const OMEN: u8 = 1;
-pub const STRUGGLE: u8 = 2;
-pub const OUTCOME: u8 = 3;
+pub const ROUND: u8 = 2;
+pub const REVEAL: u8 = 3;
+pub const LAST_CHANCE: u8 = 4;
+pub const OUTCOME: u8 = 5;
 
 /// How a line of the news is told: only shown; with a sound; and with a phone shaken for it as well, as every line
 /// was before this was told.

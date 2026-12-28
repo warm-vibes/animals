@@ -1,10 +1,12 @@
 // Makes crates/island-draw/art/hud.png, the page's drawings as the video wants them: run once in a browser, on a page
 // that has assets/pixel.js with `ICONS, icon, scene, frameOf, SCENES, HOMES` exported from it, whenever one of those has
-// changed. Rows: the icons, 18 dots each; the scenes of the cards, 30 by 24, in their three looks; the four seasons
+// changed. Rows: the icons, 18 dots each, those of the moves beside the seasons; the scenes of the cards, 30 by 24, in their three looks; the four seasons
 // an animal stands in; the frames, 40 by 54, good and ill by rarity; the grain of the wood. `kit.rs` reads it.
 import { ICONS, icon, scene, frameOf, SCENES, blank } from './assets/pixel.js'
 const out = blank(432, 232), g = out.getContext('2d')
-Object.keys(ICONS).forEach((name, i) => g.drawImage(icon(name, true), i * 18, 0))
+const names = Object.keys(ICONS), first = names.indexOf('wave')
+names.slice(0, first).forEach((name, i) => g.drawImage(icon(name, true), i * 18, 0))
+names.slice(first).forEach((name, i) => g.drawImage(icon(name, true), 126 + i * 18, 94))
 ;[...Object.keys(SCENES), 'leaf', 'flame'].forEach((name, i) => {
   for (let f = 0; f < 3; f++) { const c = blank(30, 24); scene(c.getContext('2d'), { icon: name, good: name !== 'flame' }, f); g.drawImage(c, i * 30, 20 + f * 24) }
 })

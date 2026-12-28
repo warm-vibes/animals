@@ -23,6 +23,12 @@ pub enum Power {
     Wolves,
     Fire,
     Meteor,
+    // Of the chase: laid only while one is on, into its round.
+    Breath,
+    Fog,
+    Bone,
+    Trap,
+    Aid,
 }
 
 /// Why a power could not be carried out; whoever paid for it is owed it back.
@@ -49,13 +55,22 @@ pub enum Refused {
     Needless,
     /// As many shelters and revolts go on at once as may.
     Busy,
+    /// It is for a chase, and none is on that it could still change.
+    NoChase,
 }
 
 impl Power {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 17] = [
         Self::Rain, Self::Bloom, Self::Heal, Self::Litter, Self::Ark, Self::NewLand,
         Self::Drought, Self::Frost, Self::Plague, Self::Wolves, Self::Fire, Self::Meteor,
+        Self::Breath, Self::Fog, Self::Bone, Self::Trap, Self::Aid,
     ];
+
+    /// Whether it is of the chase, and does nothing to the world beside.
+    #[must_use]
+    pub const fn of_chase(self) -> bool {
+        matches!(self, Self::Breath | Self::Fog | Self::Bone | Self::Trap | Self::Aid)
+    }
 
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -72,6 +87,11 @@ impl Power {
             Self::Wolves => "wolves",
             Self::Fire => "fire",
             Self::Meteor => "meteor",
+            Self::Breath => "breath",
+            Self::Fog => "fog",
+            Self::Bone => "bone",
+            Self::Trap => "trap",
+            Self::Aid => "aid",
         }
     }
 
@@ -82,7 +102,7 @@ impl Power {
 
     #[must_use]
     pub const fn good(self) -> bool {
-        matches!(self, Self::Rain | Self::Bloom | Self::Heal | Self::Litter | Self::Ark | Self::NewLand)
+        matches!(self, Self::Rain | Self::Bloom | Self::Heal | Self::Litter | Self::Ark | Self::NewLand | Self::Breath | Self::Fog | Self::Bone)
     }
 
     #[must_use]
@@ -94,8 +114,8 @@ impl Power {
     #[must_use]
     pub const fn stars(self) -> u32 {
         match self {
-            Self::Rain | Self::Bloom => 25,
-            Self::Heal | Self::Litter | Self::Drought | Self::Frost => 50,
+            Self::Rain | Self::Bloom | Self::Breath | Self::Trap => 25,
+            Self::Fog | Self::Bone | Self::Aid | Self::Heal | Self::Litter | Self::Drought | Self::Frost => 50,
             Self::Plague => 75,
             Self::Wolves | Self::Fire => 100,
             Self::Ark => 150,
@@ -119,6 +139,11 @@ impl Power {
             Self::Plague => ("Мор", "Болезнь у вида: слабеют, заражают своих"),
             Self::Wolves => ("Стая волков", "Пять голодных волков выходят к самому большому стаду"),
             Self::Fire => ("Пожар", "Огонь там, куда смотрит камера. Дальше как повезёт"),
+            Self::Breath => ("Второе дыхание", "Отрыв +1 сразу"),
+            Self::Fog => ("Туман", "В этом раунде отрыв не сократится"),
+            Self::Bone => ("Кость", "Стая грызётся: раунд за жертвой, отрыв +1"),
+            Self::Trap => ("Капкан", "Отрыв −1 сразу"),
+            Self::Aid => ("Подмога", "Удача охотников в этом раунде весит на 1 больше"),
             Self::Meteor => ("Метеорит", "Удар в центр кадра: воронка, огонь, никого живого рядом"),
         }
     }
@@ -129,6 +154,9 @@ impl World {
     pub fn cast(&mut self, power: Power, kind: Option<Kind>, by: &str, at: Vec2) -> Result<(), Refused> {
         if self.ended {
             return Err(Refused::Ended);
+        }
+        if power.of_chase() {
+            return self.chase_card(power, by);
         }
         let kind = if power.of_a_kind() { Some(kind.ok_or(Refused::NoKind)?) } else { None };
         let time = self.time;
@@ -206,6 +234,8 @@ impl World {
                 self.ignite(at);
                 self.crater(at);
             }
+            // Carried out above: they are the chase's.
+            Power::Breath | Power::Fog | Power::Bone | Power::Trap | Power::Aid => {}
         }
         self.note_cast(power, kind, by, place);
         self.events.push(Event::Cast { power, kind, by: by.to_owned(), at: place });

@@ -28,7 +28,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use island_core::{Kind, Sector, Vec2};
-use island_world::bout::Pushed;
 use island_world::deed::Deed;
 use island_world::Power;
 use serde::Deserialize;
@@ -72,7 +71,7 @@ const PAGE: [&str; 30] = [
 ];
 
 /// All that a page may ask for at `/api/`, but for its sign of life.
-const ASKS: [&str; 14] = ["look", "tug", "guess", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
+const ASKS: [&str; 14] = ["look", "move", "steps", "me", "mine", "push", "vote", "cheer", "adopt", "find", "invoice", "gift", "streams", "desk"];
 
 /// An invoice a viewer asked for and has not paid yet: its order's number, and when it was asked for.
 struct Bill {
@@ -627,7 +626,7 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
     let viewer = format!("tg:{}", person.id);
     let (uid, dev) = (person.id, person.id == DEV);
     let admin = dev || app.admins.contains(&person.id);
-    if !dev && !matches!(what, "me" | "tug" | "look") {
+    if !dev && !matches!(what, "me" | "move" | "steps" | "look") {
         // Whoever is on the island is not written to about it.
         aside(&app, move |app| app.book.here(uid)).await;
     }
@@ -683,15 +682,27 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 say(StatusCode::CONFLICT, "Голосование уже закрыто")
             }
         }
-        "tug" => {
-            let Some(saves) = body["saves"].as_bool() else { return say(StatusCode::BAD_REQUEST, "За кого?") };
+        // A choice in a round, or with none only a look at one's own side and record.
+        "move" => {
+            let choice = body["side"].as_u64().zip(body["what"].as_u64()).map(|(side, what)| (side.min(9) as usize, what.min(9) as u8));
             let (reply, answer) = oneshot::channel();
-            app.hub.send(Ask::Tug { viewer, shown: person.name, saves, reply });
-            match answer.await {
-                Ok(Pushed::Done) => done(json!({"ok": true})),
-                Ok(Pushed::Soon) => done(json!({"ok": false})),
-                _ => say(StatusCode::CONFLICT, "Схватка уже решена"),
+            app.hub.send(Ask::Move { viewer, shown: person.name, choice, reply });
+            let Ok((taken, peek)) = answer.await else { return say(StatusCode::SERVICE_UNAVAILABLE, "Минуту") };
+            if choice.is_some() && !taken {
+                return say(StatusCode::CONFLICT, "Раунд уже закрыт");
             }
+            if taken && peek.reader.seen == 0 {
+                aside(&app, move |app| app.step(uid, Step::Acted)).await;
+            }
+            let of = |n: u8| if n == u8::MAX { Value::Null } else { json!(n) };
+            let reader = &peek.reader;
+            done(json!({"ok": taken, "side": of(peek.side), "what": of(peek.what), "marks": peek.marks, "read": reader.read, "seen": reader.seen, "streak": reader.streak, "best": reader.best, "hit": reader.hit}))
+        }
+        "steps" => {
+            let Some(side) = body["side"].as_u64().filter(|side| *side < 2) else { return say(StatusCode::BAD_REQUEST, "За кого?") };
+            let (reply, answer) = oneshot::channel();
+            app.hub.send(Ask::Steps { viewer, shown: person.name, side: side as usize, steps: body["steps"].as_u64().unwrap_or(1).min(9) as u32, reply });
+            done(json!({"ok": answer.await.unwrap_or(false)}))
         }
         // They have gone to see one of the news: the common camera may follow, if several do.
         "look" => {
@@ -699,17 +710,6 @@ async fn ask(State(app): State<Arc<App>>, Route(what): Route<String>, Json(body)
                 app.hub.looks(uid, &note);
             }
             done(json!({"ok": true}))
-        }
-        "guess" => {
-            let Some(lives) = body["lives"].as_bool() else { return say(StatusCode::BAD_REQUEST, "Да или нет?") };
-            let (reply, answer) = oneshot::channel();
-            app.hub.send(Ask::Guess { viewer, shown: person.name, lives, reply });
-            if answer.await.unwrap_or(false) {
-                aside(&app, move |app| app.step(uid, Step::Acted)).await;
-                done(json!({"ok": true}))
-            } else {
-                say(StatusCode::CONFLICT, "Схватка уже началась")
-            }
         }
         "cheer" => match body["kind"].as_u64().and_then(|k| Kind::of(k as usize)) {
             Some(kind) => {

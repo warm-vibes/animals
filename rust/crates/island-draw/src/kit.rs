@@ -12,6 +12,9 @@ const ICONS: [&str; 24] = [
     "rain", "grass", "heal", "brood", "ark", "lands", "dry", "frost", "plague", "wolves", "fire", "meteor", "snd", "mute", "map", "sun", "rainc", "snow", "leaf", "flame", "eye", "crown",
     "mast", "back",
 ];
+/// Those of the moves, in a row of their own.
+const MOVES: [&str; 9] = ["wave", "tree", "herd", "hole", "zig", "ring", "chase", "eyes", "horn"];
+const MOVES_AT: (usize, usize) = (126, 94);
 const ICON: usize = 18;
 const SCENES: [&str; 14] = ["rain", "grass", "heal", "brood", "ark", "lands", "dry", "frost", "plague", "wolves", "fire", "meteor", "leaf", "flame"];
 /// A card is so many dots across and down.
@@ -106,6 +109,11 @@ fn look(icon: &str) -> &str {
         "litter" => "brood",
         "land" => "lands",
         "drought" => "dry",
+        "breath" => "heal",
+        "fog" => "frost",
+        "bone" => "brood",
+        "trap" => "plague",
+        "aid" => "wolves",
         icon => icon,
     }
 }
@@ -246,11 +254,13 @@ impl Kit {
 
     /// An icon at `dots` pixels a dot, from its left upper corner; and how wide it is.
     pub fn icon(&self, frame: &mut Frame, name: &str, x: i32, y: i32, dots: usize) -> i32 {
-        let Some(n) = ICONS.iter().position(|one| *one == look(name)) else { return 0 };
+        let first = ICONS.iter().position(|one| *one == look(name)).map(|n| (n * ICON, 0, n < 12));
+        let of_move = || MOVES.iter().position(|one| *one == name).map(|n| (MOVES_AT.0 + n * ICON, MOVES_AT.1, false));
+        let Some((left, top, large)) = first.or_else(of_move) else { return 0 };
         // Those of twelve dots leave a part of their square empty.
-        let side = if n < 12 { 18 } else { 14 };
+        let side = if large { 18 } else { 14 };
         let long = (side * dots) as f32;
-        frame.draw(&self.sheet, [n * ICON, 0, side, side], [x as f32, y as f32, long, long], 255);
+        frame.draw(&self.sheet, [left, top, side, side], [x as f32, y as f32, long, long], 255);
         long as i32
     }
 
