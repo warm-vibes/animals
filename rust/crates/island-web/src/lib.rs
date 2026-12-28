@@ -446,6 +446,16 @@ impl Viewer {
         self.flight = None;
     }
 
+    /// Straight to a place of the world, near enough to see who is there: false when it lies outside the open land.
+    pub fn visit(&mut self, x: f32, y: f32) -> bool {
+        let to = Vec2::new(x, y);
+        let there = to.is_finite() && self.in_reach(to);
+        if there {
+            self.fly(to, 1.15);
+        }
+        there
+    }
+
     /// From far off, a tap flies down to the herd nearest it, or to the place itself: true when the map took it.
     pub fn descend(&mut self, x: f32, y: f32) -> bool {
         if self.view.k >= FAR {

@@ -66,6 +66,7 @@ let sought = null
 on('fly', animal => {
   sought = { animal, till: performance.now() + 14000, mapped: 0, down: false }
   if (seen(shownLast)) return
+  if (animal.at && viewer.visit(...animal.at)) return fill()
   viewer.map(); sought.mapped = performance.now()
   if (!animal.at || !(game.state && game.state.land)) toast(`${animal.name} далеко отсюда. Спустись к стаду: имя горит золотом`)
 })
@@ -77,6 +78,7 @@ on('frame', now => {
   if (performance.now() > sought.till) { sought = null; return }
   const label = seen(now)
   if (label) {
+    sought.till = performance.now() + 14000 // for as long as it is in sight
     const dx = canvas.width / 2 - label.x, dy = canvas.height * .42 - label.y
     viewer.roam(dx * .1, dy * .1, 1, 0, 0)
     if (now.scale > 1) viewer.roam(0, 0, 1.03, label.x, label.y)
