@@ -197,7 +197,7 @@ async fn aside<T: Send + 'static>(app: &Arc<App>, ask: impl FnOnce(&Book) -> T +
 /// into the order before the invoice is made, and are what is carried out.
 async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
     let Some(power) = body["power"].as_str().and_then(Power::of) else { return say(StatusCode::BAD_REQUEST, "Такой силы нет") };
-    let target = Target { who: person.id };
+    let target = Target { who: person.id, n: body["n"].as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0) };
     let (reply, answer) = oneshot::channel();
     app.hub.send(Ask::Fits { power, target, reply });
     match tokio::time::timeout(Duration::from_secs(3), answer).await {
@@ -207,7 +207,7 @@ async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
     }
     let mut gift = person.dev || person.admin && body["gift"] == json!(true);
     // What only helps oneself may be had for nothing now and then; what turns the water over is paid for.
-    if !gift && power.own() && power != Power::Return && body["gift"] == json!(true) {
+    if !gift && power.own() && !matches!(power, Power::Return | Power::Skin) && body["gift"] == json!(true) {
         let (reply, answer) = oneshot::channel();
         app.hub.send(Ask::Spend { who: person.id, reply });
         if !matches!(tokio::time::timeout(Duration::from_secs(3), answer).await, Ok(Ok(true))) {
@@ -219,7 +219,7 @@ async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
     if !gift && !own && app.bot.off() {
         return say(StatusCode::CONFLICT, "Пока здесь ничего не продаётся");
     }
-    let (uid, stars) = (person.id, power.stars());
+    let (uid, stars) = (person.id, power.price(target));
     let id = hex::encode(&Sha256::digest(format!("{uid}{}{:?}{}", unix(), std::time::Instant::now(), power.id()))[..8]);
     let order = Order { id: id.clone(), uid, name: person.name, username: person.username, power: power.id().to_owned(), target: Some(target), stars, gift, charge: None };
     if own {
@@ -241,7 +241,7 @@ async fn cast(app: &Arc<App>, person: Person, body: &Value) -> Response {
         Some(false) => return say(StatusCode::TOO_MANY_REQUESTS, "Слишком много неоплаченных счетов. Попробуй через полчаса"),
         None => return say(StatusCode::SERVICE_UNAVAILABLE, ASLEEP),
     }
-    let (label, note, hope) = power.words();
+    let ((_, note, hope), label) = (power.words(), power.title(target));
     let invoice = json!({"title": label, "description": format!("{note}. {hope}"), "payload": id, "currency": "XTR", "prices": [{"label": label, "amount": stars}]});
     match app.bot.call("createInvoiceLink", invoice, 20).await {
         Ok(Value::String(link)) => done(json!({"ok": true, "order": id, "link": link})),

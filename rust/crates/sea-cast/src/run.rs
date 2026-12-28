@@ -1,6 +1,7 @@
 //! The sea's own thread: eight steps a second, the frames of the areas somebody looks at, and a save every minute.
 
 use crate::hub::{Ask, Hub, Mine, Packet, unix};
+use sea_world::skins;
 use sea_world::draft;
 use sea_world::body::{Cell, Edit, Genes, build, whole};
 use sea_world::rise::{self, RUNGS, TOP};
@@ -57,7 +58,7 @@ fn answer(sea: &mut Sea, folder: &Path, ask: Ask) {
                 return;
             }
             if thanks && !again {
-                sea.thank(&by, power.words().0);
+                sea.thank(&by, &power.title(target));
             }
             if !order.is_empty() {
                 sea.last_order = order;
@@ -142,6 +143,9 @@ fn edit(sea: &Sea, who: i64, no: Option<&str>) -> Value {
     json!({
         "no": no, "anew": d.anew.map(|c| c.words().0), "body": body(&d.genes, &cells, &can), "was": body(&d.base, &[], &draft::shown(&d.base).2)["can"],
         "of": of, "parts": parts, "tray": tray, "cells": cells.len(), "most": sea.budget(who), "gems": p.gems, "toll": if d.anew.is_some() { 0 } else { draft::toll(&d.base, &d.genes) },
+        // What each part would bring, what is sold already, and whether there is a step to take back.
+        "sells": (0..d.genes.parts.len()).map(|n| if n == 0 { 0 } else { draft::selling(&d.genes, n, d.sold).gems - d.sold.gems }).collect::<Vec<_>>(), "sold": d.sold.gems, "back": d.steps(), "same": d.base.parts == d.genes.parts,
+        "skin": p.skin.saturating_sub(skins::FIRST), "skins": skins::SKINS.iter().enumerate().map(|(n, (name, stars))| json!([name, stars, p.skins.contains(&(n as u8 + 1))])).collect::<Vec<_>>(), "throw": sea.throw_in(who), "throws": skins::THROW,
     })
 }
 
@@ -290,7 +294,7 @@ mod tests {
         let mut sea = Sea::new(4);
         let ask = |sea: &mut Sea, folder: &Path| {
             let (reply, mut answer_) = tokio::sync::oneshot::channel();
-            answer(sea, folder, Ask::Cast { order: "a".into(), power: Power::Ocean, target: Target { who: 1 }, by: "Аня".into(), thanks: true, reply });
+            answer(sea, folder, Ask::Cast { order: "a".into(), power: Power::Ocean, target: Target { who: 1, n: 0 }, by: "Аня".into(), thanks: true, reply });
             answer_.try_recv().ok()
         };
         let (was, seen) = (sea.air.mean(), sea.wonder.0);

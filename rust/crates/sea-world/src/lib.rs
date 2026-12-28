@@ -19,6 +19,7 @@ pub mod people;
 pub mod power;
 pub mod rise;
 pub mod sea;
+pub mod skins;
 pub mod space;
 pub mod swim;
 pub mod wire;

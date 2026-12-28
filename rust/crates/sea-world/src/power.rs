@@ -6,6 +6,7 @@ use crate::body::{Edit, Genes, Kind, Place};
 use crate::mind;
 use crate::lab::No;
 use crate::rise;
+use crate::skins;
 use crate::sea::{Kin, SECOND, Sea, Show};
 use crate::space::V;
 use serde::{Deserialize, Serialize};
@@ -30,12 +31,17 @@ pub enum Power {
     Huge,
     Giant,
     Wave,
+    /// A skin for good: which one is in the target.
+    Skin,
 }
 
 /// Who asks: a player's own number, for what is done to their own creature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub who: i64,
+    /// Which of them, for what there are several of: a skin by its number.
+    #[serde(default)]
+    pub n: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,10 +54,12 @@ pub enum Refused {
     Gone,
     /// Somebody is after the asker.
     Chased,
+    /// It is the asker's already.
+    Had,
 }
 
 impl Refused {
-    const ALL: [Self; 4] = [Self::Full, Self::Nobody, Self::Gone, Self::Chased];
+    const ALL: [Self; 5] = [Self::Full, Self::Nobody, Self::Gone, Self::Chased, Self::Had];
 
     /// The word kept with an order that was refused.
     #[must_use]
@@ -61,6 +69,7 @@ impl Refused {
             Self::Nobody => "Nobody",
             Self::Gone => "Gone",
             Self::Chased => "Chased",
+            Self::Had => "Had",
         }
     }
     #[must_use]
@@ -75,6 +84,7 @@ impl Refused {
             Self::Nobody => "Сначала вырасти до клетки",
             Self::Gone => "Сейчас это ни к чему",
             Self::Chased => "Пока за тобой гонятся, тело не меняют",
+            Self::Had => "Это уже твоё",
         }
     }
     /// As the end of a sentence.
@@ -85,6 +95,7 @@ impl Refused {
             Self::Nobody => "твоего существа не было в воде",
             Self::Gone => "отменять или возвращать было нечего",
             Self::Chased => "за тобой гнались",
+            Self::Had => "это уже было твоим",
         }
     }
 }
@@ -104,9 +115,9 @@ pub struct Mod {
 }
 
 impl Power {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Shield, Self::Return, Self::Rare, Self::Brood, Self::Leap, Self::Rain, Self::Murk, Self::Float, Self::Honey, Self::Whirl, Self::Famine, Self::Jaws, Self::Blood, Self::Ocean, Self::Huge,
-        Self::Giant, Self::Wave, Self::Calm,
+        Self::Giant, Self::Wave, Self::Calm, Self::Skin,
     ];
 
     #[must_use]
@@ -130,6 +141,7 @@ impl Power {
             Self::Huge => "huge",
             Self::Giant => "giant",
             Self::Wave => "wave",
+            Self::Skin => "skin",
         }
     }
 
@@ -159,6 +171,7 @@ impl Power {
             Self::Ocean => ("Вдох океана", "В воде разом прибавится кислорода: дышащие станут сильнее", "За час он уйдёт, если его не держит жизнь"),
             Self::Huge => ("Все огромные", "Минуту каждый в воде вдвое больше", "Тесно будет всем"),
             Self::Giant => ("Твой гигант", "Полторы минуты лагуну обходит гигант с твоим именем", "Его пасть открыта"),
+            Self::Skin => ("Окрас", "Наденешь узор, и он твой навсегда", "Останется в каждой новой жизни"),
             Self::Wave => ("Волна мутаций", "Все дикие в воде разом изменятся", "Такого никто ещё не видел"),
         }
     }
@@ -167,7 +180,7 @@ impl Power {
     pub const fn stars(self) -> u32 {
         match self {
             Self::Shield | Self::Calm => 25,
-            Self::Rain | Self::Murk => 35,
+            Self::Rain | Self::Murk | Self::Skin => 35,
             Self::Return => 40,
             Self::Float | Self::Honey => 50,
             Self::Rare | Self::Whirl => 60,
@@ -183,7 +196,20 @@ impl Power {
     /// For the asker alone, not for the world.
     #[must_use]
     pub const fn own(self) -> bool {
-        matches!(self, Self::Shield | Self::Return | Self::Rare | Self::Brood | Self::Leap)
+        matches!(self, Self::Shield | Self::Return | Self::Rare | Self::Brood | Self::Leap | Self::Skin)
+    }
+
+    /// What it costs for this target, in stars: skins are not all of one price.
+    #[must_use]
+    pub fn price(self, target: Target) -> u32 {
+        if self == Self::Skin { skins::of(target.n).map_or(self.stars(), |skin| skin.1) } else { self.stars() }
+    }
+
+    /// How it is called on a bill.
+    #[must_use]
+    pub fn title(self, target: Target) -> String {
+        let skin = skins::of(target.n).filter(|_| self == Self::Skin);
+        skin.map_or_else(|| self.words().0.to_owned(), |skin| format!("Окрас «{}»", skin.0))
     }
 
     /// How long it goes on; none for what is done at once.
@@ -224,6 +250,12 @@ impl Sea {
                 Some(_) => Err(Refused::Full),
                 None => Err(Refused::Nobody),
             },
+            Power::Skin => match me {
+                None => Err(Refused::Nobody),
+                Some(_) if skins::of(target.n).is_none() => Err(Refused::Gone),
+                Some(p) if p.skins.contains(&target.n) => Err(Refused::Had),
+                Some(_) => Ok(()),
+            },
             Power::Leap => match self.at_ease(target.who) {
                 Ok(_) => Ok(()),
                 Err(No::Chased) => Err(Refused::Chased),
@@ -250,6 +282,12 @@ impl Sea {
                 }
             }
             Power::Return => self.back(target.who),
+            Power::Skin => {
+                if let Some(p) = self.players.get_mut(&target.who) {
+                    p.skins.push(target.n);
+                }
+                let _ = self.dress(target.who, target.n);
+            }
             Power::Rare => {
                 let mut three = Vec::new();
                 while three.len() < 3 {
@@ -374,7 +412,7 @@ mod tests {
             assert!(label.chars().count() <= 14 && note.chars().count() < 90 && hope.chars().count() < 60, "{label}");
             assert!((15..=1000).contains(&power.stars()));
             let mut sea = sea();
-            let me = Target { who: 7 };
+            let me = Target { who: 7, n: 0 };
             if power == Power::Calm {
                 sea.cast(Power::Huge, me, "Аня").unwrap();
             }
@@ -393,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_disbalance_is_one_of_two_and_can_be_ended() {
-        let (mut sea, me) = (sea(), Target { who: 7 });
+        let (mut sea, me) = (sea(), Target { who: 7, n: 0 });
         assert_eq!(sea.fits(Power::Calm, me), Err(Refused::Gone));
         sea.cast(Power::Huge, me, "А").unwrap();
         assert_eq!(sea.fits(Power::Huge, me), Err(Refused::Full));
@@ -401,6 +439,6 @@ mod tests {
         assert_eq!(sea.fits(Power::Float, me), Err(Refused::Full));
         sea.cast(Power::Calm, me, "В").unwrap();
         assert!(sea.mods.is_empty() && sea.all.iter().all(|c| c.big == 1.0));
-        assert_eq!(sea.fits(Power::Shield, Target { who: 99 }), Err(Refused::Nobody));
+        assert_eq!(sea.fits(Power::Shield, Target { who: 99, n: 0 }), Err(Refused::Nobody));
     }
 }

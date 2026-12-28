@@ -134,11 +134,11 @@ fn both(power: Power, seas: &[Sea], of: fn(&Seen) -> f32) -> (f32, f32) {
             },
             // In both the hardest disbalance goes on.
             Power::Calm => for sea in [&mut plain, &mut acted] {
-                sea.cast(Power::Blood, Target { who: ME }, "Аня").unwrap();
+                sea.cast(Power::Blood, Target { who: ME, n: 0 }, "Аня").unwrap();
             },
             _ => {}
         }
-        acted.cast(power, Target { who: ME }, "Вася").unwrap_or_else(|e| panic!("{}: {e:?}", power.id()));
+        acted.cast(power, Target { who: ME, n: 0 }, "Вася").unwrap_or_else(|e| panic!("{}: {e:?}", power.id()));
         if power == Power::Rare {
             acted.ask(Ask::Choose { who: ME, n: 0, place: None });
         }

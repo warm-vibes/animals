@@ -75,9 +75,24 @@ void main(){
   gl_Position = vec4(dot(at, right) / lens.x, dot(at, up) / lens.y, z * 1.0008 - .2, z);
   if (far < where.w * 1.05) gl_Position = vec4(2., 2., 2., 1.);
 }`
+// The patterns of the skins, over the skin of flesh: `p` is a place in the creature's own measure, so that spots are as
+// large on a small cell as on a big one and turn with the body; `t` is the second colour.
+export const PELT = `
+float hash3(vec3 p){ p = fract(p * vec3(.1031, .1130, .1370)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+vec2 cells3(vec3 p){ vec3 i = floor(p), f = p - i; vec2 d = vec2(9.);
+  for (int x = -1; x < 2; x++) for (int y = -1; y < 2; y++) for (int z = -1; z < 2; z++) { vec3 g = vec3(x, y, z), o = g + .15 + .7 * vec3(hash3(i + g), hash3(i + g + 17.), hash3(i + g + 41.)) - f; float l = dot(o, o); if (l < d.x) { d.y = d.x; d.x = l; } else if (l < d.y) d.y = l; }
+  return sqrt(d); }
+vec3 pelt(int s, vec3 p, vec3 own, vec3 t, float n, float beat){
+  if (s == 1) { vec2 d = cells3(p * 2.1); float ring = smoothstep(.44, .39, d.x) * smoothstep(.19, .25, d.x) * smoothstep(.22, .36, noise(p.xy * 5. + p.z * 4.)); return mix(mix(own, vec3(.7, .4, .14), smoothstep(.27, .2, d.x)), vec3(.13, .06, .04), ring); }
+  if (s == 2 || s == 4) { float w = sin(p.z * (s == 2 ? 7.5 : 8.5) + noise(p.xy * 2.2 + p.z) * (s == 2 ? 5. : 4.) + abs(p.x) * 2.); vec3 under = s == 2 ? mix(own, vec3(1., .95, .85), smoothstep(-.2, -.7, n)) : own; return mix(under, vec3(.06, .045, .05), s == 2 ? smoothstep(.35, .55, w) : smoothstep(-.05, .12, w)); }
+  if (s == 3) { float c = noise(p.xy * 1.7 + p.z * 1.3), st = step(.965, hash3(floor(p * 9.))); return mix(own, mix(vec3(.65, .2, .8), vec3(.15, .55, .95), noise(p.yz * 1.4)), smoothstep(.45, .85, c)) + st * vec3(1.1, 1.1, 1.) * (.6 + .4 * beat); }
+  if (s == 5) { vec2 d = cells3(p * 1.7); return mix(own, vec3(.6, .3, .1) * (.85 + .3 * noise(p.xy * 3.)), smoothstep(.06, .13, d.y - d.x)); }
+  if (s == 6) { float v = abs(noise(p.xy * 2.6 + p.z * 1.9) - .5); return vec3(.05, .07, .14) + t * 1.5 * smoothstep(.085, .02, v) * (.75 + .35 * beat); }
+  if (s == 7) { vec2 d = cells3(p * 2.2); return mix(own, vec3(1., .97, .92), smoothstep(.36, .3, d.x)); }
+  return .58 + .42 * sin(p.z * 2.6 + p.y * 1.4 + vec3(0., 2.1, 4.2)); }`
 export const BALL_F = HEAD + `
 in vec3 at; flat in vec4 own, col, wayo; flat in vec4 n0, n1, n2, n3; flat in vec3 c0, c1, c2, c3; flat in float join, small;
-uniform vec3 ahead; uniform float fine, close; out vec4 o;` + WATER + `
+uniform vec3 ahead; uniform float fine, close; out vec4 o;` + WATER + PELT + `
 float mixed(float a, float b, float k){ float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
 float skin(vec3 p){
   float d = length(p - own.xyz) - own.w;
@@ -109,11 +124,14 @@ void main(){
   vec3 world = p + cam; if (world.y < 0.) discard;
   // Of what stands between the eye and the creature led only the edge is drawn, as of glass.
   float ghost = fract(col.a) / .9, edge0 = 1. - max(dot(n, -d), 0.); if (t < close * .3 || ghost > .02 && edge0 < ghost * .72) discard;
-  int kind = int(col.a + .001); vec3 L = normalize(vec3(.3, 1., .24)), tint = water(n), v = -d;
+  int kind = int(col.a + .001), worn = 0; if (kind > 9) { worn = kind - 10; kind = 0; } vec3 L = normalize(vec3(.3, 1., .24)), tint = water(n), v = -d;
   float lit = (1. - night * .72), day = .5 + .5 * dot(n, L), rim = pow(1. - max(dot(n, v), 0.), 2.6), shine = pow(max(dot(reflect(d, n), L), 0.), 70.);
   float web = fine > .5 && small > 7. ? caustic(world.xz + world.y * .4) * max(n.y, 0.) : 0.;
   vec3 out_;
   if (kind == 0) { // flesh: light goes in, and what is inside glows through it
+    if (worn > 0 && small > 3.) { // about its own way, so that the pattern turns with the body
+      vec3 w = normalize(wayo.xyz), a = abs(w.y) > .97 ? vec3(1., 0., 0.) : normalize(cross(vec3(0., 1., 0.), w)), q = (p - own.xyz); q = vec3(dot(q, a), dot(q, cross(w, a)), dot(q, w)) + own.w * 7. + 20.;
+      base = pelt(worn, q, base, col.rgb, n.y, sin(time * 3. + own.w * 9.)); }
     vec3 heart = own.xyz + wayo.xyz * own.w * .18; float off = length(p + d * dot(heart - p, d) - heart) / own.w;
     float core = smoothstep(.52, .12, off), shell = smoothstep(.2, .95, off);
     vec3 hot = mix(base, vec3(1., .96, .8), .55);

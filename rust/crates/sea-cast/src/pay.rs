@@ -931,7 +931,7 @@ mod tests {
         Kept(Book::open(&path).expect("a book"), path)
     }
 
-    const HERE: Target = Target { who: 7 };
+    const HERE: Target = Target { who: 7, n: 0 };
 
     fn done() -> Done {
         Done { text: String::new() }
@@ -1070,7 +1070,7 @@ mod tests {
         assert!(refusal(&Now::default(), 1005, None, &xtr, &stars).is_some(), "a sea not heard of yet");
         // What the sea itself says of it: it is asked anew when the payer is about to pay.
         let (hub, _cast) = water(|_| Some(Ok(done())));
-        assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(Target { who: 9 }) }), Some(Refused::Gone.words()));
+        assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(Target { who: 9, n: 0 }) }), Some(Refused::Gone.words()));
         assert_eq!(unfit(&hub, &Unpaid { stars: 60, power: "brood".to_owned(), target: Some(HERE) }), None);
         assert_eq!((retry_after("Too Many Requests: retry after 35"), retry_after("Bad Request: CHARGE_ID_INVALID")), (Some(35), None));
     }

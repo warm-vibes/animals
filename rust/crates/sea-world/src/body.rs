@@ -3,6 +3,7 @@
 //! copying doubles a body, makes two sides five rays, or sprouts arms on arms. `build` carries the program out; what
 //! the body can then do follows from its cells alone: see `swim`.
 
+use crate::skins;
 use crate::mind;
 use crate::space::{Luck, V, v};
 use serde::{Deserialize, Serialize};
@@ -377,6 +378,14 @@ impl Genes {
         let near = |luck: &mut Luck, x: &mut f32, by: f32, from: f32, till: f32| *x = (*x + luck.between(-by, by)).clamp(from, till);
         to.hue = to.hue.wrapping_add(luck.below(19) as u8).wrapping_sub(9);
         to.other = to.other.wrapping_add(luck.below(25) as u8).wrapping_sub(12);
+        // Once in many births a pattern comes, and a little oftener one goes.
+        if to.skin > skins::FIRST {
+            if luck.part() < 0.06 {
+                to.skin = 0;
+            }
+        } else if luck.part() < 0.02 {
+            to.skin = skins::FIRST + 4 + luck.below(5) as u8;
+        }
         near(luck, &mut to.scale, 0.05, 0.3, 1.8);
         near(luck, &mut to.rate, 0.4, 1.5, 9.0);
         for m in &mut to.mind {

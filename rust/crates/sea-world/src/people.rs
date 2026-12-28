@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn whoever_hides_is_nowhere_in_the_sea() {
         let mut sea = sea();
-        let me = crate::power::Target { who: 7 };
+        let me = crate::power::Target { who: 7, n: 0 };
         sea.cast(crate::power::Power::Huge, me, "Меценат Вася @vasya").unwrap();
         sea.cast(crate::power::Power::Giant, me, "Меценат Вася @vasya").unwrap();
         sea.thank("Меценат Вася @vasya", "Дождь еды");

@@ -7,12 +7,15 @@ use crate::lab::{No, Past};
 use crate::life::Calling;
 use crate::rise;
 use crate::sea::{Flash, SECOND, Sea, What};
-use crate::space::Luck;
+use crate::space::{Luck, v};
 use crate::swim::{Able, able};
 use std::f32::consts::PI;
 
 /// How long a body takes to change while its owner lives in it: long enough to be bitten.
 pub const MOLT: u32 = 3 * SECOND;
+/// While a player works at their body nothing bites it, for so long at most; and that again only after so long.
+const SHIELD: u32 = 90 * SECOND;
+const REST: u32 = 180 * SECOND;
 /// The least a plan of a new life may have: whoever stands on the first rungs must have something to put together.
 const LEAST: usize = 6;
 /// The longest chain, and the most around.
@@ -29,12 +32,35 @@ pub struct Draft {
     pub anew: Option<Calling>,
     /// Whose body it is of.
     creature: u16,
+    /// What has been sold of it.
+    pub sold: Sold,
+    /// As it was before each step, the last one last.
+    past: Vec<(Genes, Sold)>,
+}
+
+/// Cells of the living body sold in the editor: what they bring in DNA, how many they are, and how many of each kind it
+/// has left. Only what has really grown is paid for: a cell costs food, and one that is drawn costs nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sold {
+    pub gems: u32,
+    cells: usize,
+    left: [u16; 13],
+}
+
+impl Draft {
+    /// How many steps there are to take back.
+    #[must_use]
+    pub fn steps(&self) -> usize {
+        self.past.len()
+    }
 }
 
 /// A body that is changing: into what, and when it is done.
 #[derive(Debug, Clone)]
 pub struct Molt {
     genes: Genes,
+    /// Cells that were sold: the new body is so much smaller.
+    less: usize,
     creature: u16,
     rung: u8,
     pub done: u32,
@@ -51,6 +77,16 @@ pub enum Act {
     More(u8),
     Fewer(u8),
     Drop(u8),
+    /// Takes a part off for DNA.
+    Sell(u8),
+    /// Puts a new organ, or one there is, at a spot of the body: hundredths of its own measure.
+    Put(Kind, [i16; 3]),
+    Set(u8, [i16; 3]),
+    /// One step back.
+    Back,
+    /// Puts on a skin of the player's own, or none; and one by chance.
+    Dress(u8),
+    Throw,
     /// Opens an organ for good.
     Buy(Kind),
     Done,
@@ -88,8 +124,22 @@ pub const fn cells(kind: Kind) -> usize {
     if matches!(seat(kind), Place::Sides) { 2 } else { 1 }
 }
 
-/// What a change of a living body costs in DNA, from 1 to 5: the parts that are new, gone or not as they were, or the
-/// cells they come to if that is more. Nothing changed costs nothing.
+/// What a cell of a kind brings when it is sold.
+const fn worth(kind: Kind) -> u32 {
+    if price(kind) > 0 { 2 } else { 1 }
+}
+
+/// How many cells of each kind a body of so many has.
+fn kinds(genes: &Genes, most: usize) -> [u16; 13] {
+    let mut many = [0; 13];
+    for c in &owned(genes, most).0 {
+        many[c.kind as usize] += 1;
+    }
+    many
+}
+
+/// What a change of a living body costs in DNA, from 1 to 5: the parts that are new or not as they were, or the cells
+/// that come with them if that is more. What is only taken off costs nothing.
 #[must_use]
 pub fn toll(was: &Genes, is: &Genes) -> u32 {
     if was.parts == is.parts {
@@ -98,7 +148,7 @@ pub fn toll(was: &Genes, is: &Genes) -> u32 {
     let of = |genes: &Genes| (0..genes.parts.len()).map(|n| (genes.parts[n].kind, place(genes, n), genes.parts[n].long, genes.parts[n].times)).collect::<Vec<_>>();
     let (mut old, mut new) = (of(was), of(is));
     new.retain(|one| old.iter().position(|o| o == one).map(|n| old.swap_remove(n)).is_none());
-    (old.len().max(new.len()).max(whole(was).abs_diff(whole(is))) as u32).clamp(1, 5)
+    (new.len().max(whole(is).saturating_sub(whole(was))) as u32).min(5)
 }
 
 /// Where a part is, in the words of the editor.
@@ -148,6 +198,30 @@ fn put(genes: &mut Genes, n: usize, place: Place, luck: &mut Luck) {
     });
 }
 
+/// Puts a part where the finger let it go: on the cell of the trunk that is nearest, growing towards the spot. Off the
+/// middle it is in a mirror, as bodies are; a ring stays a ring.
+fn put_at(genes: &mut Genes, n: usize, spot: [i16; 3]) {
+    let [x, y, z] = spot.map(|x| f32::from(x) / 100.0);
+    let spot = v(x, y, z);
+    let (cells, of) = owned(genes, MOST);
+    let trunk: Vec<&Cell> = cells.iter().zip(&of).filter(|(_, of)| **of == 0).map(|(c, _)| c).collect();
+    let Some((at, cell)) = trunk.iter().enumerate().min_by(|a, b| a.1.at.far(spot).total_cmp(&b.1.at.far(spot))) else { return };
+    let way = spot - cell.at;
+    let way = if way.len() > 0.05 { way.unit() } else { v(0.0, 1.0, 0.0) };
+    let p = &mut genes.parts[n];
+    p.on = 0;
+    p.along = if trunk.len() > 1 { at as f32 / (trunk.len() - 1) as f32 } else { 0.0 };
+    p.lean = way.z.clamp(-1.0, 1.0).acos();
+    p.round = way.y.atan2(way.x);
+    if p.times < 3 {
+        p.times = if way.x.abs() < 0.3 { 1 } else { 2 };
+    }
+    if p.times == 1 {
+        // Just over, under or before: a little off the middle is the middle.
+        p.round = if way.y >= 0.0 { PI * 0.5 } else { -PI * 0.5 };
+    }
+}
+
 /// Another number of a part around, each where the others are not.
 fn many(genes: &mut Genes, n: usize, times: u8, luck: &mut Luck) {
     genes.parts[n].times = times;
@@ -173,6 +247,22 @@ fn shed(genes: &mut Genes, n: usize) {
         }
     }
     genes.parts = kept;
+}
+
+/// What has been sold once this part has gone too, with all that grows on it.
+#[must_use]
+pub fn selling(genes: &Genes, n: usize, had: Sold) -> Sold {
+    let mut after = genes.clone();
+    shed(&mut after, n);
+    let (was, is, mut sold) = (kinds(genes, MOST), kinds(&after, MOST), had);
+    for kind in Kind::GROWN {
+        let k = kind as usize;
+        let gone = was[k].saturating_sub(is[k]).min(sold.left[k]);
+        sold.left[k] -= gone;
+        sold.cells += usize::from(gone);
+        sold.gems += u32::from(gone) * worth(kind);
+    }
+    sold
 }
 
 /// Whether every part of a body is there to be seen.
@@ -229,6 +319,16 @@ impl Sea {
         match act {
             Act::Open(anew) => return self.open_draft(who, anew),
             Act::Done => return self.finish(who),
+            Act::Dress(n) => return self.dress(who, n),
+            Act::Throw => return self.throw_skin(who),
+            Act::Back => {
+                let Some(d) = self.players.get_mut(&who).and_then(|p| p.draft.as_mut()) else { return Err("Редактор закрыт") };
+                let Some((genes, sold)) = d.past.pop() else { return Err("Назад некуда") };
+                // The skin is no part of a step.
+                d.genes = Genes { skin: d.genes.skin, hue: d.genes.hue, other: d.genes.other, ..genes };
+                d.sold = sold;
+                return Ok(());
+            }
             Act::Cancel => {
                 if let Some(p) = self.players.get_mut(&who) {
                     p.draft = None;
@@ -250,13 +350,14 @@ impl Sea {
             return Ok(());
         }
         let most = self.budget(who);
-        if let Act::Add(kind) = act
+        if let Act::Add(kind) | Act::Put(kind, _) = act
             && !self.opened(who, kind)
         {
             return Err("Этот орган ещё закрыт");
         }
         let Some(d) = self.players.get(&who).and_then(|p| p.draft.as_ref()) else { return Err("Редактор закрыт") };
         let (mut to, had, mut luck) = (d.genes.clone(), whole(&d.genes), self.luck);
+        let mut sold = d.sold;
         let of = |n: u8| Some(usize::from(n)).filter(|n| *n < d.genes.parts.len()).ok_or("Такой части нет");
         // The trunk is what all else grows on: it has a length, and nothing more is done with it.
         let limb = |n: u8| of(n).and_then(|n| if n > 0 { Ok(n) } else { Err("Это туловище: его можно только растить") });
@@ -268,6 +369,25 @@ impl Sea {
                 to.parts.push(part(kind));
                 let n = to.parts.len() - 1;
                 put(&mut to, n, seat(kind), &mut luck);
+            }
+            Act::Put(kind, spot) => {
+                if kind == Kind::Flesh || to.parts.len() >= PARTS {
+                    return Err("Больше частей не поместится");
+                }
+                to.parts.push(part(kind));
+                let n = to.parts.len() - 1;
+                put_at(&mut to, n, spot);
+                // With room for one only, one it is.
+                if whole(&to) > most && to.parts[n].times == 2 {
+                    to.parts[n].times = 1;
+                }
+            }
+            Act::Set(n, spot) => {
+                let n = limb(n)?;
+                put_at(&mut to, n, spot);
+                if whole(&to) > most && to.parts[n].times == 2 {
+                    to.parts[n].times = 1;
+                }
             }
             Act::Move(n, place) => {
                 let n = limb(n)?;
@@ -298,21 +418,47 @@ impl Sea {
                 many(&mut to, n, times.min(TIMES) - 1, &mut luck);
             }
             Act::Drop(n) => shed(&mut to, limb(n)?),
-            Act::Open(_) | Act::Buy(_) | Act::Done | Act::Cancel => return Ok(()),
+            Act::Sell(n) => {
+                let n = limb(n)?;
+                sold = selling(&to, n, sold);
+                shed(&mut to, n);
+            }
+            Act::Open(_) | Act::Buy(_) | Act::Done | Act::Cancel | Act::Back | Act::Dress(_) | Act::Throw => return Ok(()),
         }
         let has = whole(&to);
         // A stage may be lost while one draws: then it may only grow smaller.
         if has > most && has >= had {
-            return Err("Клеток не хватает: их даёт новая ступень");
+            return Err("Нет места: продай часть или поднимись на ступень");
         }
-        if !even(&to) || matches!(act, Act::Longer(_) | Act::More(_) | Act::Add(_)) && has <= had {
+        if !even(&to) || matches!(act, Act::Longer(_) | Act::More(_) | Act::Add(_) | Act::Put(..)) && has <= had {
             return Err("Здесь больше не вырастет");
         }
         self.luck = luck;
         if let Some(d) = self.players.get_mut(&who).and_then(|p| p.draft.as_mut()) {
-            d.genes = to;
+            let was = std::mem::replace(&mut d.genes, to);
+            d.past.push((was, d.sold));
+            if d.past.len() > 30 {
+                d.past.remove(0);
+            }
+            d.sold = sold;
         }
         Ok(())
+    }
+
+    /// Whether a player's body may be worked at: they have one, and no fresh bite is on it. That somebody is near is no
+    /// hindrance: in a full sea somebody always is.
+    fn workable(&self, who: i64) -> Result<u16, No> {
+        let c = self.players.get(&who).and_then(|p| self.find(p.creature)).filter(|c| !c.cells.is_empty()).ok_or(No::Nothing)?;
+        if c.sore > 0 || c.poison > 0 { Err(No::Chased) } else { Ok(c.id) }
+    }
+
+    /// Once a second: nothing bites those whose editor is open, and they bite nobody.
+    pub(crate) fn shield(&mut self) {
+        let tick = self.tick;
+        let open: Vec<u16> = self.players.values().filter(|p| p.draft.as_ref().is_some_and(|d| d.anew.is_none()) && tick < p.edited + SHIELD).map(|p| p.creature).collect();
+        for c in self.all.iter_mut().filter(|c| open.contains(&c.id)) {
+            c.safe = c.safe.max(2 * SECOND as u16);
+        }
     }
 
     fn open_draft(&mut self, who: i64, anew: Option<Calling>) -> Result<(), &'static str> {
@@ -322,7 +468,7 @@ impl Sea {
             rise::of(p.rung).cells
         };
         let Some(c) = self.players.get(&who).and_then(|p| self.find(p.creature)) else { return Err("Сначала войди в воду") };
-        let (creature, old) = (c.id, c.genes.clone());
+        let (creature, old, have) = (c.id, c.genes.clone(), c.cells.len());
         let genes = if let Some(calling) = anew {
             // Not what the last life was given: its ways to live, its size, and the organs this one does not know.
             let mut luck = self.luck;
@@ -344,12 +490,19 @@ impl Sea {
             if self.players.get(&who).is_some_and(|p| p.molt.is_some()) {
                 return Err("Тело уже меняется");
             }
-            self.at_ease(who).map_err(|no| if no == No::Chased { "Пока за тобой гонятся, тело не меняют" } else { "Сначала стань клеткой: поешь ещё немного" })?;
+            self.workable(who).map_err(|no| if no == No::Chased { "Тебя только что укусили: отплыви и попробуй ещё раз" } else { "Сначала стань клеткой: поешь ещё немного" })?;
             fit(&old, most)
         };
+        let tick = self.tick;
         if let Some(p) = self.players.get_mut(&who) {
-            p.draft = Some(Draft { base: genes.clone(), genes, anew, creature });
+            if anew.is_none() && (p.edited == 0 || tick >= p.edited + REST) {
+                p.edited = tick.max(1);
+            }
+            // A plan of a new life has nothing grown to sell.
+            let left = if anew.is_some() { [0; 13] } else { kinds(&genes, have) };
+            p.draft = Some(Draft { base: genes.clone(), genes, anew, creature, sold: Sold { left, ..Sold::default() }, past: Vec::new() });
         }
+        self.shield();
         Ok(())
     }
 
@@ -368,19 +521,20 @@ impl Sea {
             }
             return Ok(());
         }
-        let id = self.at_ease(who).map_err(|_| "Пока за тобой гонятся, тело не меняют")?;
+        let id = self.workable(who).map_err(|_| "Тебя только что укусили: отплыви и нажми ещё раз")?;
         if id != d.creature {
             return Err("Того тела уже нет");
         }
         let (done, rung, dna, gems) = (self.tick + MOLT, p.rung, toll(&d.base, &d.genes), p.gems);
-        if dna == 0 {
+        if d.base.parts == d.genes.parts {
             return self.draft(who, Act::Cancel);
         }
-        if gems < dna {
+        if gems + d.sold.gems < dna {
             return Err("Не хватает ДНК: её дают ступени, дела и добыча");
         }
         if let Some(c) = self.all.iter_mut().find(|c| c.id == id) {
-            let toll = c.need() * 0.25;
+            // To take off is no work.
+            let toll = if dna > 0 { c.need() * 0.25 } else { 0.0 };
             if c.food < toll {
                 return Err("Сначала поешь: перемена стоит четверть еды до роста");
             }
@@ -390,8 +544,8 @@ impl Sea {
         }
         if let Some(p) = self.players.get_mut(&who) {
             p.draft = None;
-            p.gems -= dna;
-            p.molt = Some(Molt { genes: d.genes, creature: id, rung, done });
+            p.gems = p.gems + d.sold.gems - dna;
+            p.molt = Some(Molt { genes: d.genes, creature: id, rung, done, less: d.sold.cells });
         }
         Ok(())
     }
@@ -411,7 +565,7 @@ impl Sea {
             // A stage reached in those three seconds has given its gift to the old body.
             (molt.rung + 1..=rung).for_each(|r| rise::adorn(&mut c.genes, r, &mut luck));
             // No more cells than there were: the rest grows, as any growth does.
-            let have = c.cells.len().min(rise::of(rung).cells);
+            let have = c.cells.len().saturating_sub(molt.less).clamp(1, rise::of(rung).cells.max(1));
             c.raised(have);
             let (at, now) = (c.go.at, c.cells.len() as u16);
             self.flashes.push(Flash { what: What::Growth, at, a: id, b: now });
@@ -474,6 +628,71 @@ mod tests {
             assert!(genes.parts.iter().all(|p| matches!(p.kind, Kind::Flesh | Kind::Eye | Kind::Tail | Kind::Fin | Kind::Belly | Kind::Shell)), "{act:?}");
         }
         assert!(sea.draft(7, Act::Drop(0)).is_err(), "the trunk stays");
+    }
+
+    #[test]
+    fn what_is_let_go_at_a_spot_grows_there_in_a_mirror_or_alone() {
+        let mut sea = sea(8);
+        sea.draft(7, Act::Open(None)).unwrap();
+        let end = |sea: &Sea| { let (cells, of, _) = shown(&sea.players[&7].draft.as_ref().unwrap().genes); let n = *of.iter().max().unwrap(); cells.iter().zip(of).filter(|(_, of)| *of == n).map(|(c, _)| c.at).collect::<Vec<_>>() };
+        sea.draft(7, Act::Put(Kind::Eye, [0, 90, 40])).unwrap();
+        let at = end(&sea);
+        assert!(at.len() == 1 && at[0].y > 0.5 && at[0].z > 0.1 && at[0].x.abs() < 0.01, "{at:?}");
+        sea.draft(7, Act::Put(Kind::Fin, [-90, 10, -20])).unwrap();
+        let at = end(&sea);
+        assert!(at.len() == 2 && (at[0].x + at[1].x).abs() < 0.01 && at[0].x.abs() > 0.5 && at.iter().all(|a| a.z < 0.0), "{at:?}");
+        let n = sea.players[&7].draft.as_ref().unwrap().genes.parts.len() as u8 - 1;
+        sea.draft(7, Act::Set(n, [0, -90, 0])).unwrap();
+        assert!(end(&sea).iter().all(|a| a.y < -0.5));
+        sea.draft(7, Act::Back).unwrap();
+        assert_eq!(end(&sea), at, "a step back");
+    }
+
+    #[test]
+    fn nothing_bites_whoever_works_at_their_body_but_not_for_ever() {
+        let mut sea = sea(8);
+        sea.draft(7, Act::Open(None)).unwrap();
+        assert!(sea.all[0].safe > 0);
+        let up = |sea: &mut Sea| { sea.all[0].safe = 0; sea.shield(); sea.all[0].safe > 0 };
+        sea.tick += SHIELD - 1;
+        assert!(up(&mut sea));
+        sea.tick += 1;
+        assert!(!up(&mut sea), "it runs out");
+        sea.draft(7, Act::Open(None)).unwrap();
+        assert!(!up(&mut sea), "and is not put up again by opening it again");
+        sea.tick += REST;
+        sea.draft(7, Act::Open(None)).unwrap();
+        assert!(up(&mut sea));
+    }
+
+    #[test]
+    fn only_what_has_grown_is_paid_for_and_it_is_gone_from_the_body() {
+        let mut sea = sea(8);
+        sea.all[0].genes.parts.push(part(Kind::Tail));
+        sea.all[0].genes.parts[1].long = 3;
+        sea.all[0].genes.parts[1].lean = 3.0;
+        sea.all[0].raised(4);
+        let had = sea.all[0].cells.len();
+        sea.all[0].food = 0.0;
+        sea.draft(7, Act::Open(None)).unwrap();
+        // Drawn and sold at once: nothing.
+        sea.draft(7, Act::Add(Kind::Eye)).unwrap();
+        sea.draft(7, Act::Sell(2)).unwrap();
+        assert_eq!(sea.players[&7].draft.as_ref().unwrap().sold.gems, 0);
+        sea.draft(7, Act::Sell(1)).unwrap();
+        assert_eq!(sea.players[&7].draft.as_ref().unwrap().sold.gems, 3);
+        sea.draft(7, Act::Back).unwrap();
+        assert_eq!(sea.players[&7].draft.as_ref().unwrap().sold.gems, 0, "a step back takes the money back");
+        sea.draft(7, Act::Sell(1)).unwrap();
+        sea.draft(7, Act::Done).unwrap();
+        assert_eq!(sea.players[&7].gems, 3);
+        sea.tick += MOLT;
+        sea.molts();
+        let c = sea.all.iter().find(|c| c.owner == 7).unwrap();
+        assert!(c.cells.len() == had - 3 && c.cells.iter().all(|c| c.kind != Kind::Tail), "{} of {had}", c.cells.len());
+        // The same again brings nothing: there is nothing left to sell.
+        sea.draft(7, Act::Open(None)).unwrap();
+        assert!(sea.draft(7, Act::Sell(1)).is_err());
     }
 
     #[test]

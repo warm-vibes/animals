@@ -312,6 +312,12 @@ pub struct Player {
     pub calling: Calling,
     pub life: Life,
     pub gems: u32,
+    /// Skins that are theirs for good, the one that is worn as `Genes::skin` has it, and when chance last dealt one.
+    pub skins: Vec<u8>,
+    /// When the shield of the editor was last put up.
+    pub edited: u32,
+    pub skin: u8,
+    pub thrown: u32,
     /// Organs opened with them for good, and the body this life was planned to grow into: see `draft`.
     pub opened: Vec<Kind>,
     pub plan: Option<Genes>,
@@ -1492,6 +1498,14 @@ impl Sea {
         if self.tick.is_multiple_of(3 * SECOND) {
             self.nourish();
             self.stock_prey();
+        }
+        if self.tick.is_multiple_of(SECOND) {
+            self.shield();
+            // Whoever goes on for a player wears the player's skin.
+            let here: Vec<i64> = self.players.iter().filter(|(_, p)| p.open > 0 && p.skin > 0).map(|(who, _)| *who).collect();
+            for who in here {
+                self.dyed(who, None);
+            }
         }
         if self.tick.is_multiple_of(SECOND) {
             self.near_things();

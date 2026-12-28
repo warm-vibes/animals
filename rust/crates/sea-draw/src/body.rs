@@ -6,6 +6,9 @@ use crate::stage::{BELLY, BUBBLE, EYE, FLESH, GLAND, HARD, LIGHT, MOUTH, Stage};
 use crate::{Dice, P, cross, dot, hue, len, mix, plus, sub, unit};
 use std::f32::consts::{PI, TAU};
 
+/// The colour a body has under each pattern, as the page's `skins.js` has it; none keeps its own.
+const UNDER: [Option<P>; 9] = [None, Some([0.97, 0.74, 0.36]), Some([1.0, 0.56, 0.18]), Some([0.13, 0.09, 0.27]), Some([0.97, 0.96, 0.92]), Some([0.95, 0.84, 0.6]), None, None, None];
+
 const BONE: P = [0.96, 0.9, 0.78];
 const TOOTH: P = [1.0, 0.98, 0.92];
 const BEAD: u8 = 255;
@@ -189,6 +192,8 @@ impl Body {
         if self.nodes[0].at.is_none() || stage.balls.len() + self.nodes.len() * 8 > 3900 {
             return;
         }
+        let wear = self.is.skin.checked_sub(10).filter(|n| (1..9).contains(n)).unwrap_or(0);
+        let under = UNDER[usize::from(wear)];
         let breath = 1.0 + (self.phase * TAU).sin() * 0.015 + (time * 2.0).sin() * 0.012;
         for i in 0..self.nodes.len() {
             let o = self.turn(self.nodes[i].out);
@@ -207,6 +212,7 @@ impl Body {
                 9 => (FLESH, mix(n.tone, [1.0, 0.6, 0.75], 0.5)),
                 10 => (FLESH, mix(n.tone, other, 0.6)),
                 11 => (BUBBLE, mix(n.tone, [0.85, 1.0, 1.0], 0.6)),
+                _ if wear > 0 => (10 + wear, under.map_or(n.tone, |under| mix(under, n.tone, 0.1))),
                 _ => (FLESH, n.tone),
             };
             stage.add(n.at.unwrap_or(n.aim), n.big, tone, kind, near, n.o, if self.hurt > 0.15 { self.hurt } else { 0.0 });
