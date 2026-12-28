@@ -18,7 +18,12 @@ canvas.addEventListener('pointermove', e => {
 })
 const lift = e => { fingers.delete(e.pointerId); if (moved <= 8 && e.type === 'pointerup') tap(e) }
 canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift)
-canvas.addEventListener('wheel', e => { e.preventDefault(); sought = null; viewer.roam(0, 0, e.deltaY < 0 ? 1.12 : .89, e.clientX * view.scale, e.clientY * view.scale) }, { passive: false })
+// A pinch on a touchpad comes as the wheel with ctrl held and small steps, so the camera draws nearer by how far the hand went, not by how many signs it sent.
+function nearer(e) {
+  const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1), k = e.ctrlKey ? .005 : Math.log(1.12) / 50
+  return Math.min(1.12, Math.max(.89, Math.exp(-px * k)))
+}
+canvas.addEventListener('wheel', e => { e.preventDefault(); sought = null; viewer.roam(0, 0, nearer(e), e.clientX * view.scale, e.clientY * view.scale) }, { passive: false })
 
 const home = () => { sought = null; viewer.follow(); fill() }
 $('back').onclick = home
