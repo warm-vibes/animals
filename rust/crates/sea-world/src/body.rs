@@ -181,6 +181,10 @@ pub fn owned(genes: &Genes, most: usize) -> (Vec<Cell>, Vec<u8>) {
             for k in 0..times {
                 let mut chain: Vec<u8> = Vec::new();
                 let (mut on, mut way, mut r) = (0, v(0.0, 0.0, -1.0), part.size * genes.scale);
+                // However small it is bred, there is one cell of it.
+                if n == 0 {
+                    r = r.max(0.17);
+                }
                 if n > 0 {
                     on = host[((host.len() - 1) as f32 * part.along).round() as usize];
                     let turn = if times == 2 && k == 1 { PI - part.round } else { TAU.mul_add(f32::from(k) / f32::from(times), part.round) };

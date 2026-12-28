@@ -29,7 +29,7 @@ fn chase(sea: &mut Sea, me: u16, foe: u16, steps: u32) {
     for _ in 0..steps {
         let at = sea.find(me).unwrap().go.at;
         let k = sea.all.iter_mut().find(|c| c.id == foe).unwrap();
-        (k.go.at, k.prey, k.rest, k.jaw, k.hp, k.dies) = (at + V { x: 9.0, y: 0.0, z: 0.0 }, me, 0, 50, k.able.life, u32::MAX);
+        (k.go.at, k.prey, k.rest, k.jaw, k.hp, k.dies, k.safe) = (at + V { x: 9.0, y: 0.0, z: 0.0 }, me, 0, 50, k.able.life, u32::MAX, 50);
         let c = sea.all.iter_mut().find(|c| c.id == me).unwrap();
         (c.hp, c.jaw) = (c.able.life, 50);
         sea.step();

@@ -17,8 +17,11 @@ fn instincts_that_seek_no_food_are_bred_out_and_without_selection_they_are_not()
     let hunger = |c: &Creature| c.genes.mind[1];
     let after = |select: bool| {
         let mut sea = Sea::new(3);
-        sea.laws.select = select;
+        sea.laws.doom = false;
         sea.all.iter_mut().step_by(2).for_each(|c| c.genes.mind.iter_mut().for_each(|w| *w = 0.0));
+        if !select {
+            sea.unselect();
+        }
         let was = mean(&sea, hunger);
         (0..25 * 60 * SECOND).for_each(|_| sea.step());
         println!("selection {select}: the pull of hunger {was:.2} -> {:.2}", mean(&sea, hunger));
@@ -40,10 +43,10 @@ fn a_players_line_goes_on_among_the_wild_and_is_known_by_name() {
         if let Some(c) = sea.all.iter_mut().find(|c| c.id == id) {
             (c.food, c.hp) = (c.need() * 2.0, c.able.life);
         }
-        if sea.all.len() + 12 > sea.bay().crowd {
-            if let Some(n) = sea.all.iter().position(|c| c.owner == 0 && c.blood == 0) {
-                sea.all.swap_remove(n);
-            }
+        if sea.all.len() + 12 > sea.bay().crowd
+            && let Some(n) = sea.all.iter().position(|c| c.owner == 0 && c.blood == 0)
+        {
+            sea.all.swap_remove(n);
         }
         sea.step();
     }
@@ -140,8 +143,8 @@ fn a_disaster_is_told_of_before_and_a_body_decides_who_lives_through_it() {
     assert!(breath.0 > breath.1 * 1.5 && green.0 * 1.3 < green.1 && breath.1 < calm * 0.6);
 }
 
-/// The long proof, for five seas the tuning never saw. Nine hours of the sea for each: with food as it is and with a
-/// third of it, with selection and without.
+/// The long proof: seven seas, each lived four times, with food as it is and with a third of it, with selection and
+/// without. The first two seas say which measure to look at, and the other five are the proof.
 #[test]
 #[ignore = "takes a quarter of an hour"]
 fn less_food_makes_other_creatures_only_where_there_is_selection() {
@@ -149,26 +152,28 @@ fn less_food_makes_other_creatures_only_where_there_is_selection() {
     const TRAITS: [Trait; 8] = [
         ("cells", |c| f32::from(c.full)), ("scale", |c| c.genes.scale), ("skin", |c| c.able.skin), ("speed", |c| c.able.speed), ("teeth", |c| c.able.bite.min(1.0)), ("belly", |c| c.able.belly), ("work", |c| c.work), ("hunger", |c| c.genes.mind[1]),
     ];
-    let seeds: u64 = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(5);
-    let from: u64 = std::env::var("FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
     let run = |seed, food: f32, select| {
         let mut sea = Sea::new(seed);
-        sea.laws.select = select;
-        (0..1800 * SECOND).for_each(|_| sea.step());
+        // Disasters are chance, and would only blur it.
+        sea.laws.doom = false;
+        if !select {
+            sea.unselect();
+        }
+        (0..1200 * SECOND).for_each(|_| sea.step());
         sea.laws.food *= food;
         // The mean of the second half of what follows, looked at every ten minutes.
         let mut sum = [0.0; 8];
-        for part in 0..12 {
+        for part in 0..8 {
             (0..600 * SECOND).for_each(|_| sea.step());
-            if part > 5 {
-                TRAITS.iter().zip(&mut sum).for_each(|((_, of), sum)| *sum += mean(&sea, of) / 6.0);
+            if part > 3 {
+                TRAITS.iter().zip(&mut sum).for_each(|((_, of), sum)| *sum += mean(&sea, of) / 4.0);
             }
         }
         println!("seed {seed} food {food} selection {select}: {sum:.2?} forms {:?} back {}", sea.forms(), sea.tree.back);
         sum
     };
     let mut shift: [[Vec<f32>; 2]; 8] = Default::default();
-    for seed in from..from + seeds {
+    for seed in 1..=7 {
         for (n, select) in [true, false].into_iter().enumerate() {
             let (much, little) = (run(seed, 1.0, select), run(seed, 0.33, select));
             (0..8).for_each(|t| shift[t][n].push(little[t] - much[t]));

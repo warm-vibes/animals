@@ -85,7 +85,7 @@ impl Sea {
         let top = self.tree.species.iter().map(|s| f32::from(s.now)).fold(0.0, f32::max) / all;
         let green = wild.iter().filter(|c| c.genes.ways[1] > 0.25).count() as f32 / all;
         let hot = f32::from(self.level) * 0.0005;
-        [0.0005 + 0.016 * (top - 0.2).max(0.0), 0.0005 + 0.008 * self.air.mean().min(0.5), 0.0008 + 0.004 * green, 0.0012 + hot, 0.0016]
+        [0.0008 + 0.024 * (top - 0.2).max(0.0), 0.0009 + 0.01 * self.air.mean().min(0.5), 0.001 + 0.005 * green, 0.0014 + hot, 0.002]
     }
 
     /// The chance of each to come within the next hour, in percent, as the water is now.
@@ -117,7 +117,13 @@ impl Sea {
 
     /// Whether nobody comes in from the water's memory just now.
     pub(crate) fn hushed(&self) -> bool {
-        self.fate.still > self.tick || self.fate.coming.is_some_and(|c| self.tick >= c.from)
+        self.fate.still > self.tick || self.struck()
+    }
+
+    /// Whether a disaster goes on.
+    #[must_use]
+    pub fn struck(&self) -> bool {
+        self.fate.coming.is_some_and(|c| self.tick >= c.from)
     }
 
     /// How hard a disaster is on a body where it is: 1 is death to most, by the end of it.
@@ -125,13 +131,13 @@ impl Sea {
         let count = |kind: Kind| c.cells.iter().filter(|cell| cell.kind == kind).count() as f32;
         let (ways, many) = (c.genes.ways, c.cells.len() as f32);
         match what.doom {
-            Doom::Plague => if c.species == what.species { 1.4 } else if self.tree.get(what.species).is_some_and(|s| s.form == c.form) { 0.6 } else { 0.1 },
-            Doom::Sour => 1.5 * (1.0 - 1.3 * ways[2]).max(0.0) / (1.0 + 0.5 * count(Kind::Shell) + 0.045 * many),
+            Doom::Plague => if c.species == what.species { 1.6 } else if self.tree.get(what.species).is_some_and(|s| s.form == c.form) { 0.6 } else { 0.1 },
+            Doom::Sour => 2.2 * (1.0 - 1.3 * ways[2]).max(0.0) / (1.0 + 0.5 * count(Kind::Shell) + 0.045 * many),
             Doom::Ice => {
                 let warm = heat(c.go.at, &vents(self.level));
-                ((0.5 + 1.1 * ways[1]) * (1.0 - warm) * 9.0 / (4.0 + many) / (1.0 + 0.4 * count(Kind::Belly))).min(1.6)
+                ((0.7 + 1.5 * ways[1]) * (1.0 - warm) * 9.0 / (4.0 + many) / (1.0 + 0.4 * count(Kind::Belly))).min(1.9)
             }
-            Doom::Boil => 1.7 * (1.0 - 1.5 * c.go.at.y / self.bay().deep).max(0.0) * (1.0 - ways[3]),
+            Doom::Boil => 2.0 * (1.0 - 1.5 * c.go.at.y / self.bay().deep).max(0.0) * (1.0 - ways[3]),
             // What it takes besides is taken as food: see below.
             Doom::Hunger => 0.0,
         }

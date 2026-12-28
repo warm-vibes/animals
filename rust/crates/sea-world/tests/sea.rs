@@ -183,6 +183,8 @@ fn spread(sea: &Sea) -> [(f32, f32); 5] {
 #[test]
 fn the_sea_is_full_of_unlike_bodies_and_stays_so() {
     let mut sea = Sea::new(31);
+    // The living are counted every ten seconds.
+    (0..10 * SECOND).for_each(|_| sea.step());
     for hour in 0..=1 {
         let (forms, spread) = (sea.forms(), spread(&sea));
         let all: usize = forms.iter().sum();

@@ -23,7 +23,8 @@ fn main() {
                 "image" => sea.laws.image = n,
                 "sick" => sea.laws.sick = n,
                 "apart" => sea.laws.apart = n,
-                "select" => sea.laws.select = n > 0.0,
+                "select" if n == 0.0 => sea.unselect(),
+                "select" => {}
                 _ => panic!("{law}"),
             }
         }

@@ -55,7 +55,7 @@ pub struct Laws {
 
 impl Default for Laws {
     fn default() -> Self {
-        Self { food: 1.5, mouth: 0.9, tight: 0.1, teeth: 0.15, meat: 2.0, blind: 0.25, image: 4.0, sick: 0.006, apart: 1.8, select: true, bare: 1.5, doom: true }
+        Self { food: 1.5, mouth: 1.1, tight: 0.1, teeth: 0.15, meat: 2.0, blind: 0.25, image: 4.0, sick: 0.008, apart: 1.8, select: true, bare: 2.2, doom: true }
     }
 }
 
@@ -209,6 +209,7 @@ impl Sea {
 
     /// A stray: the young of one of a player's line that goes off to live with the wild, with that player's blood.
     pub(crate) fn stray(&mut self, parent: u16) {
+        self.room();
         let mut luck = self.luck;
         let Some(p) = self.find(parent).filter(|p| p.owner != 0) else { return };
         let at = p.go.at + luck.way() * (p.reach() + 1.5);
@@ -230,11 +231,14 @@ impl Sea {
         self.let_in(genes);
     }
 
+    /// Switches selection off, from this moment and for whoever lives in it.
+    pub fn unselect(&mut self) {
+        self.laws.select = false;
+        self.tree.pool = self.all.iter().filter(|c| c.owner == 0 && !c.guest).map(|c| c.genes.clone()).collect();
+    }
+
     /// Genes for a child when nothing is selected.
     pub(crate) fn anybodys(&mut self, luck: &mut Luck) -> Genes {
-        if self.tree.pool.is_empty() {
-            self.tree.pool = self.all.iter().filter(|c| c.owner == 0 && !c.guest).map(|c| c.genes.clone()).collect();
-        }
         let many = self.tree.pool.len();
         let genes = match self.tree.pool.get(luck.below(many)) {
             Some(g) => g.copied(luck).0,

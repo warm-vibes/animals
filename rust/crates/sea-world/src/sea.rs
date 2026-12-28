@@ -1809,18 +1809,18 @@ impl Sea {
     }
 
     fn graze(&mut self) {
-        let (night, bay) = (self.is_on(Kin::Night), self.bay());
+        let (night, bay, struck) = (self.is_on(Kin::Night), self.bay(), self.struck());
         let mut ate: Vec<(i64, u16)> = Vec::new();
         for c in self.all.iter_mut().filter(|c| !c.guest) {
             let lit = c.able.light.min(4.0) * if night { 1.6 } else { 0.8 } + if c.rung >= rise::LIGHT { 3.0 } else { 0.0 };
-            let sifts = if c.owner == 0 { self.laws.mouth.mul_add(c.reach().min(5.0), 1.0) } else { 0.55f32.mul_add(c.reach().min(5.0), 2.3) };
+            let sifts = if c.owner == 0 { self.laws.mouth.mul_add(c.reach().min(5.0), 0.5) } else { 0.55f32.mul_add(c.reach().min(5.0), 2.3) };
             let (mouth, wide) = (c.go.at + c.go.turn.z * (c.able.reach * 0.3), sifts + lit);
             let oxygen = self.air.at(c.go.at, bay);
             // Who has learnt to breathe carries air enough for a meal.
             let oxygen = if c.rung >= rise::BREATH { oxygen.max(0.25) } else { oxygen };
             let value = worth(&c.genes.ways, oxygen) * (1.0 + c.able.belly.min(6.0) * 0.2);
             // Teeth are a poor sieve.
-            let sieve = if c.owner == 0 { 1.0 / (1.0 + self.laws.teeth * c.able.bite) } else { 1.0 };
+            let sieve = if c.owner == 0 && c.able.bite > 0.0 { 1.0 / (1.0 + self.laws.teeth * (2.0 + c.able.bite)) } else { 1.0 };
             // The more there are of a species the barer is what they all look for.
             let sieve = sieve / self.laws.bare.mul_add(self.tree.part(c.species), 1.0);
             let crumbs = &mut self.crumbs;
@@ -1850,7 +1850,10 @@ impl Sea {
                     c.food = c.food.min(c.need() * 2.0);
                 }
                 self.air.give(c.go.at, bay, -3e-4 * breath * got);
-                c.hp = (c.hp + 0.4 * got).min(c.able.life);
+                // Food heals, but not while a disaster goes on.
+                if c.owner != 0 || !struck {
+                    c.hp = (c.hp + 0.4 * got).min(c.able.life);
+                }
                 if let Some(p) = self.players.get_mut(&c.owner).filter(|p| p.creature == id) {
                     let much = got * rise::round(p.rounds);
                     p.eaten += much;
@@ -1983,7 +1986,9 @@ impl Sea {
                 p.gifts = (p.gifts + 1).min(GIFTS);
             }
         }
-        let room = self.bay().crowd.saturating_sub(self.all.len());
+        // Nobody has young while a disaster goes on.
+        let struck = self.struck();
+        let room = if struck { 0 } else { self.bay().crowd.saturating_sub(self.all.len()) };
         // The fuller the water, the dearer life is in it, to everybody alike.
         let dear = self.laws.tight * (self.all.len() as f32 / self.bay().crowd as f32).powi(2);
         let mut strays: Vec<u16> = Vec::new();
@@ -2073,8 +2078,9 @@ impl Sea {
                     c.food = 0.0;
                     births.push(c.id);
                 }
-            } else if room > births.len() + 10 {
-                // The young of a player's line, and one left to itself, have young that go to the wild.
+            } else if !struck {
+                // The young of a player's line, and one left to itself, have young that go to the wild. They always find
+                // room: else none would ever come into full water.
                 c.food = c.need() * -2.0;
                 strays.push(c.id);
             } else {
